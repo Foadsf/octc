@@ -1,0 +1,297 @@
+# Created by Octave 11.3.0, Wed Dec 09 16:49:18 2026 UTC
+# name: S
+# type: scalar struct
+# ndims: 2
+ 1 1
+# length: 30
+# name: a
+# type: scalar
+5
+
+
+# name: b
+# type: matrix
+# rows: 2
+# columns: 3
+ 1 2 3
+ 4 5 6.5
+
+
+# name: c
+# type: sq_string
+# elements: 1
+# length: 5
+hello
+
+
+# name: d
+# type: sq_string
+# elements: 2
+# length: 2
+ab
+# length: 2
+cd
+
+
+# name: e
+# type: bool
+1
+
+
+# name: f2
+# type: bool matrix
+# rows: 2
+# columns: 2
+ 1 0
+ 0 1
+
+
+# name: g
+# type: int8 matrix
+# ndims: 2
+ 1 3
+ 1
+ 2
+ 3
+
+
+# name: h
+# type: uint16 scalar
+7
+
+
+# name: k
+# type: complex scalar
+(1,2)
+
+
+# name: l
+# type: complex matrix
+# rows: 1
+# columns: 2
+ (1,2) (3,-4)
+
+
+# name: m
+# type: cell
+# rows: 2
+# columns: 2
+# name: <cell-element>
+# type: scalar
+1
+
+
+# name: <cell-element>
+# type: matrix
+# rows: 1
+# columns: 2
+ 3 4
+
+
+
+# name: <cell-element>
+# type: sq_string
+# elements: 1
+# length: 3
+two
+
+
+# name: <cell-element>
+# type: cell
+# rows: 1
+# columns: 1
+# name: <cell-element>
+# type: scalar
+5
+
+
+
+
+
+
+
+
+# name: n
+# type: scalar struct
+# ndims: 2
+ 1 1
+# length: 2
+# name: x
+# type: scalar
+1
+
+
+# name: y
+# type: sq_string
+# elements: 1
+# length: 1
+s
+
+
+
+
+# name: o
+# type: struct
+# ndims: 2
+ 1 2
+# length: 1
+# name: x
+# type: cell
+# rows: 1
+# columns: 2
+# name: <cell-element>
+# type: scalar
+1
+
+
+
+# name: <cell-element>
+# type: scalar
+2
+
+
+
+
+
+
+
+# name: q
+# type: matrix
+# rows: 0
+# columns: 0
+
+
+# name: r
+# type: matrix
+# rows: 0
+# columns: 3
+
+
+# name: s
+# type: float scalar
+3.1415927410125732
+
+
+# name: t
+# type: string
+# elements: 1
+# length: 6
+dq	str
+
+
+# name: u
+# type: scalar
+NaN
+
+
+# name: v
+# type: matrix
+# rows: 1
+# columns: 4
+ Inf -Inf NaN 1
+
+
+# name: w
+# type: cell
+# rows: 0
+# columns: 0
+
+
+# name: x
+# type: sq_string
+# elements: 0
+
+
+# name: z
+# type: int32 matrix
+# ndims: 2
+ 2 2
+ 0
+ 0
+ 0
+ 0
+
+
+# name: cb
+# type: matrix
+# rows: 3
+# columns: 1
+ 1
+ 2
+ 3
+
+
+# name: ee
+# type: scalar
+1e-10
+
+
+# name: fe
+# type: matrix
+# rows: 1
+# columns: 2
+ 1.5 10000000000
+
+
+# name: st
+# type: scalar struct
+# ndims: 2
+ 1 1
+# length: 2
+# name: a
+# type: scalar struct
+# ndims: 2
+ 1 1
+# length: 1
+# name: b
+# type: scalar
+2
+
+
+
+
+# name: c
+# type: cell
+# rows: 1
+# columns: 1
+# name: <cell-element>
+# type: scalar
+1
+
+
+
+
+
+
+
+# name: lg
+# type: bool
+1
+
+
+# name: ch3
+# type: sq_string
+# elements: 3
+# length: 3
+abc
+# length: 3
+def
+# length: 3
+ghi
+
+
+# name: nn
+# type: uint8 matrix
+# ndims: 2
+ 0 0
+
+
+# name: sz
+# type: float matrix
+# rows: 1
+# columns: 2
+ 1.5 2.5
+
+
+
+

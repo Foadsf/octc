@@ -2437,54 +2437,10 @@ OCB(program_name) {
 }
 
 /* ---- file I/O ---- */
-OCB(fopen) {
-  char *name, *mode;
-  FILE *f;
-  OC_BI_PROLOGUE;
-  oc_nargchk("fopen", nin, 1, 4);
-  if (in[0]->cls != OC_CHAR) oc_error("fopen: FILENAME must be a string");
-  if (oc_str_eq(in[0], "all")) {
-    out[0] = oc_empty();
-    return;
-  }
-  name = oc_to_cstr(in[0]);
-  mode = nin >= 2 ? oc_to_cstr(in[1]) : oc_strdup("r");
-  {
-    /* Octave accepts 'rt', 'wt', 'r+' ... ; C needs 'b' for binary semantics */
-    char m[8];
-    size_t k = 0, i;
-    for (i = 0; mode[i] && k < 5; i++)
-      if (mode[i] != 't' && mode[i] != 'b') m[k++] = mode[i];
-    m[k++] = 'b';
-    m[k] = 0;
-    f = fopen(name, m);
-  }
-  if (!f) {
-    out[0] = oc_scalar(-1);
-    if (nout > 1) out[1] = oc_str("No such file or directory");
-  } else {
-    out[0] = oc_scalar(oc_fid_open(f, name, mode));
-    if (nout > 1) out[1] = oc_str("");
-  }
-  free(name);
-  free(mode);
-}
-OCB(fclose) {
-  OC_BI_PROLOGUE;
-  oc_nargchk("fclose", nin, 1, 1);
-  if (in[0]->cls == OC_CHAR && oc_str_eq(in[0], "all")) {
-    int i;
-    for (i = 0; i < cr_nfiles; i++)
-      if (cr_files[i].f) oc_fid_close(i + 3);
-    out[0] = oc_scalar(0);
-    return;
-  }
-  out[0] = oc_scalar(oc_fid_close((int)oc_to_double(in[0], "fclose")));
-}
 static OV *cr_getline(int fid, int keepnl) {
   FILE *f = oc_fid_file(fid);
   cr_buf b = {NULL, 0, 0};
-  int ch, got = 0;
+  int ch, got = 0, hit_nl = 0;
   if (f == stdin) fflush(stdout);
   while ((ch = fgetc(f)) != EOF) {
     got = 1;
@@ -2492,13 +2448,20 @@ static OV *cr_getline(int fid, int keepnl) {
       int c2 = fgetc(f);
       if (c2 != '\n' && c2 != EOF) ungetc(c2, f);
       if (keepnl) cr_bputc(&b, '\n');
+      hit_nl = 1;
       break;
     }
     if (ch == '\n') {
       if (keepnl) cr_bputc(&b, '\n');
+      hit_nl = 1;
       break;
     }
     cr_bputc(&b, (char)ch);
+  }
+  if (hit_nl) {
+    /* like Octave, end-of-file is flagged as soon as the last line has been read */
+    int c3 = fgetc(f);
+    if (c3 != EOF) ungetc(c3, f);
   }
   if (!got) {
     free(b.s);
@@ -2523,61 +2486,6 @@ OCB(fgets) {
   OC_BI_PROLOGUE;
   oc_nargchk("fgets", nin, 1, 2);
   out[0] = cr_getline((int)oc_to_double(in[0], "fgets"), 1);
-}
-OCB(feof) {
-  FILE *f;
-  int ch;
-  OC_BI_PROLOGUE;
-  oc_nargchk("feof", nin, 1, 1);
-  f = oc_fid_file((int)oc_to_double(in[0], "feof"));
-  ch = fgetc(f);
-  if (ch == EOF) {
-    out[0] = oc_logical(1);
-    return;
-  }
-  ungetc(ch, f);
-  out[0] = oc_logical(0);
-}
-OCB(fread) {
-  FILE *f;
-  cr_buf b = {NULL, 0, 0};
-  double lim = INFINITY;
-  int as_char = 0;
-  oc_idx i;
-  OV *r;
-  char tmp[4096];
-  OC_BI_PROLOGUE;
-  oc_nargchk("fread", nin, 1, 5);
-  f = oc_fid_file((int)oc_to_double(in[0], "fread"));
-  if (nin >= 2 && oc_numel(in[1]) >= 1) lim = in[1]->re[0] * (oc_numel(in[1]) > 1 ? in[1]->re[1] : 1);
-  if (nin >= 3 && in[2]->cls == OC_CHAR) {
-    char *p = oc_to_cstr(in[2]);
-    if (strstr(p, "=>char") || strcmp(p, "*char") == 0) as_char = 1;
-    free(p);
-  }
-  while ((double)b.n < lim) {
-    size_t want = sizeof(tmp), got;
-    if (lim - (double)b.n < (double)want) want = (size_t)(lim - (double)b.n);
-    got = fread(tmp, 1, want, f);
-    if (got == 0) break;
-    cr_bput(&b, tmp, got);
-  }
-  r = oc_alloc(as_char ? OC_CHAR : OC_DOUBLE, (oc_idx)b.n, b.n ? 1 : 0);
-  for (i = 0; i < (oc_idx)b.n; i++) r->re[i] = (double)(unsigned char)b.s[i];
-  free(b.s);
-  out[0] = r;
-  if (nout > 1) out[1] = oc_scalar((double)oc_numel(r));
-}
-OCB(fwrite) {
-  FILE *f;
-  oc_idx i, n;
-  OC_BI_PROLOGUE;
-  oc_nargchk("fwrite", nin, 2, 5);
-  f = oc_fid_file((int)oc_to_double(in[0], "fwrite"));
-  if (in[1]->cls > OC_UINT64) oc_error("fwrite: invalid DATA");
-  n = oc_numel(in[1]);
-  for (i = 0; i < n; i++) fputc((int)(unsigned char)(int)in[1]->re[i], f);
-  out[0] = oc_scalar((double)n);
 }
 OCB(fileread) {
   char *name;

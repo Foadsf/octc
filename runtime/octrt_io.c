@@ -29,3 +29,8 @@
 #include "io_image.c"
 #include "io_jpeg.c"
 #include "io_imgfn.c"
+#include "io_file.c"
+#include "io_scan.c"
+#include "io_save.c"
+#include "io_mat.c"
+#include "io_bin.c"
