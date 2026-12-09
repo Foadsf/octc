@@ -101,6 +101,8 @@ struct OV {
   OV **sv;       /* OC_STRUCT: values, field-major: sv[f * numel + e] */
   OFunc *f;      /* OC_FUNC */
   double sbuf[2];/* inline storage for scalars (re, im) */
+  int nd;        /* N-D arrays: number of dims (>= 3) in dims, else 0 */
+  oc_idx *dims;  /* N-D arrays: all dims; see oc_ndims */
 };
 
 /* ------------------------------------------------------------------ */
@@ -114,6 +116,18 @@ OC_INLINE void oc_unref(OV *v) { if (v && --v->refc <= 0) oc_free(v); }
 OC_INLINE void oc_set(OV **slot, OV *v) { OV *old = *slot; *slot = v; oc_unref(old); }
 
 OV *oc_alloc(oc_class cls, oc_idx r, oc_idx c);       /* zero-filled numeric/char/logical */
+/* N-D arrays. An array with more than two dimensions keeps r == dims[0] and
+ * c == dims[1] * dims[2] * ...: every 2-D routine sees it as r-by-c with the pages
+ * side by side, which is exactly the column-major layout, so elementwise code and
+ * linear indexing need no changes. Only shape-aware code asks for the dims. A dims
+ * vector that no longer matches r and c (after a 2-D resize) is ignored. */
+#define OC_MAXDIMS 32
+int oc_ndims(const OV *v);                             /* >= 2 */
+oc_idx oc_dim(const OV *v, int k);                     /* k 0-based; 1 beyond ndims */
+int oc_get_dims(const OV *v, oc_idx *dims);            /* fills OC_MAXDIMS slots, returns ndims */
+void oc_set_dims(OV *v, int nd, const oc_idx *dims);   /* reshape in place; numel must match */
+void oc_copy_dims(OV *dst, const OV *src);             /* give dst src's shape if numel matches */
+OV *oc_alloc_nd(oc_class cls, int nd, const oc_idx *dims);
 OV *oc_alloc_cplx(oc_class cls, oc_idx r, oc_idx c);  /* zero-filled with imaginary part  */
 OV *oc_scalar(double x);
 OV *oc_complex(double re, double im);

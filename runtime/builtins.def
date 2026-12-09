@@ -422,5 +422,11 @@ OC_BUILTIN(dlmread)
 OC_BUILTIN(csvread)
 OC_BUILTIN(onCleanup)
 
+/* ===== octrt_num.c : sparse, interpolation, geometry, signal ===== */
+#include "num_builtins.def"
+
+/* ===== octrt_io.c : archives, images, preferences, clipboard ===== */
+#include "io_builtins.def"
+
 /* ===== octrt_gui.c : Handle Graphics (native GUI) ===== */
 #include "gui/gui_builtins.def"

@@ -120,6 +120,7 @@ void oc_free(OV *v) {
     free(v->fn);
   }
   if (v->cls == OC_FUNC) cr_free_func(v->f);
+  free(v->dims);
   *(OV **)v = cr_freelist;
   cr_freelist = v;
 }
@@ -148,6 +149,58 @@ OV *oc_alloc(oc_class cls, oc_idx r, oc_idx c) {
     for (i = 0; i < n; i++) v->cell[i] = oc_empty();
     v->cap = n;
   }
+  return v;
+}
+
+/* ------------------------------------------------------------------ N-D shape */
+static int cr_dims_valid(const OV *v) {
+  oc_idx p = 1;
+  int k;
+  if (!v->dims || v->nd < 3 || v->dims[0] != v->r) return 0;
+  for (k = 1; k < v->nd; k++) p *= v->dims[k];
+  return p == v->c;
+}
+int oc_ndims(const OV *v) { return cr_dims_valid(v) ? v->nd : 2; }
+oc_idx oc_dim(const OV *v, int k) {
+  if (cr_dims_valid(v)) return k < v->nd ? v->dims[k] : 1;
+  return k == 0 ? v->r : k == 1 ? v->c : 1;
+}
+int oc_get_dims(const OV *v, oc_idx *dims) {
+  int k, nd = oc_ndims(v);
+  for (k = 0; k < OC_MAXDIMS; k++) dims[k] = oc_dim(v, k);
+  return nd;
+}
+void oc_set_dims(OV *v, int nd, const oc_idx *dims) {
+  oc_idx c = 1;
+  int k;
+  while (nd > 2 && dims[nd - 1] == 1) nd--; /* trailing singletons are implicit */
+  if (nd > OC_MAXDIMS) oc_error("arrays with more than %d dimensions are not supported", OC_MAXDIMS);
+  for (k = 1; k < (nd < 2 ? 2 : nd); k++) c *= k < nd ? dims[k] : 1;
+  v->r = nd >= 1 ? dims[0] : 1;
+  v->c = nd >= 2 ? c : 1;
+  free(v->dims);
+  v->dims = NULL;
+  v->nd = 0;
+  if (nd > 2) {
+    v->dims = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)nd);
+    memcpy(v->dims, dims, sizeof(oc_idx) * (size_t)nd);
+    v->nd = nd;
+  }
+}
+void oc_copy_dims(OV *dst, const OV *src) {
+  oc_idx d[OC_MAXDIMS];
+  int nd;
+  if (dst == src || oc_numel(dst) != oc_numel(src)) return;
+  nd = oc_get_dims(src, d);
+  oc_set_dims(dst, nd, d);
+}
+OV *oc_alloc_nd(oc_class cls, int nd, const oc_idx *dims) {
+  oc_idx c = 1;
+  int k;
+  OV *v;
+  for (k = 1; k < nd; k++) c *= dims[k] < 0 ? 0 : dims[k];
+  v = oc_alloc(cls, nd >= 1 ? dims[0] : 1, nd >= 2 ? c : 1);
+  if (nd > 2) oc_set_dims(v, nd, dims);
   return v;
 }
 
@@ -294,6 +347,7 @@ OV *oc_copy(const OV *v) {
     if (n) memcpy(w->re, v->re, sizeof(double) * (size_t)n);
     if (v->im && n) memcpy(w->im, v->im, sizeof(double) * (size_t)n);
     w->dq = v->dq;
+    oc_copy_dims(w, v);
     return w;
   }
   if (v->cls == OC_CELL) {
@@ -304,6 +358,7 @@ OV *oc_copy(const OV *v) {
     w->cell = (OV **)oc_malloc(sizeof(OV *) * (size_t)(n ? n : 1));
     w->cap = n;
     for (i = 0; i < n; i++) w->cell[i] = oc_ref(v->cell[i]);
+    oc_copy_dims(w, v);
     return w;
   }
   if (v->cls == OC_STRUCT) {
@@ -319,6 +374,7 @@ OV *oc_copy(const OV *v) {
       w->sv = (OV **)oc_malloc(sizeof(OV *) * (size_t)tot);
       for (i = 0; i < tot; i++) w->sv[i] = oc_ref(v->sv[i]);
     }
+    oc_copy_dims(w, v);
     return w;
   }
   w = cr_newov();
