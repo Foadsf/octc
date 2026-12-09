@@ -335,7 +335,8 @@ struct Gen {
         std::string cn = "F" + std::to_string(sf.id) + "_" + f->name;
         for (auto &ch : cn)
           if (ch == '.') ch = '_';
-        f->cname = cn;
+        if (sf.methodOf.empty() || f->cname.empty()) f->cname = cn;
+        else cn = f->cname;  // class method files keep the name given by registerClass
         FnRef r{f.get(), cn, sf.id};
         fileFns[idx][f->name] = r;
         // public: first function of a function file, or any function defined in a script

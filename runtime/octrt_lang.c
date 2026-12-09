@@ -248,7 +248,7 @@ OV *oc_obj_copy(const OV *v) {
 }
 
 OV *oc_obj_new(OClass *c) {
-  if (c->is_abstract) oc_error("cannot instantiate object of abstract class '%s'", c->name);
+  if (c->is_abstract) oc_error("cannot instantiate object for abstract class '%s'", c->name);
   return oc_obj_copy(ol_proto(c));
 }
 
