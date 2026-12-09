@@ -169,16 +169,6 @@ OCB(colormap) {
   if (nout > 0 || k >= nin) out[0] = oc_ref(gui_get(f, "Colormap"));
 }
 
-OCB(colorbar) {
-  static int warned;
-  OC_BI_PROLOGUE;
-  if (!warned) {
-    warned = 1;
-    fprintf(stderr, "warning: colorbar is not drawn in compiled programs\n");
-  }
-  if (nout > 0) out[0] = oc_empty();
-}
-
 /* ------------------------------------------------------------------ plot target */
 
 static gui_obj *gui_newplot(gui_obj *ax) {
@@ -189,6 +179,18 @@ static gui_obj *gui_newplot(gui_obj *ax) {
     gui_put(ax, "YScale", oc_str("linear"));
     gui_put(ax, "YDir", oc_str("normal"));
     gui_put(ax, "__tight__", oc_str("off"));
+    gui_put(ax, "XGrid", oc_str("off"));
+    gui_put(ax, "YGrid", oc_str("off"));
+    gui_put(ax, "ZGrid", oc_str("off"));
+    gui_put(ax, "View", gui_vecv(2, (double[2]){0, 90}));
+    gui_put(ax, "ZScale", oc_str("linear"));
+    gui_put(ax, "ZDir", oc_str("normal"));
+    gui_put(ax, "XDir", oc_str("normal"));
+    gui_put(ax, "DataAspectRatioMode", oc_str("auto"));
+    gui_put(ax, "PlotBoxAspectRatioMode", oc_str("auto"));
+    gui_put(ax, "XLimitMethod", oc_str("tickaligned"));
+    gui_put(ax, "YLimitMethod", oc_str("tickaligned"));
+    gui_put(ax, "ZLimitMethod", oc_str("tickaligned"));
     {
       OV *l;
       gui_obj *t;
@@ -1074,11 +1076,6 @@ static void gui_lim_impl(int nin, OV **in, int nout, OV **out, int y, const char
 
 OCB(xlim) { OC_BI_PROLOGUE; gui_lim_impl(nin, in, nout, out, 0, "xlim"); }
 OCB(ylim) { OC_BI_PROLOGUE; gui_lim_impl(nin, in, nout, out, 1, "ylim"); }
-OCB(zlim) {
-  OC_BI_PROLOGUE;
-  if (nout > 0 || nin == 0) out[0] = gui_vecv(2, (double[2]){-1, 1});
-}
-
 static void gui_ticks_impl(int nin, OV **in, int nout, OV **out, int y, int labels) {
   int k = 0;
   gui_obj *ax = gui_target_axes(nin, in, &k);

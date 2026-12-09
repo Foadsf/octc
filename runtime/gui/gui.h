@@ -27,6 +27,10 @@ enum {
   GT_PATCH,
   GT_IMAGE,
   GT_LEGEND,
+  GT_UITABLE,
+  GT_SURFACE,
+  GT_LIGHT,
+  GT_HGGROUP,
   GT_NTYPES
 };
 
@@ -80,9 +84,22 @@ struct gui_obj {
   int lanchor;   /* listbox shift-selection anchor */
   double drag_off;
 
+  /* uitable state (gui_table.c) */
+  int t_sr, t_sc, t_sr2, t_sc2; /* selection anchor / active cell, 0-based, -1 none */
+  int t_er, t_ec;               /* cell being edited, -1 none */
+  int t_drag;                   /* 1 selecting by dragging, 2 dragging a scrollbar thumb */
+  double t_sx, t_sy;            /* scroll offsets, logical px */
+  double t_dragoff;
+  int t_pop_r, t_pop_c, t_pop_hot; /* open popup cell */
+  int t_vbar, t_hbar;           /* scrollbars shown by the last paint */
+  double t_cw[256];             /* last computed column widths */
+  int t_ncw;
+  double t_rowh, t_hdrh, t_rnw; /* row height, column header height, row header width */
+
   /* axes */
   int color_index;
   double cache_xl[2], cache_yl[2]; /* limits used by the last render (for CurrentPoint) */
+  double cache_zl[2];
   double prx, pry, prw, prh;       /* last rendered plot box (logical px, figure top-left) */
 
   /* layout cache: last computed rect in logical px relative to the figure's top-left */
@@ -153,11 +170,36 @@ static void gui_queue_callback(gui_obj *o, const char *prop, OV *evt); /* evt co
 static void gui_run_queue(void);
 static void gui_flush(int wait_s_unused);
 static double gui_time(void);
+static OV *gui_vecv(int n, const double *v);
+static OV *gui_rgbv(double r, double g, double b);
+static int gui_ieq(const char *a, const char *b);
+static void gui_nice_ticks(double lo, double hi, int target, double *ticks, int *n, double *step_out);
+static gui_obj *gui_new_axes(gui_obj *parent);
+static gui_obj *gui_current_axes(int create);
+static gui_obj *gui_current_figure(int create);
+static void gui_set_pairs_no_parent(gui_obj *o, int n, OV **in, const char *fname);
+static void gui_created(gui_obj *o);
 
 /* ------------------------------------------------------------------ painting (gui_draw.c) */
 
 static void gui_render_figure(gui_obj *fig, gcv *cv);
 static void gui_axes_limits(gui_obj *ax, double *xl, double *yl);
+static void gui_axis_lim(gui_obj *ax, int k, double *out); /* k: 0 X, 1 Y, 2 Z */
+static void gui_clim(gui_obj *ax, double *cl);                /* effective CLim */
+static void gui_colormap(gui_obj *fig, double t, double *rgb);
+static int gui_axes_is3d(gui_obj *ax);
+static int gui_project3d(gui_obj *ax, const double *p, double *x, double *y); /* data -> logical px; 0 if not a 3-D axes being painted */
+static void gui_view_get(gui_obj *ax, double *az, double *el);
+static void g3_basis(double az_deg, double el_deg, double *r, double *u, double *d);
+static void gui_paint_axes3d(gui_obj *ax, gcv *cv);
+static void gui_paint_scene2d(gui_obj *ax, gcv *cv, double x0, double y0, double x1, double y1);
+static void gui_paint_uitable(gui_obj *t, gcv *cv, gui_obj *fig);
+static void gui_paint_colorbar(gui_obj *cb, gcv *cv);
+static void gui_table_event(gui_obj *fig, gui_obj *t, const gb_event *e);
+static void gui_table_init(gui_obj *t);
+static void gui_contour_changed(gui_obj *hg, const char *canon);
+static void gui_contour_on_surface(gui_obj *ax, gui_obj *sf, int three);
+static int gui_parse_color(OV *v, double *rgb);
 static void gui_data_to_px(gui_obj *ax, double x, double y, double *px, double *py);
 static void gui_px_to_data(gui_obj *ax, double px, double py, double *x, double *y);
 

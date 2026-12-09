@@ -527,7 +527,7 @@ static int gui_ends_with(const char *s, const char *suf) {
 static int gui_is_onoff(const char *n) {
   static const char *names[] = {"Visible", "Box", "XGrid", "YGrid", "ZGrid", "XMinorGrid", "YMinorGrid", "Resize",
                                 "NumberTitle", "Clipping", "HitTest", "Interruptible", "Selected", "Checked",
-                                "Separator", "SelectionHighlight", "BeingDeleted", "XMinorTick", "YMinorTick",
+                                "Separator", "SelectionHighlight", "BeingDeleted", "XMinorTick", "YMinorTick", "ZMinorGrid", "ZMinorTick",
                                 "InvertHardcopy", "IntegerHandle", "DockControls", "AutoUpdate", NULL};
   int k;
   for (k = 0; names[k]; k++)
@@ -786,7 +786,13 @@ static const char *const gui_def_axes[] = {
     "v:1 1 1", "DataAspectRatioMode", "s:auto", "CurrentPoint", "v:0 0 0 0 0 0", "View", "v:0 90",
     "LabelFontSizeMultiplier", "v:1.1", "TitleFontSizeMultiplier", "v:1.1", "TitleFontWeight", "s:bold", "Layer",
     "s:bottom", "PlotBoxAspectRatio", "v:1 1 1", "XMinorTick", "s:off", "YMinorTick", "s:off", "Title", "e:", "XLabel",
-    "e:", "YLabel", "e:", "ZLabel", "e:", NULL};
+    "e:", "YLabel", "e:", "ZLabel", "e:", "ZTick", "e:", "ZTickMode", "s:auto", "ZTickLabel", "c:", "ZTickLabelMode",
+    "s:auto", "ZDir", "s:normal", "ZMinorGrid", "s:off", "ZMinorTick", "s:off", "ZAxisLocation", "s:left",
+    "Projection", "s:orthographic", "PlotBoxAspectRatioMode", "s:auto", "AmbientLightColor", "v:1 1 1", "BoxStyle",
+    "s:back", "SortMethod", "s:depth", "ALim", "v:0 1", "ALimMode", "s:auto", "ClippingStyle", "s:3dbox",
+    "CameraPositionMode", "s:auto", "CameraTargetMode", "s:auto", "CameraUpVectorMode", "s:auto", "CameraViewAngleMode",
+    "s:auto", "TickLabelInterpreter", "s:tex", "TightInset", "v:0.04 0.045 0 0.024", "XLimitMethod", "s:tickaligned",
+    "YLimitMethod", "s:tickaligned", "ZLimitMethod", "s:tickaligned", NULL};
 
 static const char *const gui_def_line[] = {
     "XData", "e:", "YData", "e:", "ZData", "e:", "Color", "v:0 0.447 0.741", "LineStyle", "s:-", "LineWidth", "v:0.5",
@@ -812,6 +818,26 @@ static const char *const gui_def_legend[] = {
     "EdgeColor", "v:0.15 0.15 0.15", "TextColor", "v:0 0 0", "FontName", "s:*", "FontSize", "v:9", "FontWeight",
     "s:normal", "FontUnits", "s:points", "AutoUpdate", "s:on", "__handles__", "e:", NULL};
 
+static const char *const gui_def_surface[] = {
+    "XData", "e:", "YData", "e:", "ZData", "e:", "CData", "e:", "AlphaData", "v:1", "AlphaDataMapping", "s:scaled",
+    "AmbientStrength", "v:0.3", "BackFaceLighting", "s:reverselit", "CDataMapping", "s:scaled", "DiffuseStrength",
+    "v:0.6", "DisplayName", "s:", "EdgeAlpha", "v:1", "EdgeColor", "v:0 0 0", "EdgeLighting", "s:none", "FaceAlpha",
+    "v:1", "FaceColor", "s:flat", "FaceLighting", "s:flat", "LineStyle", "s:-", "LineWidth", "v:0.5", "Marker",
+    "s:none", "MarkerEdgeColor", "s:auto", "MarkerFaceColor", "s:none", "MarkerSize", "v:6", "MeshStyle", "s:both",
+    "SpecularColorReflectance", "v:1", "SpecularExponent", "v:10", "SpecularStrength", "v:0.9", "VertexNormals", "e:",
+    "VertexNormalsMode", "s:auto", "FaceNormals", "e:", "FaceNormalsMode", "s:auto", NULL};
+
+static const char *const gui_def_light[] = {"Color", "v:1 1 1", "Position", "v:1 0 1", "Style", "s:infinite", NULL};
+
+static const char *const gui_def_hggroup[] = {"DisplayName", "s:", NULL};
+
+static const char *const gui_def_uitable[] = {
+    "BackgroundColor", "v:1 1 1 0.94 0.94 0.94", "CellEditCallback", "e:", "CellSelectionCallback", "e:",
+    "ColumnEditable", "e:", "ColumnFormat", "c:", "ColumnName", "s:numbered", "ColumnWidth", "s:auto", "Data", "e:",
+    "Enable", "s:on", "Extent", "v:0 0 0 0", "FontAngle", "s:normal", "FontName", "s:*", "FontSize", "v:10",
+    "FontUnits", "s:points", "FontWeight", "s:normal", "ForegroundColor", "v:0 0 0", "KeyPressFcn", "e:",
+    "KeyReleaseFcn", "e:", "Position", "v:20 20 300 300", "RearrangeableColumns", "s:off", "RowName", "s:numbered",
+    "RowStriping", "s:on", "TooltipString", "s:", "Units", "s:pixels", NULL};
 static OV *gui_viridis(int n);
 
 static void gui_defaults(gui_obj *o) {
@@ -866,6 +892,25 @@ static void gui_defaults(gui_obj *o) {
   case GT_LEGEND:
     gui_defs(o, gui_def_legend);
     break;
+  case GT_UITABLE:
+    gui_defs(o, gui_def_uitable);
+    {
+      OV *bg = oc_alloc(OC_DOUBLE, 2, 3);
+      static const double bgv[6] = {1, 0.94, 1, 0.94, 1, 0.94};
+      memcpy(bg->re, bgv, sizeof bgv);
+      gui_put(o, "BackgroundColor", bg);
+    }
+    gui_table_init(o);
+    break;
+  case GT_SURFACE:
+    gui_defs(o, gui_def_surface);
+    break;
+  case GT_LIGHT:
+    gui_defs(o, gui_def_light);
+    break;
+  case GT_HGGROUP:
+    gui_defs(o, gui_def_hggroup);
+    break;
   default:
     break;
   }
@@ -873,7 +918,8 @@ static void gui_defaults(gui_obj *o) {
 
 static const char *gui_type_name(int t) {
   static const char *n[] = {"root", "figure", "uipanel", "uibuttongroup", "uicontrol", "uimenu",
-                            "axes", "line",   "text",    "patch",         "image",     "legend"};
+                            "axes", "line",   "text",    "patch",         "image",     "legend",
+                            "uitable", "surface", "light", "hggroup"};
   return t >= 0 && t < GT_NTYPES ? n[t] : "unknown";
 }
 
@@ -1078,6 +1124,9 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
       if (c && c->type == GT_UICONTROL) gui_set(c, "Value", gui_get(c, "Max"));
     }
     break;
+  case GT_HGGROUP:
+    if (gui_get(o, "LevelStep")) gui_contour_changed(o, canon);
+    break;
   case GT_ROOT:
     if (gui_ieq(canon, "CurrentFigure") && gui_is_handle_ov(nv)) {
       gui_obj *f = gui_from_handle(nv->re[0]);
@@ -1155,23 +1204,53 @@ static OV *gui_get_value(gui_obj *o, const char *name) {
     double v[2] = {0, 0};
     return gui_vecv(2, v);
   }
-  if (o->type == GT_AXES && (gui_ieq(name, "XLim") || gui_ieq(name, "YLim"))) {
+  if (o->type == GT_AXES && (gui_ieq(name, "XLim") || gui_ieq(name, "YLim") || gui_ieq(name, "ZLim"))) {
     double l[2];
-    gui_axis_lim(o, gui_ieq(name, "YLim"), l);
+    gui_axis_lim(o, gui_ieq(name, "ZLim") ? 2 : gui_ieq(name, "YLim"), l);
     return gui_vecv(2, l);
   }
-  if (o->type == GT_AXES && (gui_ieq(name, "XTick") || gui_ieq(name, "YTick"))) {
-    int y = gui_ieq(name, "YTick");
-    if (!gui_is(o, y ? "YTickMode" : "XTickMode", "manual")) {
-      double l[2], t[64], st, x, yy, w, h;
+  if (o->type == GT_AXES && (gui_ieq(name, "XTick") || gui_ieq(name, "YTick") || gui_ieq(name, "ZTick"))) {
+    int k = gui_ieq(name, "ZTick") ? 2 : gui_ieq(name, "YTick");
+    if (!gui_is(o, k == 2 ? "ZTickMode" : k ? "YTickMode" : "XTickMode", "manual")) {
+      double l[2], t[64], st;
       int n;
-      gui_axis_lim(o, y, l);
-      gui_rect(o, &x, &yy, &w, &h);
-      gui_nice_ticks(l[0], l[1], (int)fmax(2, fmin(10, (y ? h : w) / (y ? 34 : 72))), t, &n, &st);
+      gui_axis_lim(o, k, l);
+      gui_nice_ticks(l[0], l[1], 5, t, &n, &st);
       return gui_vecv(n, t);
     }
   }
-  if (o->type == GT_UICONTROL && gui_ieq(name, "Extent")) {
+  if (o->type == GT_AXES && (gui_ieq(name, "CameraPosition") || gui_ieq(name, "CameraTarget") ||
+                             gui_ieq(name, "CameraUpVector") || gui_ieq(name, "CameraViewAngle"))) {
+    double az, el, r[3], u[3], d[3], lim[3][2], c[3], v[3];
+    int k, is3 = gui_axes_is3d(o);
+    gui_view_get(o, &az, &el);
+    g3_basis(az, el, r, u, d);
+    for (k = 0; k < 3; k++) {
+      gui_axis_lim(o, k, lim[k]);
+      c[k] = (lim[k][0] + lim[k][1]) / 2;
+    }
+    if (gui_ieq(name, "CameraViewAngle")) return oc_scalar(is3 ? 10.34 : 6.6086);
+    if (gui_ieq(name, "CameraTarget")) return gui_vecv(3, c);
+    if (gui_ieq(name, "CameraUpVector")) {
+      v[0] = is3 ? 0 : 0;
+      v[1] = is3 ? 0 : 1;
+      v[2] = is3 ? 1 : 0;
+      return gui_vecv(3, v);
+    }
+    for (k = 0; k < 3; k++) v[k] = c[k] + d[k] * 10 * 0.8660254037844386 * (lim[k][1] - lim[k][0]);
+    return gui_vecv(3, v);
+  }
+  if (o->type == GT_AXES && gui_ieq(name, "DataAspectRatio") && !gui_is(o, "DataAspectRatioMode", "manual")) {
+    double lim[3][2], rg[3], m = INFINITY, v[3];
+    int k;
+    for (k = 0; k < 3; k++) {
+      gui_axis_lim(o, k, lim[k]);
+      rg[k] = lim[k][1] - lim[k][0];
+      if (rg[k] > 0 && rg[k] < m) m = rg[k];
+    }
+    for (k = 0; k < 3; k++) v[k] = gui_axes_is3d(o) && isfinite(m) && rg[k] > 0 ? rg[k] / m : 1;
+    return gui_vecv(3, v);
+  }  if (o->type == GT_UICONTROL && gui_ieq(name, "Extent")) {
     double fpx, v[4];
     gf_face *f = gui_font(o, &fpx);
     char *s = gui_string_all(o);
@@ -1379,7 +1458,9 @@ static gui_obj *gui_hit(gui_obj *parent, double x, double y) {
   for (i = parent->nkids - 1; i >= 0; i--) {
     gui_obj *c = parent->kids[i];
     if (!c->alive || gui_is(c, "Visible", "off") || c->type == GT_UIMENU || c->type == GT_LEGEND) continue;
-    if (c->type != GT_UICONTROL && c->type != GT_UIPANEL && c->type != GT_UIBUTTONGROUP && c->type != GT_AXES) continue;
+    if (c->type != GT_UICONTROL && c->type != GT_UIPANEL && c->type != GT_UIBUTTONGROUP && c->type != GT_AXES &&
+        c->type != GT_UITABLE)
+      continue;
     gui_rect(c, &c->lx, &c->ly, &c->lw, &c->lh);
     if (x >= c->lx && x < c->lx + c->lw && y >= c->ly && y < c->ly + c->lh) {
       if (c->type == GT_UIPANEL || c->type == GT_UIBUTTONGROUP) {
@@ -3051,6 +3132,9 @@ static void gui_cla(gui_obj *a, int reset) {
     gui_put(a, "XTickLabelMode", oc_str("auto"));
     gui_put(a, "YTickLabelMode", oc_str("auto"));
     gui_put(a, "CLimMode", oc_str("auto"));
+    gui_put(a, "ZLimMode", oc_str("auto"));
+    gui_put(a, "ZTickMode", oc_str("auto"));
+    gui_put(a, "ZTickLabelMode", oc_str("auto"));
   }
   gui_dirty(a);
 }

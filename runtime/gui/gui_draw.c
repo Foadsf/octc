@@ -1123,9 +1123,25 @@ static void gui_paint_panel(gui_obj *o, gcv *cv) {
 
 /* ================================================================== axes */
 
+/* Octave's tick spacing: the smallest of 1, 2, 5 x 10^k that gives at most 7 divisions over the range. */
+static double gui_tick_sep(double lo, double hi) {
+  double range = hi - lo, e;
+  int k, m;
+  static const double mult[3] = {1, 2, 5};
+  if (!(range > 0) || !isfinite(range)) return 1;
+  e = floor(log10(range)) - 2;
+  for (k = 0; k < 8; k++)
+    for (m = 0; m < 3; m++) {
+      double sep = mult[m] * pow(10, e + k);
+      if (range / sep <= 7.0 + 1e-9) return sep;
+    }
+  return pow(10, e + 8);
+}
+
 static void gui_nice_ticks(double lo, double hi, int target, double *ticks, int *n, double *step_out) {
-  double range = hi - lo, raw, mag, norm, step, t;
+  double range = hi - lo, step, t;
   int k = 0;
+  (void)target;
   *n = 0;
   if (!(range > 0) || !isfinite(range)) {
     if (isfinite(lo)) {
@@ -1135,72 +1151,117 @@ static void gui_nice_ticks(double lo, double hi, int target, double *ticks, int 
     *step_out = 1;
     return;
   }
-  if (target < 2) target = 2;
-  raw = range / target;
-  mag = pow(10, floor(log10(raw)));
-  norm = raw / mag;
-  step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+  step = gui_tick_sep(lo, hi);
   *step_out = step;
-  for (t = ceil(lo / step - 1e-9) * step; t <= hi + step * 1e-9 && k < 60; t += step) {
-    ticks[k++] = fabs(t) < step * 1e-9 ? 0 : t;
+  {
+    double i0 = ceil(lo / step - 1e-9);
+    for (t = i0 * step; t <= hi + step * 1e-9 && k < 60; t = (i0 + k) * step) {
+      ticks[k] = fabs(t) < step * 1e-9 ? 0 : t;
+      k++;
+    }
   }
   *n = k;
 }
 
-static void gui_child_extent(gui_obj *ax, int ylim, double *lo, double *hi, int *tight, int logscale) {
+static void gui_extent_data(OV *d, double *lo, double *hi, int logscale) {
+  oc_idx k, n;
+  if (!d || !oc_hasdata_cls(d->cls) || d->cls == OC_CHAR) return;
+  n = oc_numel(d);
+  for (k = 0; k < n; k++) {
+    double v = d->re[k];
+    if (!isfinite(v) || (logscale && v <= 0)) continue;
+    if (v < *lo) *lo = v;
+    if (v > *hi) *hi = v;
+  }
+}
+
+/* k: 0 X, 1 Y, 2 Z. Walks hggroup children too. */
+static void gui_child_extent_walk(gui_obj *ax, gui_obj *par, int k, double *lo, double *hi, int *tight, int logscale) {
   int i;
-  *lo = INFINITY;
-  *hi = -INFINITY;
-  *tight = 0;
-  for (i = 0; i < ax->nkids; i++) {
-    gui_obj *c = ax->kids[i];
+  static const char *const dn[3] = {"XData", "YData", "ZData"};
+  for (i = 0; i < par->nkids; i++) {
+    gui_obj *c = par->kids[i];
     OV *d = NULL;
-    oc_idx k, n;
     if (!c->alive || gui_is(c, "Visible", "off")) continue;
-    if (c->type == GT_LINE || c->type == GT_PATCH) d = gui_get(c, ylim ? "YData" : "XData");
-    else if (c->type == GT_TEXT) {
+    if (c->type == GT_HGGROUP) {
+      gui_child_extent_walk(ax, c, k, lo, hi, tight, logscale);
+      continue;
+    }
+    if (c->type == GT_SURFACE) {
+      d = gui_get(c, dn[k]);
+      gui_extent_data(d, lo, hi, logscale);
+      continue;
+    }
+    if (c->type == GT_LINE && gui_get(c, "__constline__")) continue;
+    if (c->type == GT_LINE || c->type == GT_PATCH) {
+      d = gui_get(c, dn[k]);
+      if (c->type == GT_PATCH && k < 2 && (!d || oc_isempty(d))) {
+        /* Faces/Vertices form */
+        OV *vt = gui_get(c, "Vertices");
+        if (vt && oc_hasdata_cls(vt->cls) && vt->r > 0 && vt->c > k) {
+          oc_idx q;
+          for (q = 0; q < vt->r; q++) {
+            double v = vt->re[(oc_idx)k * vt->r + q];
+            if (isfinite(v) && (!logscale || v > 0)) {
+              if (v < *lo) *lo = v;
+              if (v > *hi) *hi = v;
+            }
+          }
+        }
+        continue;
+      }
+      if (c->type == GT_PATCH && k == 2 && (!d || oc_isempty(d))) {
+        OV *vt = gui_get(c, "Vertices");
+        if (vt && oc_hasdata_cls(vt->cls) && vt->r > 0 && vt->c > 2) gui_extent_data(vt, lo, hi, 0); /* approximate */
+        continue;
+      }
+      gui_extent_data(d, lo, hi, logscale);
+      continue;
+    }
+    if (c->type == GT_TEXT) {
       double p[3];
-      if (gui_vec(c, "Position", p, 3) >= 2 && gui_is(c, "Units", "data")) {
-        double v = p[ylim ? 1 : 0];
+      if (k < 2 && gui_vec(c, "Position", p, 3) >= 2 && gui_is(c, "Units", "data")) {
+        double v = p[k];
         if (v < *lo) *lo = v;
         if (v > *hi) *hi = v;
       }
       continue;
-    } else if (c->type == GT_IMAGE) {
+    }
+    if (c->type == GT_IMAGE && k < 2) {
       OV *cd = gui_get(c, "CData");
       double r[2];
       int nr;
       *tight = 1;
       if (!cd || oc_isempty(cd)) continue;
-      nr = gui_vec(c, ylim ? "YData" : "XData", r, 2);
+      nr = gui_vec(c, dn[k], r, 2);
       if (nr < 1) {
         r[0] = 1;
-        r[1] = (double)(ylim ? cd->r : cd->c);
+        r[1] = (double)(k ? cd->r : cd->c);
       } else if (nr < 2)
         r[1] = r[0];
       {
-        double cnt = (double)(ylim ? cd->r : cd->c), half = cnt > 1 ? (r[1] - r[0]) / (cnt - 1) / 2 : 0.5;
+        double cnt = (double)(k ? cd->r : cd->c), half = cnt > 1 ? (r[1] - r[0]) / (cnt - 1) / 2 : 0.5;
         double a = fmin(r[0], r[1]) - half, b = fmax(r[0], r[1]) + half;
         if (a < *lo) *lo = a;
         if (b > *hi) *hi = b;
       }
-      continue;
-    }
-    if (!d || !oc_hasdata_cls(d->cls)) continue;
-    n = oc_numel(d);
-    for (k = 0; k < n; k++) {
-      double v = d->re[k];
-      if (!isfinite(v) || (logscale && v <= 0)) continue;
-      if (v < *lo) *lo = v;
-      if (v > *hi) *hi = v;
     }
   }
 }
 
+static void gui_child_extent(gui_obj *ax, int k, double *lo, double *hi, int *tight, int logscale) {
+  *lo = INFINITY;
+  *hi = -INFINITY;
+  *tight = 0;
+  gui_child_extent_walk(ax, ax, k, lo, hi, tight, logscale);
+}
+
 static void gui_axis_lim(gui_obj *ax, int ylim, double *out) {
-  const char *lim = ylim ? "YLim" : "XLim";
-  const char *mode = ylim ? "YLimMode" : "XLimMode";
-  int logscale = gui_is(ax, ylim ? "YScale" : "XScale", "log");
+  static const char *const lims[3] = {"XLim", "YLim", "ZLim"}, *const modes[3] = {"XLimMode", "YLimMode", "ZLimMode"},
+                           *const scales[3] = {"XScale", "YScale", "ZScale"};
+  const char *lim = lims[ylim];
+  const char *mode = modes[ylim];
+  int logscale = gui_is(ax, scales[ylim], "log");
   double lo, hi, ticks[64], step;
   int tight, n;
   if (gui_is(ax, mode, "manual")) {
@@ -1219,8 +1280,12 @@ static void gui_axis_lim(gui_obj *ax, int ylim, double *out) {
     }
   }
   gui_child_extent(ax, ylim, &lo, &hi, &tight, logscale);
+  {
+    static const char *const lm[3] = {"XLimitMethod", "YLimitMethod", "ZLimitMethod"};
+    if (gui_is(ax, lm[ylim], "tight")) tight = 1;
+  }
   if (!isfinite(lo) || !isfinite(hi)) {
-    lo = logscale ? 1 : 0;
+    lo = logscale ? 1 : (ylim == 2 ? -1 : 0);
     hi = logscale ? 10 : 1;
   } else if (lo == hi) {
     double d = lo == 0 ? 1 : fabs(lo) * 0.1;
@@ -1235,11 +1300,54 @@ static void gui_axis_lim(gui_obj *ax, int ylim, double *out) {
     gui_nice_ticks(lo, hi, 6, ticks, &n, &step);
     lo = floor(lo / step + 1e-9) * step;
     hi = ceil(hi / step - 1e-9) * step;
+  } else if (gui_is(ax, "__tight__", "on") && !tight && ylim == 2) {
+    /* axis tight on a Z extent without surfaces: keep data limits */
   }
   out[0] = lo;
   out[1] = hi;
 }
 
+/* effective colour limits: CLim when manual, otherwise the extent of the mapped data of the children */
+static void gui_clim_walk(gui_obj *par, double *lo, double *hi) {
+  int i;
+  for (i = 0; i < par->nkids; i++) {
+    gui_obj *c = par->kids[i];
+    OV *d = NULL;
+    if (!c->alive || gui_is(c, "Visible", "off")) continue;
+    if (c->type == GT_HGGROUP) {
+      gui_clim_walk(c, lo, hi);
+      continue;
+    }
+    if (c->type == GT_SURFACE) {
+      d = gui_get(c, "CData");
+      if (!d || oc_isempty(d)) d = gui_get(c, "ZData");
+    } else if (c->type == GT_PATCH) {
+      if (gui_is(c, "CDataMapping", "direct")) continue;
+      d = gui_get(c, "CData");
+      if (d && d->c == 3 && d->r == 1) d = NULL;
+    } else if (c->type == GT_IMAGE) {
+      if (!gui_is(c, "CDataMapping", "scaled")) continue;
+      d = gui_get(c, "CData");
+    }
+    gui_extent_data(d, lo, hi, 0);
+  }
+}
+
+static void gui_clim(gui_obj *ax, double *cl) {
+  if (gui_is(ax, "CLimMode", "manual") && gui_vec(ax, "CLim", cl, 2) == 2) return;
+  cl[0] = INFINITY;
+  cl[1] = -INFINITY;
+  gui_clim_walk(ax, &cl[0], &cl[1]);
+  if (!isfinite(cl[0]) || !isfinite(cl[1])) {
+    cl[0] = 0;
+    cl[1] = 1;
+  } else if (!(cl[1] > cl[0])) {
+    if (cl[0] == cl[1]) {
+      cl[0] -= 1;
+      cl[1] += 1;
+    }
+  }
+}
 static void gui_axes_limits(gui_obj *ax, double *xl, double *yl) {
   gui_axis_lim(ax, 0, xl);
   gui_axis_lim(ax, 1, yl);
@@ -1345,39 +1453,113 @@ static void gui_paint_line(gui_obj *ax, gui_obj *ln, gcv *cv) {
   free(py);
 }
 
-static void gui_paint_patch(gui_obj *ax, gui_obj *pa, gcv *cv) {
-  OV *X = gui_get(pa, "XData"), *Y = gui_get(pa, "YData");
-  double s = cv->s, fc[3] = {0, 0, 0}, ec[3] = {0, 0, 0};
-  int hasf, hase;
-  oc_idx r, cidx;
-  double alpha = gui_num(pa, "FaceAlpha", 1);
-  if (!X || !Y || !oc_hasdata_cls(X->cls) || !oc_hasdata_cls(Y->cls) || oc_isempty(X)) return;
-  hasf = gui_color(pa, "FaceColor", fc);
-  hase = gui_color(pa, "EdgeColor", ec);
-  if (!hasf && (gui_is(pa, "FaceColor", "flat") || gui_is(pa, "FaceColor", "interp"))) {
-    hasf = 1;
-    fc[0] = 0;
-    fc[1] = 0.447;
-    fc[2] = 0.741;
+/* colour of face f of a patch from its CData (flat mapping through the colormap and CLim) */
+static int gui_patch_flat_color(gui_obj *ax, gui_obj *pa, int f, int nfaces, double *rgb) {
+  OV *cd = gui_get(pa, "CData");
+  gui_obj *fig = gui_figure_of(ax);
+  double v, cl[2];
+  if (!cd || !oc_hasdata_cls(cd->cls) || oc_isempty(cd) || cd->cls == OC_CHAR) return 0;
+  if (cd->r == 1 && cd->c == 3 && nfaces == 1 && 0) return 0;
+  if (cd->r == 1 || cd->c == 1) v = cd->re[(oc_idx)f < oc_numel(cd) ? f : oc_numel(cd) - 1];
+  else v = cd->re[(oc_idx)(f < cd->c ? f : cd->c - 1) * cd->r];
+  if (gui_is(pa, "CDataMapping", "direct")) {
+    OV *cm = fig ? gui_get(fig, "Colormap") : NULL;
+    oc_idx n = cm && cm->c == 3 && cm->r > 0 ? cm->r : 64;
+    gui_colormap(fig, (floor(v) - 1 + 0.5) / (double)n, rgb);
+    return 1;
   }
-  for (cidx = 0; cidx < X->c; cidx++) {
-    double xs[512], ys[512];
-    int m = 0;
-    for (r = 0; r < X->r && m < 512; r++) {
-      double a, b, xv = X->re[cidx * X->r + r], yv = (cidx * Y->r + r) < oc_numel(Y) ? Y->re[cidx * Y->r + r] : 0;
-      if (!isfinite(xv) || !isfinite(yv)) continue;
-      gui_data_to_px(ax, xv, yv, &a, &b);
-      xs[m] = a * s;
-      ys[m] = b * s;
-      m++;
-    }
-    if (m >= 3 && hasf) gr_polygon(cv, xs, ys, m, gr_rgb(fc, alpha));
-    if (m >= 2 && hase && gui_linestyle(pa) >= 0)
-      gr_polyline(cv, xs, ys, m, fmax(gui_pt(gui_num(pa, "LineWidth", 0.5), s), 0.9 * s), gui_linestyle(pa),
-                  gr_rgb(ec, 1), 1);
-  }
+  gui_clim(ax, cl);
+  gui_colormap(fig, (v - cl[0]) / (cl[1] - cl[0]), rgb);
+  return 1;
 }
 
+static void gui_paint_patch(gui_obj *ax, gui_obj *pa, gcv *cv) {
+  OV *X = gui_get(pa, "XData"), *Y = gui_get(pa, "YData"), *F = gui_get(pa, "Faces"), *Vt = gui_get(pa, "Vertices");
+  double s = cv->s, fc[3] = {0, 0, 0}, ec[3] = {0, 0, 0};
+  int hasf, hase, fflat, eflat, use_fv, nfaces, f;
+  double alpha = gui_num(pa, "FaceAlpha", 1);
+  use_fv = F && Vt && oc_hasdata_cls(F->cls) && oc_hasdata_cls(Vt->cls) && !oc_isempty(F) && !oc_isempty(Vt) && Vt->c >= 2;
+  if (!use_fv && (!X || !Y || !oc_hasdata_cls(X->cls) || !oc_hasdata_cls(Y->cls) || oc_isempty(X))) return;
+  hasf = gui_color(pa, "FaceColor", fc);
+  hase = gui_color(pa, "EdgeColor", ec);
+  fflat = !hasf && (gui_is(pa, "FaceColor", "flat") || gui_is(pa, "FaceColor", "interp"));
+  eflat = !hase && (gui_is(pa, "EdgeColor", "flat") || gui_is(pa, "EdgeColor", "interp"));
+  nfaces = use_fv ? (int)F->r : (int)X->c;
+  for (f = 0; f < nfaces; f++) {
+    double xs[1024], ys[1024];
+    int m = 0, brk = 0, k;
+    double facec[3], edgec[3];
+    if (use_fv) {
+      for (k = 0; k < F->c && m < 1024; k++) {
+        double idx = F->re[(oc_idx)k * F->r + f], a, b;
+        int ii;
+        if (!isfinite(idx)) {
+          brk = 1;
+          continue;
+        }
+        ii = (int)idx - 1;
+        if (ii < 0 || ii >= Vt->r) continue;
+        if (!isfinite(Vt->re[ii]) || !isfinite(Vt->re[Vt->r + ii])) {
+          brk = 1;
+          xs[m] = NAN;
+          ys[m] = NAN;
+          m++;
+          continue;
+        }
+        gui_data_to_px(ax, Vt->re[ii], Vt->re[Vt->r + ii], &a, &b);
+        xs[m] = a * s;
+        ys[m] = b * s;
+        m++;
+      }
+    } else {
+      oc_idx r;
+      for (r = 0; r < X->r && m < 1024; r++) {
+        double a, b, xv = X->re[(oc_idx)f * X->r + r],
+                     yv = ((oc_idx)f * Y->r + r) < oc_numel(Y) ? Y->re[(oc_idx)f * Y->r + r] : 0;
+        if (!isfinite(xv) || !isfinite(yv)) {
+          brk = 1;
+          continue;
+        }
+        gui_data_to_px(ax, xv, yv, &a, &b);
+        xs[m] = a * s;
+        ys[m] = b * s;
+        m++;
+      }
+    }
+    facec[0] = fc[0];
+    facec[1] = fc[1];
+    facec[2] = fc[2];
+    edgec[0] = ec[0];
+    edgec[1] = ec[1];
+    edgec[2] = ec[2];
+    if (fflat && !gui_patch_flat_color(ax, pa, f, nfaces, facec)) {
+      facec[0] = 0;
+      facec[1] = 0.447;
+      facec[2] = 0.741;
+    }
+    if (eflat && !gui_patch_flat_color(ax, pa, f, nfaces, edgec)) {
+      edgec[0] = 0;
+      edgec[1] = 0.447;
+      edgec[2] = 0.741;
+    }
+    if (m >= 3 && (hasf || fflat) && !brk) gr_polygon(cv, xs, ys, m, gr_rgb(facec, alpha));
+    if (m >= 2 && (hase || eflat) && gui_linestyle(pa) >= 0) {
+      double lw = fmax(gui_pt(gui_num(pa, "LineWidth", 0.5), s), 0.9 * s);
+      int ea = 0;
+      uint32_t ecol = gr_rgb(edgec, gui_num(pa, "EdgeAlpha", 1));
+      (void)ea;
+      if (!brk) gr_polyline(cv, xs, ys, m, lw, gui_linestyle(pa), ecol, m >= 3);
+      else { /* runs separated by NaN vertices stay open */
+        int start = 0;
+        for (k = 0; k <= m; k++)
+          if (k == m || !isfinite(xs[k])) {
+            if (k - start >= 2) gr_polyline(cv, xs + start, ys + start, k - start, lw, gui_linestyle(pa), ecol, 0);
+            start = k + 1;
+          }
+      }
+    }
+  }
+}
 static void gui_colormap(gui_obj *fig, double t, double *rgb) {
   OV *cm = fig ? gui_get(fig, "Colormap") : NULL;
   if (cm && oc_hasdata_cls(cm->cls) && cm->c == 3 && cm->r > 0) {
@@ -1418,10 +1600,10 @@ static void gui_paint_image(gui_obj *ax, gui_obj *im, gcv *cv) {
   }
   for (r = 0; r < C->r; r++)
     for (c = 0; c < C->c; c++) {
-      double cx = C->c > 1 ? xd[0] + (xd[1] - xd[0]) * c / (double)(C->c - 1) : xd[0];
-      double cy = C->r > 1 ? yd[0] + (yd[1] - yd[0]) * r / (double)(C->r - 1) : yd[0];
-      double hx = C->c > 1 ? (xd[1] - xd[0]) / (double)(C->c - 1) / 2 : 0.5;
-      double hy = C->r > 1 ? (yd[1] - yd[0]) / (double)(C->r - 1) / 2 : 0.5;
+      double cx = C->c > 1 ? xd[0] + (xd[1] - xd[0]) * c / (double)(C->c - 1) : (xd[0] + xd[1]) / 2;
+      double cy = C->r > 1 ? yd[0] + (yd[1] - yd[0]) * r / (double)(C->r - 1) : (yd[0] + yd[1]) / 2;
+      double hx = C->c > 1 ? (xd[1] - xd[0]) / (double)(C->c - 1) / 2 : (xd[1] - xd[0]) / 2 + 0.5;
+      double hy = C->r > 1 ? (yd[1] - yd[0]) / (double)(C->r - 1) / 2 : (yd[1] - yd[0]) / 2 + 0.5;
       double ax0, ay0, ax1, ay1, rgb[3], v = C->re[c * C->r + r], t;
       OV *cm = fig ? gui_get(fig, "Colormap") : NULL;
       oc_idx nmap = cm && cm->c == 3 ? cm->r : 64;
@@ -1434,8 +1616,67 @@ static void gui_paint_image(gui_obj *ax, gui_obj *im, gcv *cv) {
         else if (!scaled) t = (v + 0.5) / 256.0;
       }
       gui_colormap(fig, t, rgb);
-      gr_fill_rect(cv, fmin(ax0, ax1) * s, fmin(ay0, ay1) * s, fmax(ax0, ax1) * s, fmax(ay0, ay1) * s, gr_rgb(rgb, 1));
+      { /* snap to whole device pixels so neighbouring cells meet without seams */
+        double bx0 = floor(fmin(ax0, ax1) * s + 0.5), bx1 = floor(fmax(ax0, ax1) * s + 0.5),
+               by0 = floor(fmin(ay0, ay1) * s + 0.5), by1 = floor(fmax(ay0, ay1) * s + 0.5);
+        if (bx1 <= bx0 && fmax(ax0, ax1) > fmin(ax0, ax1)) bx1 = bx0 + 1;
+        if (by1 <= by0 && fmax(ay0, ay1) > fmin(ay0, ay1)) by1 = by0 + 1;
+        gr_fill_rect(cv, bx0, by0, bx1, by1, gr_rgb(rgb, 1));
+      }
     }
+}
+
+/* text at an arbitrary angle (degrees, counter-clockwise): drawn upright into a coverage mask and resampled */
+static void gr_text_angle(gcv *cv, gf_face *f, double px, const char *s, double x, double y, int halign, int valign,
+                          uint32_t c, double deg) {
+  double w = gr_text_w(f, px, s), asc = gf_ascent(f, px), desc = gf_descent(f, px), h = asc + desc;
+  int bw = (int)ceil(w) + 6, bh = (int)ceil(h) + 6, i, j;
+  uint32_t *buf;
+  gcv t;
+  double th = deg * 3.14159265358979323846 / 180.0, cs = cos(th), sn = sin(th), ax0, ay0, half;
+  int x0, y0, x1, y1;
+  if (bw < 4 || bh < 4) return;
+  buf = (uint32_t *)oc_malloc(sizeof(uint32_t) * (size_t)bw * (size_t)bh);
+  for (i = 0; i < bw * bh; i++) buf[i] = 0xFF000000u;
+  t.p = buf;
+  t.w = bw;
+  t.h = bh;
+  t.cx0 = 0;
+  t.cy0 = 0;
+  t.cx1 = bw;
+  t.cy1 = bh;
+  t.s = 1.0;
+  gr_text(&t, f, px, s, 3, 3, 0, 0, 0xFFFFFFFFu, 0);
+  ax0 = halign == 1 ? 3 + w / 2 : halign == 2 ? 3 + w : 3;
+  ay0 = valign == 0 ? 3 : valign == 1 ? 3 + h / 2 : valign == 2 ? 3 + h : 3 + asc;
+  half = hypot(w, h) + 4;
+  x0 = (int)floor(x - half);
+  x1 = (int)ceil(x + half);
+  y0 = (int)floor(y - half);
+  y1 = (int)ceil(y + half);
+  for (j = y0; j < y1; j++) {
+    if (j < cv->cy0 || j >= cv->cy1) continue;
+    for (i = x0; i < x1; i++) {
+      double dx = i + 0.5 - x, dy = j + 0.5 - y, u, v, fx, fy, cov;
+      int ix, iy;
+      if (i < cv->cx0 || i >= cv->cx1) continue;
+      u = dx * cs - dy * sn;
+      v = dx * sn + dy * cs;
+      fx = ax0 + u - 0.5;
+      fy = ay0 + v - 0.5;
+      ix = (int)floor(fx);
+      iy = (int)floor(fy);
+      if (ix < 0 || iy < 0 || ix + 1 >= bw || iy + 1 >= bh) continue;
+      {
+        double tx = fx - ix, ty = fy - iy;
+        double c00 = (buf[iy * bw + ix] & 255) / 255.0, c10 = (buf[iy * bw + ix + 1] & 255) / 255.0,
+               c01 = (buf[(iy + 1) * bw + ix] & 255) / 255.0, c11 = (buf[(iy + 1) * bw + ix + 1] & 255) / 255.0;
+        cov = (c00 * (1 - tx) + c10 * tx) * (1 - ty) + (c01 * (1 - tx) + c11 * tx) * ty;
+      }
+      if (cov > 0.01) gr_blend(cv->p + (size_t)j * (size_t)cv->w + (size_t)i, c, cov);
+    }
+  }
+  free(buf);
 }
 
 static void gui_paint_text_obj(gui_obj *ax, gui_obj *t, gcv *cv) {
@@ -1450,7 +1691,7 @@ static void gui_paint_text_obj(gui_obj *ax, gui_obj *t, gcv *cv) {
   } else if (gui_is(t, "Units", "pixels")) {
     x = ax->prx + p[0];
     y = ax->pry + ax->prh - p[1];
-  } else
+  } else if (!gui_project3d(ax, p, &x, &y))
     gui_data_to_px(ax, p[0], p[1], &x, &y);
   f = gui_font(t, &fpx);
   gui_color(t, "Color", c);
@@ -1468,7 +1709,9 @@ static void gui_paint_text_obj(gui_obj *ax, gui_obj *t, gcv *cv) {
       gr_fill_rect(cv, bx - 2 * s, by, bx + w + 2 * s, by + h, gr_rgb(bgc, 1));
     }
   }
-  if (gui_is(t, "Interpreter", "none"))
+  if (fabs(rot) > 0.5 && fabs(rot - 90) >= 1 && isfinite(rot))
+    gr_text_angle(cv, f, fpx * s, str, x * s, y * s, ha, va, gr_rgb(c, 1), rot);
+  else if (gui_is(t, "Interpreter", "none"))
     gr_text(cv, f, fpx * s, str, x * s, y * s, ha, va, gr_rgb(c, 1), fabs(rot - 90) < 1);
   else
     gr_tex(cv, f, fpx * s, str, x * s, y * s, ha, va, gr_rgb(c, 1), fabs(rot - 90) < 1, 0);
@@ -1483,8 +1726,49 @@ static gui_obj *gui_label_obj(gui_obj *ax, const char *prop) {
   return gui_from_handle(v->re[0]);
 }
 
-static void gui_paint_axes(gui_obj *ax, gcv *cv) {
-  static const double def_axc[3] = {0.15, 0.15, 0.15}, def_grid[3] = {0.15, 0.15, 0.15};
+static int g3_patch_scene(gui_obj *c);
+
+/* children of an axes (or of an hggroup inside it) painted with the 2-D primitives */
+static void gui_paint_children2d(gui_obj *ax, gui_obj *par, gcv *cv, double x0, double y0, double x1, double y1, int *save) {
+  int i;
+  for (i = 0; i < par->nkids; i++) {
+    gui_obj *c = par->kids[i];
+    int sv2[4];
+    if (!c->alive || gui_is(c, "Visible", "off") || gui_is(c, "__axlabel__", "on")) continue;
+    if (c->type == GT_HGGROUP) {
+      gui_paint_children2d(ax, c, cv, x0, y0, x1, y1, save);
+      continue;
+    }
+    if (c->type == GT_SURFACE || c->type == GT_LIGHT) continue;
+    if (c->type == GT_PATCH && g3_patch_scene(c)) continue;
+    if (c->type == GT_TEXT && gui_is(c, "Clipping", "off")) gr_clip_pop(cv, save), gr_clip_push(cv, 0, 0, cv->w, cv->h, sv2);
+    if (c->type == GT_LINE && gui_get(c, "__constline__")) { /* xline / yline: span the current limits */
+      double a[2], b[2];
+      int yl = gui_is(c, "__constline__", "y");
+      OV *Xd = gui_get(c, "XData"), *Yd = gui_get(c, "YData");
+      if (Xd && Yd && oc_numel(Xd) == 2 && oc_numel(Yd) == 2) {
+        if (yl) {
+          a[0] = ax->cache_xl[0];
+          a[1] = ax->cache_xl[1];
+          b[0] = b[1] = Yd->re[0];
+          gui_put(c, "XData", gui_vecv(2, a));
+        } else {
+          a[0] = ax->cache_yl[0];
+          a[1] = ax->cache_yl[1];
+          b[0] = b[1] = Xd->re[0];
+          gui_put(c, "YData", gui_vecv(2, a));
+        }
+      }
+    }
+    if (c->type == GT_LINE) gui_paint_line(ax, c, cv);
+    else if (c->type == GT_PATCH) gui_paint_patch(ax, c, cv);
+    else if (c->type == GT_IMAGE) gui_paint_image(ax, c, cv);
+    else if (c->type == GT_TEXT) gui_paint_text_obj(ax, c, cv);
+    if (c->type == GT_TEXT && gui_is(c, "Clipping", "off")) gr_clip_pop(cv, sv2), gr_clip_push(cv, x0, y0, x1, y1, save);
+  }
+}
+
+static void gui_paint_axes(gui_obj *ax, gcv *cv) {  static const double def_axc[3] = {0.15, 0.15, 0.15}, def_grid[3] = {0.15, 0.15, 0.15};
   double s = cv->s, x0, y0, x1, y1, xl[2], yl[2], fpx, xt[64], yt[64], xstep, ystep, tl;
   int nxt = 0, nyt = 0, k, save[4], i;
   double axc[3], ayc[3], gc[3];
@@ -1494,6 +1778,10 @@ static void gui_paint_axes(gui_obj *ax, gcv *cv) {
   int visible = !gui_is(ax, "Visible", "off");
   double maxytw = 0;
   gui_obj *lbl;
+  if (gui_axes_is3d(ax)) {
+    gui_paint_axes3d(ax, cv);
+    return;
+  }
   x0 = ax->lx;
   y0 = ax->ly;
   x1 = ax->lx + ax->lw;
@@ -1564,17 +1852,8 @@ static void gui_paint_axes(gui_obj *ax, gcv *cv) {
     }
   /* children */
   gr_clip_push(cv, x0, y0, x1, y1, save);
-  for (i = 0; i < ax->nkids; i++) {
-    gui_obj *c = ax->kids[i];
-    int sv2[4];
-    if (!c->alive || gui_is(c, "Visible", "off") || gui_is(c, "__axlabel__", "on")) continue;
-    if (c->type == GT_TEXT && gui_is(c, "Clipping", "off")) gr_clip_pop(cv, save), gr_clip_push(cv, 0, 0, cv->w, cv->h, sv2);
-    if (c->type == GT_LINE) gui_paint_line(ax, c, cv);
-    else if (c->type == GT_PATCH) gui_paint_patch(ax, c, cv);
-    else if (c->type == GT_IMAGE) gui_paint_image(ax, c, cv);
-    else if (c->type == GT_TEXT) gui_paint_text_obj(ax, c, cv);
-    if (c->type == GT_TEXT && gui_is(c, "Clipping", "off")) gr_clip_pop(cv, sv2), gr_clip_push(cv, x0, y0, x1, y1, save);
-  }
+  gui_paint_scene2d(ax, cv, x0, y0, x1, y1);
+  gui_paint_children2d(ax, ax, cv, x0, y0, x1, y1, save);
   gr_clip_pop(cv, save);
   if (!visible) goto labels;
   /* axis lines, ticks and labels */
@@ -1804,8 +2083,11 @@ static void gui_paint_children(gui_obj *parent, gcv *cv, gui_obj *fig) {
       gr_clip_pop(cv, sv2);
     } else if (c->type == GT_UICONTROL) {
       gui_paint_uicontrol(c, cv, fig);
+    } else if (c->type == GT_UITABLE) {
+      gui_paint_uitable(c, cv, fig);
     } else if (c->type == GT_AXES) {
-      gui_paint_axes(c, cv);
+      if (gui_is(c, "__colorbar__", "on")) gui_paint_colorbar(c, cv);
+      else gui_paint_axes(c, cv);
     }
   }
   gr_clip_pop(cv, save);
