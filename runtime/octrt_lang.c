@@ -531,6 +531,14 @@ static void ol_num_elem(olbuf *b, const OV *v, oc_idx i) {
   ol_put(b, buf);
 }
 
+static int ol_is2d(const OV *v) {
+  char d[64];
+  const char *x;
+  snprintf(d, sizeof d, "%s", oc_dims_str(v));
+  x = strchr(d, 'x');
+  return x && !strchr(x + 1, 'x');
+}
+
 static void ol_fmt_value(olbuf *b, OV *v) {
   char buf[96];
   oc_idx n = oc_numel(v), i, j;
@@ -563,7 +571,7 @@ static void ol_fmt_value(olbuf *b, OV *v) {
     ol_num_elem(b, v, 0);
     return;
   }
-  if (v->r > 0 && v->c > 0 && n == v->r * v->c && strchr(oc_dims_str(v), 'x') == strrchr(oc_dims_str(v), 'x')) {
+  if (v->r > 0 && v->c > 0 && n == v->r * v->c && ol_is2d(v)) {
     ol_put(b, "[");
     for (i = 0; i < v->r; i++) {
       if (i) ol_put(b, "; ");

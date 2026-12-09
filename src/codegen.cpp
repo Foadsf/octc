@@ -455,6 +455,7 @@ struct Gen {
       auto f = synthFn(*ci, cd.name, "CT" + std::to_string(ci->fileId) + "_" + mang, classPath, cd.line);
       f->isCtor = true;
       f->outs.push_back("obj");
+      f->varargin = true;  // Octave's implicit constructor accepts (and ignores) any arguments
       ci->ctor = f;
       ci->ctorC = f->cname;
       worklist.push_back({f.get(), f->cname, ci->fileId});
