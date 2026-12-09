@@ -24,7 +24,17 @@ add_custom_command(
   DEPENDS ${RT_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_runtime.cmake
   COMMENT "Embedding the octc C runtime")
 
-add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/codegen.cpp ${EMBED_INC})
+set(STD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdlib)
+file(GLOB STD_SOURCES CONFIGURE_DEPENDS ${STD_DIR}/*.m)
+set(STD_INC ${CMAKE_CURRENT_BINARY_DIR}/gen/stdlib_embed.inc)
+add_custom_command(
+  OUTPUT ${STD_INC}
+  COMMAND ${CMAKE_COMMAND} -DSTD_DIR=${STD_DIR} -DOUT=${STD_INC}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
+  DEPENDS ${STD_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
+  COMMENT "Embedding the octc .m library")
+
+add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/codegen.cpp ${EMBED_INC} ${STD_INC})
 target_include_directories(octc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen src)
 if(WIN32)
   target_compile_definitions(octc PRIVATE _CRT_SECURE_NO_WARNINGS)

@@ -1,0 +1,54 @@
+    Tol = 1.0000e-03
+    a = 1
+    b = 5
+    mode = slow
+    verbose = 0
+{
+  [1,1] = b
+  [1,2] = Tol
+  [1,3] = verbose
+}
+1 5 slow 0.001 0
+p =
+
+inputParser object with properties:
+
+   FunctionName    : "myfun"
+   CaseSensitive   : false
+   KeepUnmatched   : false
+   PartialMatching : true
+   StructExpand    : true
+
+Defined parameters:
+
+   {Tol, a, b, mode, verbose}
+
+inputParser
+1
+myfun: failed validation of 'a'.  Checked with "isnumeric"
+myfun: failed validation of 'mode'.  Checked with "ischar"
+myfun: argument 'bogus' is not a declared parameter or switch
+myfun: no value for parameter 'mode'
+    bogus = 3
+1
+{
+  [1,1] = Tol
+  [1,2] = a
+  [1,3] = b
+  [1,4] = mode
+  [1,5] = verbose
+}
+7
+5
+x
+5
+1
+{
+  [1,1] = y
+}
+   4   3
+abc
+xyz
+inputParser.addRequired: can't have a Required argument after Optional, Parameter, or Switch
+inputParser.addOptional: argname 'n' has already been declared
+inputParser.parse: not enough input arguments

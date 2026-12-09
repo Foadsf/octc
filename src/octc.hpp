@@ -196,5 +196,7 @@ struct CodegenOptions {
 
 std::string generateC(Program &prog, const CodegenOptions &opt);
 const std::string &runtimeSource();
+// Source of a library function/class written in the Octave language and embedded in octc (stdlib/*.m).
+bool stdlibSource(const std::string &name, std::string &out);
 
 }  // namespace octc

@@ -788,6 +788,29 @@ struct Gen {
     }
     return false;
   }
+  // Library sources embedded in octc (stdlib/*.m): used when nothing on the search path defines `name`.
+  bool loadFromStdlib(const std::string &name) {
+    std::string src;
+    if (name.find('.') != std::string::npos || !stdlibSource(name, src)) return false;
+    std::string path = "<octc stdlib>/" + name + ".m";
+    for (auto &f : prog.files)
+      if (f.path == path) return false;
+    int id = (int)prog.files.size();
+    SourceFile sf = parseFile(path, src, id);
+    prog.files.push_back(std::move(sf));
+    registerFile(id);
+    SourceFile &nf = prog.files[id];
+    if (nf.isScript) return false;
+    if (nf.cls) {
+      for (auto &f : nf.funcs) worklist.push_back(fileFns[id][f->name]);
+      finalizeClasses();
+      return true;
+    }
+    if (!publicFns.count(name)) publicFns[name] = fileFns[id][nf.funcs[0]->name];
+    for (auto &f : nf.funcs) worklist.push_back(fileFns[id][f->name]);
+    return true;
+  }
+
   const FnRef *findFn(const std::string &name, int fileId) {
     if (fileId < (int)fileFns.size()) {
       auto it = fileFns[fileId].find(name);
@@ -795,7 +818,7 @@ struct Gen {
     }
     auto it = publicFns.find(name);
     if (it != publicFns.end()) return &it->second;
-    if (!isBuiltin(name) && loadFromPath(name)) {
+    if (!isBuiltin(name) && (loadFromPath(name) || loadFromStdlib(name))) {
       auto it2 = publicFns.find(name);
       if (it2 != publicFns.end()) return &it2->second;
     }

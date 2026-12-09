@@ -864,7 +864,7 @@ struct Parser {
       Token c = next();
       if (is(T::Id) && cur().line == c.line) {
         const Token &n = ahead();
-        if (n.kind == T::Newline || n.kind == T::Semi || n.kind == T::Eof || n.line != cur().line) {
+        if (n.kind == T::Newline || n.kind == T::Semi || n.kind == T::Comma || n.kind == T::Eof || n.line != cur().line) {
           s->ident = next().text;
           vars.insert(s->ident);
         }

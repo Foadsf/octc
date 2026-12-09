@@ -34,11 +34,20 @@ namespace fs = std::filesystem;
 using namespace octc;
 
 #include "runtime_embed.inc"
+#include "stdlib_embed.inc"
 
 namespace octc {
 const std::string &runtimeSource() {
   static const std::string s(reinterpret_cast<const char *>(kOctcRuntime), kOctcRuntimeLen);
   return s;
+}
+bool stdlibSource(const std::string &name, std::string &out) {
+  for (int i = 0; kOctcStdlib[i].name; i++)
+    if (name == kOctcStdlib[i].name) {
+      out.assign(reinterpret_cast<const char *>(kOctcStdlib[i].data), kOctcStdlib[i].len);
+      return true;
+    }
+  return false;
 }
 }  // namespace octc
 
