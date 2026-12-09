@@ -429,5 +429,13 @@ OC_BUILTIN(onCleanup)
 /* ===== octrt_io.c : archives, images, preferences, clipboard ===== */
 #include "io_builtins.def"
 
+/* ===== octrt_lang.c : classdef support ===== */
+OC_BUILTIN(isobject)
+OC_BUILTIN(isvalid)
+OC_BUILTIN(ismethod)
+OC_BUILTIN(isprop)
+OC_BUILTIN(methods)
+OC_BUILTIN(properties)
+
 /* ===== octrt_gui.c : Handle Graphics (native GUI) ===== */
 #include "gui/gui_builtins.def"

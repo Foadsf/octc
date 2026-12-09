@@ -376,6 +376,7 @@ OV *oc_binary(int op, OV *a, OV *b) {
     }
   }
   if (a->cls > OC_UINT64 || b->cls > OC_UINT64) {
+    if (a->cls == OC_OBJECT || b->cls == OC_OBJECT) return oc_obj_binary(op, a, b);
     if ((op == OC_OP_EQ || op == OC_OP_NE) && a->cls == OC_CELL && b->cls == OC_CELL) op_type_error(op, a, b);
     op_type_error(op, a, b);
   }
@@ -408,6 +409,7 @@ OV *oc_binary(int op, OV *a, OV *b) {
 OV *oc_unary(int op, OV *a) {
   oc_idx n = oc_numel(a), i;
   OV *r;
+  if (a->cls == OC_OBJECT) return oc_obj_unary(op, a);
   if (op == OC_OP_TRANSPOSE || op == OC_OP_CTRANSPOSE) {
     if (a->cls == OC_FUNC) oc_error("transpose not defined for function handle");
     return oc_transpose(a, op == OC_OP_CTRANSPOSE);
@@ -1014,6 +1016,7 @@ OV *oc_index_named(OV *x, int n, OV **idx, const char *name) {
 
 static OV *op_index_impl(OV *x, int n, OV **idx) {
   OV *res;
+  if (x->cls == OC_OBJECT) return oc_obj_index(x, n, idx);
   if (x->cls == OC_FUNC) {
     OV *out[1] = {NULL};
     oc_call(x, n, idx, 1, out);
@@ -1185,6 +1188,7 @@ void oc_struct_set(OV *s, oc_idx e, const char *name, OV *v) {
 
 OV *oc_field(OV *x, const char *name) {
   int f;
+  if (x->cls == OC_OBJECT) return oc_obj_get(x, name);
   if (x->cls != OC_STRUCT) {
     if (x->cls == OC_FUNC) oc_error("invalid use of a function handle");
     oc_error("%s cannot be indexed with .", oc_numel(x) == 1 ? "scalar" : "matrix");
@@ -1198,6 +1202,11 @@ OV *oc_field(OV *x, const char *name) {
 int oc_field_list(OV *x, const char *name, OV ***out) {
   int f;
   oc_idx n, e;
+  if (x->cls == OC_OBJECT) {
+    *out = (OV **)oc_malloc(sizeof(OV *));
+    (*out)[0] = oc_obj_get(x, name);
+    return 1;
+  }
   if (x->cls != OC_STRUCT) oc_error("%s cannot be indexed with .", oc_numel(x) == 1 ? "scalar" : "matrix");
   f = oc_struct_findfield(x, name);
   if (f < 0) oc_error("invalid use of undefined value");
@@ -1613,6 +1622,10 @@ static void op_leaf(OV **slot, const oc_sub *s, OV *rhs) {
 
 static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
   OV *base, *sub;
+  if (*slot && (*slot)->cls == OC_OBJECT) {
+    oc_obj_assign(slot, depth, s, rhs);
+    return;
+  }
   if (depth == 1) {
     op_leaf(slot, s, rhs);
     return;
@@ -1696,7 +1709,9 @@ OV *oc_peek(OV *x, int depth, const oc_sub *subs) {
     const oc_sub *s = &subs[d];
     OV *nx = NULL;
     if (s->kind == OC_SUB_FIELD) {
-      if (cur->cls == OC_STRUCT && oc_numel(cur) == 1) {
+      if (cur->cls == OC_OBJECT) {
+        nx = oc_obj_get(cur, s->name);
+      } else if (cur->cls == OC_STRUCT && oc_numel(cur) == 1) {
         OV *v = oc_struct_get(cur, 0, s->name);
         nx = v ? oc_ref(v) : NULL;
       }

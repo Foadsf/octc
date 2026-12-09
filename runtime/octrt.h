@@ -68,7 +68,8 @@ typedef enum {
   OC_UINT64,
   OC_CELL,
   OC_STRUCT,
-  OC_FUNC
+  OC_FUNC,
+  OC_OBJECT /* classdef object: 1x1, properties stored like struct fields, class in the `f` slot */
 } oc_class;
 
 typedef struct OV OV;
@@ -351,6 +352,8 @@ double oc_now(void);                           /* wall-clock seconds */
 #define OC_BUILTIN(name) void oc_bi_##name(OV *const *caps, int nin, OV **in, int nout, OV **out);
 #include "builtins.def"
 #undef OC_BUILTIN
+
+#include "octrt_lang.h"
 
 typedef struct oc_builtin_entry {
   const char *name;

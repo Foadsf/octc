@@ -34,11 +34,20 @@ namespace fs = std::filesystem;
 using namespace octc;
 
 #include "runtime_embed.inc"
+#include "stdlib_embed.inc"
 
 namespace octc {
 const std::string &runtimeSource() {
   static const std::string s(reinterpret_cast<const char *>(kOctcRuntime), kOctcRuntimeLen);
   return s;
+}
+bool stdlibSource(const std::string &name, std::string &out) {
+  for (int i = 0; kOctcStdlib[i].name; i++)
+    if (name == kOctcStdlib[i].name) {
+      out.assign(reinterpret_cast<const char *>(kOctcStdlib[i].data), kOctcStdlib[i].len);
+      return true;
+    }
+  return false;
 }
 }  // namespace octc
 
@@ -408,7 +417,19 @@ static Program loadProgram(const Options &o) {
   for (size_t i = 0; i < o.inputs.size(); i++) {
     fs::path p = o.inputs[i];
     std::string src = readFile(p);
-    prog.files.push_back(parseFile(p.string(), src, (int)i));
+    SourceFile sf = parseFile(p.string(), src, (int)i);
+    // a file inside +pkg folders belongs to that package; its parent directory joins the search path
+    fs::path d = fs::absolute(p).parent_path();
+    std::string pkg;
+    while (!d.empty() && d.filename().string().size() > 1 && d.filename().string()[0] == '+') {
+      pkg = d.filename().string().substr(1) + (pkg.empty() ? "" : ".") + pkg;
+      d = d.parent_path();
+    }
+    if (!pkg.empty()) {
+      sf.pkg = pkg;
+      prog.searchPath.push_back(d.string());
+    }
+    prog.files.push_back(std::move(sf));
   }
   prog.entryFile = 0;
   fs::path dir = fs::absolute(fs::path(o.inputs[0])).parent_path();

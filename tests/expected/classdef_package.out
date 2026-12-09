@@ -1,0 +1,20 @@
+geo.shapes.Circle
+circle: area=12.566 perimeter=12.566
+rect: area=12.000 perimeter=14.000
+27.7080
+1
+1
+0
+round
+round
+42
+cannot instantiate object for abstract class 'geo.Shape'
+6
+1
+c =
+
+  1x1 geo.shapes.Circle object with properties:
+
+      radius: 6
+        KIND: 'round'
+        name: 'circle'

@@ -96,9 +96,18 @@ Programs are script files (with local functions) or function files; functions in
   8:`, cell/struct layouts, `format long`) and error messages/identifiers follow Octave, so
   `err.message` prints the same text.
 
+### Language features
+
+* Indexing the result of any expression (`f(x)(2)`, `x'(:)`, `end` inside such indexes).
+* Nested functions sharing parent variables by reference, including handles to them.
+* Packages (`+pkg`, nested packages, `import`).
+* classdef subset: value and handle classes, properties, methods, static methods, constructors, `@Class` folders, inheritance (`obj@Super`, `m@Super`), get./set. accessors, operator overloading, Octave-style object display, and an embedded `inputParser`.
+* Cs-list targets such as `[c{1:n}] = f(...)`.
+
 ### Not supported (by design or not yet)
 
-* N-dimensional arrays (2-D only), `classdef` classes, sparse matrices.
+* N-dimensional arrays (2-D only), sparse matrices.
+* classdef limits: no object arrays, events, enumerations or `matlab.mixin.*` (beyond handle); access attributes are parsed but not enforced; `subsref`/`subsasgn` overloads; destructors are not run automatically.
 * `eval`/`evalin`/`assignin` of strings only known at run time, `str2func` of anonymous
   function text at run time — there is no interpreter inside the executable.
 * 3-D plotting (`plot3`, `surf`, `mesh`), `getframe`, `uitable`, `uitree`, timers.
@@ -212,7 +221,7 @@ examples/   hello.m bench_loops.m
   speed-up for loops).
 * Optional heterogeneous offload of large elementwise/GEMM kernels through runtime-loaded
   Vulkan/OpenCL (SPIR-V), with the CPU path as the always-available fallback.
-* N-D arrays, sparse matrices, `classdef` value classes.
+* N-D arrays, sparse matrices, classdef object arrays and events.
 
 ## License
 

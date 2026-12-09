@@ -392,6 +392,10 @@ OCB(delete) {
   int k;
   OC_BI_PROLOGUE;
   if (nin < 1) oc_error("Invalid call to delete");
+  if (in[0]->cls == OC_OBJECT) {
+    oc_obj_bi_delete(in[0]);
+    return;
+  }
   if (in[0]->cls == OC_CHAR) {
     for (k = 0; k < nin; k++) {
       char *s = sy_str(in[k], "delete");

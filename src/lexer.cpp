@@ -353,7 +353,7 @@ struct Lexer {
           continue;
         }
       }
-      if (std::string("+-*/\\^<>=&|!~:.@").find(c) != std::string::npos) {
+      if (std::string("+-*/\\^<>=&|!~:.@?").find(c) != std::string::npos) {
         i++;
         push(T::Op, std::string(1, c), start);
         continue;
