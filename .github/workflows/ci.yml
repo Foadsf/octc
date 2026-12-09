@@ -20,8 +20,8 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - uses: mlugg/setup-zig@v2
@@ -108,7 +108,7 @@ jobs:
     name: cross-compile matrix
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
@@ -152,12 +152,21 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - name: Install GNU Octave and build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends octave cmake g++
+      - uses: actions/checkout@v6
+      - name: Install build tools and GNU Octave 11.3 (the reference version)
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
+          docker pull gnuoctave/octave:11.3.0
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/octave-cli" <<'EOF'
+          #!/bin/sh
+          exec docker run --rm -i -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" --entrypoint octave-cli gnuoctave/octave:11.3.0 "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/octave-cli"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Build octc
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
-      - name: Regenerate expectations with the distro Octave and compare
+      - name: Regenerate expectations with GNU Octave 11.3 and compare
         run: |
           octave-cli --version | head -n1
           python3 tests/run_tests.py --regen --octave octave-cli

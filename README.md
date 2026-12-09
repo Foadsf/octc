@@ -49,6 +49,9 @@ still `emit-c` and compile the file elsewhere.
 | `--gui` / `--no-gui` | force the graphics runtime in or out (default: included when the program calls a graphics function) |
 | `--windowed` | Windows: build a GUI-subsystem executable (no console window; output still reaches a parent console) |
 | `--keep`, `-X <flag>`, `-v`, `-q` | keep generated C, extra C flag, verbose, quiet |
+| `--no-cache`, `--single-tu` | recompile the runtime instead of reusing its cached object; build runtime and program as one translation unit (a few percent faster in call-heavy loops, much slower to build) |
+
+The runtime is compiled once per compiler, target and flag set and cached as an object file (in the user cache folder, or `OCTC_CACHE_DIR`; `OCTC_CACHE_DIR=off` disables it), so later builds compile only the program's own code.
 
 ### Targets
 
@@ -68,7 +71,9 @@ Programs are script files (with local functions) or function files; functions in
 * **Values:** double, single, logical, char, int8…uint64 (saturating arithmetic), complex,
   cell arrays, structs and struct arrays, function handles and closures, ranges,
   N-dimensional arrays (indexing, growth, deletion, broadcasting, `cat`/`permute`/`squeeze`/
-  `reshape`, dimension-aware reductions and `ans(:,:,k)` display), sparse matrices.
+  `reshape`, dimension-aware reductions and `ans(:,:,k)` display), sparse matrices (`A\b`
+  dispatches like Octave: diagonal, tridiagonal SPD, supernodal Cholesky with nested-dissection
+  ordering for symmetric positive definite systems, otherwise threshold-pivoting LU).
 * **Syntax:** the full expression grammar with Octave precedence; `'` transpose vs. string
   disambiguation; whitespace-sensitive `[1 -2]` matrices; `...` continuations; `%`/`#` and
   `%{ … %}` block comments; double-quoted escape strings; `+= -= *= /= ++ --`; `!=`/`~=`;

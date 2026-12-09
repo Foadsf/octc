@@ -38,6 +38,9 @@
 #include <stdio.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <math.h>   /* generated code uses NAN, INFINITY, floor, ... */
+#include <stdlib.h> /* ... free, malloc */
+#include <string.h> /* ... memcpy, strcmp */
 
 #ifdef __cplusplus
 extern "C" {
@@ -275,6 +278,8 @@ OV *oc_dynfield_name(OV *namev);                       /* validate dynamic field
 OV *oc_end(OV *x, int k, int n);                       /* value of `end` in position k (0-based) of n */
 void oc_assign(OV **slot, int depth, const oc_sub *subs, OV *rhs); /* rhs borrowed */
 OV *oc_peek(OV *x, int depth, const oc_sub *subs);     /* value at path or [] if absent (new ref) */
+void oc_save_hook(int nargs, OV **args, int nv, OV **names, OV **vals); /* `save` command (io_save.c) */
+OV *oc_load_field(const OV *s, const char *name);      /* variable `name` of a `load` result (io_save.c) */
 OV *oc_delete_elements(OV *x, int n, OV **idx);        /* x(idx) = [] */
 OV *oc_struct_get(const OV *s, oc_idx e, const char *name);   /* borrowed or NULL */
 void oc_struct_set(OV *s, oc_idx e, const char *name, OV *v); /* consumes v; s must be unique */

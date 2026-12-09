@@ -699,6 +699,506 @@ static void nm_rcm(oc_idx n, const oc_idx *Ap, const oc_idx *Ai, oc_idx *perm) {
   free(ap); free(ai); free(deg); free(fill); free(queue); free(lvl); free(seen);
 }
 
+/* Nested dissection of the graph of A + A' (George): split a part at the middle level of a
+ * breadth-first level structure from a pseudo-peripheral node, order both halves first and the
+ * separator last, recursively. Fill for 2-D/3-D grid problems is far below a banded ordering. */
+typedef struct {
+  const oc_idx *ap, *ai;
+  oc_idx *lab, *lvl, *queue, *perm, nout;
+  oc_idx next_label;
+} NmND;
+
+static oc_idx nm_nd_bfs(NmND *g, oc_idx s, oc_idx label, oc_idx *last) {
+  oc_idx qh = 0, qt = 0, q, maxl = -1;
+  g->queue[qt++] = s;
+  g->lvl[s] = 0;
+  g->lab[s] = -label - 2; /* visited mark for this sweep */
+  *last = s;
+  while (qh < qt) {
+    oc_idx u = g->queue[qh++];
+    if (g->lvl[u] > maxl) {
+      maxl = g->lvl[u];
+      *last = u;
+    }
+    for (q = g->ap[u]; q < g->ap[u + 1]; q++) {
+      oc_idx w = g->ai[q];
+      if (g->lab[w] == label) {
+        g->lab[w] = -label - 2;
+        g->lvl[w] = g->lvl[u] + 1;
+        g->queue[qt++] = w;
+      }
+    }
+  }
+  for (q = 0; q < qt; q++) g->lab[g->queue[q]] = label;
+  return qt;
+}
+
+static void nm_nd_part(NmND *g, oc_idx *S, oc_idx ns, oc_idx label) {
+  oc_idx i, s, last, nreach, maxl, m, cnt, na = 0, nb = 0, nsep = 0, *A, *B, *Sep, *hist;
+  if (ns <= 64) {
+    for (i = 0; i < ns; i++) g->perm[g->nout++] = S[i];
+    return;
+  }
+  s = S[0];
+  nm_nd_bfs(g, s, label, &last);
+  s = last;
+  nreach = nm_nd_bfs(g, s, label, &last);
+  if (nreach < ns) {
+    /* disconnected: the component reached from s, then the rest */
+    oc_idx la = g->next_label++, lb = g->next_label++, *C = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)ns);
+    for (i = 0; i < nreach; i++) C[na++] = g->queue[i];
+    for (i = 0; i < na; i++) g->lab[C[i]] = la;
+    nb = na;
+    for (i = 0; i < ns; i++)
+      if (g->lab[S[i]] == label) {
+        C[nb++] = S[i];
+        g->lab[S[i]] = lb;
+      }
+    nm_nd_part(g, C, na, la);
+    nm_nd_part(g, C + na, nb - na, lb);
+    free(C);
+    return;
+  }
+  maxl = g->lvl[last];
+  if (maxl < 2) {
+    for (i = 0; i < ns; i++) g->perm[g->nout++] = S[i];
+    return;
+  }
+  hist = (oc_idx *)oc_calloc((size_t)maxl + 1, sizeof(oc_idx));
+  for (i = 0; i < ns; i++) hist[g->lvl[S[i]]]++;
+  {
+    /* the smallest level whose split leaves between 35% and 65% of the part on one side */
+    oc_idx best = -1, l;
+    double lo = 0.35 * (double)ns, hi = 0.65 * (double)ns;
+    for (l = 1, cnt = hist[0]; l < maxl; l++) {
+      if ((double)cnt >= lo && (double)(cnt + hist[l]) <= hi + hist[l] && (double)cnt <= hi)
+        if (best < 0 || hist[l] < hist[best]) best = l;
+      cnt += hist[l];
+    }
+    if (best < 0) {
+      for (m = 0, cnt = 0; m < maxl; m++) {
+        cnt += hist[m];
+        if (2 * cnt >= ns) break;
+      }
+      best = m;
+    }
+    m = best;
+  }
+  if (m == 0) m = 1;
+  if (m >= maxl) m = maxl - 1;
+  free(hist);
+  A = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)ns);
+  B = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)ns);
+  Sep = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)ns);
+  for (i = 0; i < ns; i++) {
+    oc_idx u = S[i], l = g->lvl[u];
+    if (l < m) A[na++] = u;
+    else if (l > m) B[nb++] = u;
+    else {
+      /* a level-m node without neighbours beyond the separator joins side A */
+      oc_idx q;
+      int touches = 0;
+      for (q = g->ap[u]; q < g->ap[u + 1]; q++) {
+        oc_idx w = g->ai[q];
+        if (g->lab[w] == label && g->lvl[w] == m + 1) {
+          touches = 1;
+          break;
+        }
+      }
+      if (touches) Sep[nsep++] = u;
+      else A[na++] = u;
+    }
+  }
+  {
+    oc_idx la = g->next_label++, lb = g->next_label++, ls = g->next_label++;
+    for (i = 0; i < na; i++) g->lab[A[i]] = la;
+    for (i = 0; i < nb; i++) g->lab[B[i]] = lb;
+    for (i = 0; i < nsep; i++) g->lab[Sep[i]] = ls;
+    nm_nd_part(g, A, na, la);
+    nm_nd_part(g, B, nb, lb);
+    for (i = 0; i < nsep; i++) g->perm[g->nout++] = Sep[i];
+  }
+  free(A);
+  free(B);
+  free(Sep);
+}
+
+/* perm[new] = old */
+static void nm_nested_dissection(oc_idx n, const oc_idx *Ap, const oc_idx *Ai, oc_idx *perm) {
+  oc_idx *deg = (oc_idx *)oc_calloc((size_t)n + 1, sizeof(oc_idx)), *ap, *ai, *fill, *S, i, j, p;
+  NmND g;
+  for (j = 0; j < n; j++)
+    for (p = Ap[j]; p < Ap[j + 1]; p++)
+      if (Ai[p] != j) {
+        deg[Ai[p]]++;
+        deg[j]++;
+      }
+  ap = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  ap[0] = 0;
+  for (i = 0; i < n; i++) ap[i + 1] = ap[i] + deg[i];
+  ai = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(ap[n] ? ap[n] : 1));
+  fill = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  memcpy(fill, ap, sizeof(oc_idx) * (size_t)n);
+  for (j = 0; j < n; j++)
+    for (p = Ap[j]; p < Ap[j + 1]; p++)
+      if (Ai[p] != j) {
+        ai[fill[Ai[p]]++] = j;
+        ai[fill[j]++] = Ai[p];
+      }
+  g.ap = ap;
+  g.ai = ai;
+  g.lab = (oc_idx *)oc_calloc((size_t)n + 1, sizeof(oc_idx));
+  g.lvl = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  g.queue = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  g.perm = perm;
+  g.nout = 0;
+  g.next_label = 1;
+  S = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  for (i = 0; i < n; i++) S[i] = i; /* all labelled 0 */
+  nm_nd_part(&g, S, n, 0);
+  free(S); free(g.lab); free(g.lvl); free(g.queue); free(ap); free(ai); free(fill); free(deg);
+}
+
+/* ------------------------------------------------------------------ */
+/* Sparse Cholesky (up-looking, elimination tree), tried first for     */
+/* symmetric matrices with a positive diagonal, as Octave's mldivide   */
+/* does; any non-positive pivot falls back to LU.                      */
+/* ------------------------------------------------------------------ */
+
+/* transpose (CSC) with sorted row indices in each column */
+static void nm_csc_transpose(oc_idx n, const oc_idx *Ap, const oc_idx *Ai, const double *Ax, oc_idx *Tp, oc_idx *Ti,
+                             double *Tx) {
+  oc_idx *w = (oc_idx *)oc_calloc((size_t)n + 1, sizeof(oc_idx)), j, p;
+  for (p = 0; p < Ap[n]; p++) w[Ai[p]]++;
+  Tp[0] = 0;
+  for (j = 0; j < n; j++) Tp[j + 1] = Tp[j] + w[j];
+  for (j = 0; j < n; j++) w[j] = Tp[j];
+  for (j = 0; j < n; j++)
+    for (p = Ap[j]; p < Ap[j + 1]; p++) {
+      oc_idx q = w[Ai[p]]++;
+      Ti[q] = j;
+      Tx[q] = Ax[p];
+    }
+  free(w);
+}
+
+/* 1 when A equals A' exactly and every diagonal entry is positive */
+static int nm_sp_sympd_candidate(oc_idx n, const oc_idx *Ap, const oc_idx *Ai, const double *Ax) {
+  oc_idx nz = Ap[n], j, p;
+  oc_idx *Tp, *Ti, *Sp, *Si;
+  double *Tx, *Sx;
+  int ok = 1;
+  for (j = 0; j < n && ok; j++) {
+    double d = 0;
+    for (p = Ap[j]; p < Ap[j + 1]; p++)
+      if (Ai[p] == j) d += Ax[p];
+    if (!(d > 0)) ok = 0;
+  }
+  if (!ok) return 0;
+  Tp = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  Sp = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  Ti = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nz ? nz : 1));
+  Si = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nz ? nz : 1));
+  Tx = (double *)oc_malloc(sizeof(double) * (size_t)(nz ? nz : 1));
+  Sx = (double *)oc_malloc(sizeof(double) * (size_t)(nz ? nz : 1));
+  nm_csc_transpose(n, Ap, Ai, Ax, Tp, Ti, Tx); /* T = A' (sorted) */
+  nm_csc_transpose(n, Tp, Ti, Tx, Sp, Si, Sx); /* S = A (sorted) */
+  for (j = 0; j <= n && ok; j++)
+    if (Sp[j] != Tp[j]) ok = 0;
+  for (p = 0; p < nz && ok; p++)
+    if (Si[p] != Ti[p] || Sx[p] != Tx[p]) ok = 0;
+  free(Tp); free(Ti); free(Tx); free(Sp); free(Si); free(Sx);
+  return ok;
+}
+
+typedef struct {
+  oc_idx n, nsn;   /* order, number of supernodes */
+  oc_idx *q;       /* q[new] = old: elimination-tree postorder of the input */
+  oc_idx *sf;      /* supernode s holds columns sf[s] .. sf[s+1]-1 */
+  oc_idx *rp, *ri; /* rows of supernode s: ri[rp[s] .. rp[s+1]), its own columns first, then ascending */
+  oc_idx *xp;      /* dense column-major block (rows x columns) of s starts at Lx + xp[s] */
+  double *Lx;
+} NmChol;
+
+static void nm_chol_free(NmChol *f) {
+  free(f->q); free(f->sf); free(f->rp); free(f->ri); free(f->xp); free(f->Lx);
+  memset(f, 0, sizeof(*f));
+}
+
+/* elimination tree of the upper part of the symmetric CSC matrix C */
+static void nm_etree(oc_idx n, const oc_idx *Cp, const oc_idx *Ci, oc_idx *parent, oc_idx *anc) {
+  oc_idx k, p;
+  for (k = 0; k < n; k++) {
+    parent[k] = -1;
+    anc[k] = -1;
+    for (p = Cp[k]; p < Cp[k + 1]; p++) {
+      oc_idx i = Ci[p], inext;
+      for (; i != -1 && i < k; i = inext) {
+        inext = anc[i];
+        anc[i] = k;
+        if (inext == -1) parent[i] = k;
+      }
+    }
+  }
+}
+
+/* pattern of row k of L (columns < k), using the upper part of column k of C; returns top, s[top..n) */
+static oc_idx nm_ereach(const oc_idx *Cp, const oc_idx *Ci, oc_idx k, const oc_idx *parent, oc_idx *s, oc_idx *w,
+                        oc_idx n) {
+  oc_idx top = n, p, len, stamp = k + 1;
+  w[k] = stamp;
+  for (p = Cp[k]; p < Cp[k + 1]; p++) {
+    oc_idx i = Ci[p];
+    if (i > k) continue;
+    for (len = 0; w[i] != stamp; i = parent[i]) {
+      s[len++] = i;
+      w[i] = stamp;
+    }
+    while (len > 0) s[--top] = s[--len];
+  }
+  return top;
+}
+
+/* Supernodal left-looking Cholesky of the symmetric matrix C (both triangles stored). Returns 1 on success;
+ * 0 when a pivot is not positive (the caller then uses LU). */
+static int nm_chol_factor(NmChol *f, oc_idx n, const oc_idx *Cp0, const oc_idx *Ci0, const double *Cx0) {
+  oc_idx nz = Cp0[n], j, k, p, s, top, nsn, maxblk = 1;
+  oc_idx *parent, *anc, *nextc, *stack, *qinv, *Cp, *Ci, *cnt, *st, *w, *snode, *rel, *lhead, *lnext, *lptr, *chead,
+      *cnext;
+  double *Cx, *U, *Lx;
+  int ok = 1;
+  memset(f, 0, sizeof(*f));
+  f->n = n;
+  parent = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  anc = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  nextc = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  stack = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  nm_etree(n, Cp0, Ci0, parent, anc);
+  /* postorder the elimination tree, so every supernode's columns are contiguous */
+  f->q = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  for (j = 0; j < n; j++) anc[j] = -1; /* anc = first child */
+  for (j = n - 1; j >= 0; j--)
+    if (parent[j] != -1) {
+      nextc[j] = anc[parent[j]];
+      anc[parent[j]] = j;
+    }
+  k = 0;
+  for (j = 0; j < n; j++) {
+    oc_idx tp = 0;
+    if (parent[j] != -1) continue;
+    stack[0] = j;
+    while (tp >= 0) {
+      oc_idx v = stack[tp], c = anc[v];
+      if (c == -1) {
+        tp--;
+        f->q[k++] = v;
+      } else {
+        anc[v] = nextc[c];
+        stack[++tp] = c;
+      }
+    }
+  }
+  qinv = nextc;
+  for (j = 0; j < n; j++) qinv[f->q[j]] = j;
+  Cp = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  Ci = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nz ? nz : 1));
+  Cx = (double *)oc_malloc(sizeof(double) * (size_t)(nz ? nz : 1));
+  Cp[0] = 0;
+  for (j = 0, k = 0; j < n; j++) {
+    oc_idx oj = f->q[j];
+    for (p = Cp0[oj]; p < Cp0[oj + 1]; p++) {
+      Ci[k] = qinv[Ci0[p]];
+      Cx[k++] = Cx0[p];
+    }
+    Cp[j + 1] = k;
+  }
+  for (j = 0; j < n; j++) anc[qinv[j]] = parent[j] == -1 ? -1 : qinv[parent[j]];
+  memcpy(parent, anc, sizeof(oc_idx) * (size_t)n);
+  free(anc);
+  free(stack);
+  /* column counts of L (row patterns via ereach) */
+  st = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  w = (oc_idx *)oc_calloc((size_t)n + 1, sizeof(oc_idx));
+  cnt = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  for (k = 0; k < n; k++) cnt[k] = 1;
+  for (k = 0; k < n; k++) {
+    top = nm_ereach(Cp, Ci, k, parent, st, w, n);
+    for (; top < n; top++) cnt[st[top]]++;
+  }
+  /* fundamental supernodes: column j+1 continues j when it is j's parent and L(:,j) = {j} + L(:,j+1) */
+  snode = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  f->sf = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+  nsn = 0;
+  for (j = 0; j < n; j++) {
+    if (!(j > 0 && parent[j - 1] == j && cnt[j - 1] == cnt[j] + 1)) f->sf[nsn++] = j;
+    snode[j] = nsn - 1;
+  }
+  f->sf[nsn] = n;
+  f->nsn = nsn;
+  /* row structure of every supernode: own columns, then rows below from A and from the child supernodes */
+  f->rp = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nsn + 1));
+  f->xp = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nsn + 1));
+  f->rp[0] = 0;
+  f->xp[0] = 0;
+  for (s = 0; s < nsn; s++) {
+    oc_idx nc = f->sf[s + 1] - f->sf[s], nr = cnt[f->sf[s]];
+    f->rp[s + 1] = f->rp[s] + nr;
+    f->xp[s + 1] = f->xp[s] + nr * nc;
+    if (nr * nc > maxblk) maxblk = nr * nc;
+  }
+  f->ri = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(f->rp[nsn] ? f->rp[nsn] : 1));
+  chead = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nsn + 1));
+  cnext = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nsn + 1));
+  for (s = 0; s < nsn; s++) chead[s] = -1;
+  for (s = nsn - 1; s >= 0; s--) {
+    oc_idx pa = parent[f->sf[s + 1] - 1];
+    if (pa != -1) {
+      cnext[s] = chead[snode[pa]];
+      chead[snode[pa]] = s;
+    }
+  }
+  memset(w, 0, sizeof(oc_idx) * (size_t)(n + 1));
+  for (s = 0; s < nsn && ok; s++) {
+    oc_idx fc = f->sf[s], lc = f->sf[s + 1] - 1, pos = f->rp[s], stamp = s + 1, c;
+    for (j = fc; j <= lc; j++) {
+      f->ri[pos++] = j;
+      w[j] = stamp;
+    }
+    for (j = fc; j <= lc; j++)
+      for (p = Cp[j]; p < Cp[j + 1]; p++) {
+        oc_idx i = Ci[p];
+        if (i > lc && w[i] != stamp && pos < f->rp[s + 1]) {
+          w[i] = stamp;
+          f->ri[pos++] = i;
+        }
+      }
+    for (c = chead[s]; c != -1; c = cnext[c])
+      for (p = f->rp[c] + (f->sf[c + 1] - f->sf[c]); p < f->rp[c + 1]; p++) {
+        oc_idx i = f->ri[p];
+        if (i > lc && w[i] != stamp && pos < f->rp[s + 1]) {
+          w[i] = stamp;
+          f->ri[pos++] = i;
+        }
+      }
+    if (pos != f->rp[s + 1]) ok = 0; /* inconsistent structure: let LU handle it */
+    else qsort(f->ri + f->rp[s] + (lc - fc + 1), (size_t)(pos - f->rp[s] - (lc - fc + 1)), sizeof(oc_idx), nm_cmp_idx);
+  }
+  free(chead); free(cnext); free(st); free(w); free(cnt);
+  /* numeric factorization */
+  Lx = NULL;
+  U = NULL;
+  rel = lhead = lnext = lptr = NULL;
+  if (ok) {
+    f->Lx = Lx = (double *)oc_malloc(sizeof(double) * (size_t)(f->xp[nsn] ? f->xp[nsn] : 1));
+    U = (double *)oc_malloc(sizeof(double) * (size_t)maxblk);
+    rel = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
+    lhead = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nsn + 1));
+    lnext = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nsn + 1));
+    lptr = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nsn + 1));
+    for (s = 0; s < nsn; s++) lhead[s] = -1;
+  }
+  for (s = 0; s < nsn && ok; s++) {
+    oc_idx fc = f->sf[s], lc = f->sf[s + 1] - 1, nc = lc - fc + 1, nr = f->rp[s + 1] - f->rp[s], d, i;
+    const oc_idx *R = f->ri + f->rp[s];
+    double *X = Lx + f->xp[s];
+    for (i = 0; i < nr; i++) rel[R[i]] = i;
+    memset(X, 0, sizeof(double) * (size_t)(nr * nc));
+    for (j = fc; j <= lc; j++)
+      for (p = Cp[j]; p < Cp[j + 1]; p++)
+        if (Ci[p] >= j) X[rel[Ci[p]] + (j - fc) * nr] += Cx[p];
+    /* updates from every supernode with a row among this one's columns */
+    d = lhead[s];
+    lhead[s] = -1;
+    while (d != -1) {
+      oc_idx dn = lnext[d], ncd = f->sf[d + 1] - f->sf[d], nrd = f->rp[d + 1] - f->rp[d], p0 = lptr[d], m, qn, c, r;
+      const oc_idx *Rd = f->ri + f->rp[d];
+      const double *Xd = Lx + f->xp[d];
+      m = nrd - p0;
+      for (qn = 0; p0 + qn < nrd && Rd[p0 + qn] <= lc; qn++) {}
+      memset(U, 0, sizeof(double) * (size_t)(m * qn));
+      for (k = 0; k < ncd; k++) {
+        const double *colk = Xd + k * nrd + p0;
+        for (c = 0; c < qn; c++) {
+          double a = colk[c];
+          double *Uc = U + c * m;
+          if (a == 0) continue;
+          for (r = c; r < m; r++) Uc[r] += colk[r] * a;
+        }
+      }
+      for (c = 0; c < qn; c++) {
+        double *Xc = X + (Rd[p0 + c] - fc) * nr;
+        const double *Uc = U + c * m;
+        for (r = c; r < m; r++) Xc[rel[Rd[p0 + r]]] -= Uc[r];
+      }
+      p0 += qn;
+      if (p0 < nrd) {
+        oc_idx t = snode[Rd[p0]];
+        lptr[d] = p0;
+        lnext[d] = lhead[t];
+        lhead[t] = d;
+      }
+      d = dn;
+    }
+    /* dense Cholesky of the panel (diagonal block and the rows below it) */
+    for (j = 0; j < nc && ok; j++) {
+      double *colj = X + j * nr, dd;
+      for (k = 0; k < j; k++) {
+        const double *colk = X + k * nr;
+        double a = colk[j];
+        if (a == 0) continue;
+        for (i = j; i < nr; i++) colj[i] -= colk[i] * a;
+      }
+      dd = colj[j];
+      if (!(dd > 0)) {
+        ok = 0;
+        break;
+      }
+      dd = sqrt(dd);
+      colj[j] = dd;
+      for (i = j + 1; i < nr; i++) colj[i] /= dd;
+    }
+    if (ok && nr > nc) {
+      oc_idx t = snode[R[nc]];
+      lptr[s] = nc;
+      lnext[s] = lhead[t];
+      lhead[t] = s;
+    }
+  }
+  free(parent); free(Cp); free(Ci); free(Cx); free(snode); free(U); free(rel); free(lhead); free(lnext); free(lptr);
+  if (!ok) nm_chol_free(f);
+  return ok;
+}
+
+/* b := C \ b using the factorization (work has n entries) */
+static void nm_chol_solve(const NmChol *f, double *b, double *x) {
+  oc_idx n = f->n, s, j, i;
+  for (j = 0; j < n; j++) x[j] = b[f->q[j]];
+  for (s = 0; s < f->nsn; s++) {
+    oc_idx fc = f->sf[s], nc = f->sf[s + 1] - fc, nr = f->rp[s + 1] - f->rp[s];
+    const oc_idx *R = f->ri + f->rp[s];
+    const double *X = f->Lx + f->xp[s];
+    for (j = 0; j < nc; j++) {
+      const double *colj = X + j * nr;
+      double xj = x[fc + j] / colj[j];
+      x[fc + j] = xj;
+      if (xj != 0)
+        for (i = j + 1; i < nr; i++) x[R[i]] -= colj[i] * xj;
+    }
+  }
+  for (s = f->nsn - 1; s >= 0; s--) {
+    oc_idx fc = f->sf[s], nc = f->sf[s + 1] - fc, nr = f->rp[s + 1] - f->rp[s];
+    const oc_idx *R = f->ri + f->rp[s];
+    const double *X = f->Lx + f->xp[s];
+    for (j = nc - 1; j >= 0; j--) {
+      const double *colj = X + j * nr;
+      double t = x[fc + j];
+      for (i = j + 1; i < nr; i++) t -= colj[i] * x[R[i]];
+      x[fc + j] = t / colj[j];
+    }
+  }
+  for (j = 0; j < n; j++) b[f->q[j]] = x[j];
+}
+
 /* x = A \ B for sparse square A (n x n). B is n x m dense (bv != NULL, column-major) or sparse. Returns
  * dense n x m values in a malloc'd array, or NULL when A is numerically singular. */
 static double *nm_sp_lusolve(const OV *A, const double *bv, oc_idx m) {
@@ -710,17 +1210,69 @@ static double *nm_sp_lusolve(const OV *A, const double *bv, oc_idx m) {
   oc_idx *Pp = NULL, *Pi = NULL;
   double *Px = NULL, *res, *w1, *w2;
   NmLU f;
+  int sympd, isdiag = 1;
+  /* matrix-type dispatch as in Octave's sparse solver: diagonal, then tridiagonal Hermitian (dptsv) */
+  for (j = 0; j < n && isdiag; j++)
+    for (p = Ap[j]; p < Ap[j + 1]; p++)
+      if (Ai[p] != j) {
+        isdiag = 0;
+        break;
+      }
+  if (isdiag) {
+    double *dg = (double *)oc_calloc((size_t)(n ? n : 1), sizeof(double));
+    for (j = 0; j < n; j++)
+      for (p = Ap[j]; p < Ap[j + 1]; p++) dg[j] += Ax[p];
+    for (j = 0; j < n; j++)
+      if (dg[j] == 0) {
+        free(dg);
+        return NULL;
+      }
+    res = (double *)oc_malloc(sizeof(double) * (size_t)(n * m ? n * m : 1));
+    for (k = 0; k < m; k++)
+      for (j = 0; j < n; j++) res[j + k * n] = bv[j + k * n] / dg[j];
+    free(dg);
+    return res;
+  }
+  sympd = nm_sp_sympd_candidate(n, Ap, Ai, Ax);
   bw = nm_bandwidth(n, Ap, Ai, NULL);
+  if (sympd && bw == 1) {
+    /* LAPACK dpttrf/dpttrs: L D L' of a symmetric positive definite tridiagonal matrix */
+    double *d = (double *)oc_calloc((size_t)n, sizeof(double)), *e = (double *)oc_calloc((size_t)n, sizeof(double));
+    int pd = 1;
+    for (j = 0; j < n; j++)
+      for (p = Ap[j]; p < Ap[j + 1]; p++) {
+        if (Ai[p] == j) d[j] += Ax[p];
+        else if (Ai[p] == j + 1) e[j] += Ax[p];
+      }
+    for (j = 0; j + 1 < n && pd; j++) {
+      double ei;
+      if (!(d[j] > 0)) pd = 0;
+      ei = e[j];
+      e[j] = ei / d[j];
+      d[j + 1] -= e[j] * ei;
+    }
+    if (pd && !(d[n - 1] > 0)) pd = 0;
+    if (pd) {
+      res = (double *)oc_malloc(sizeof(double) * (size_t)(n * m ? n * m : 1));
+      for (k = 0; k < m; k++) {
+        double *b = res + k * n;
+        memcpy(b, bv + k * n, sizeof(double) * (size_t)n);
+        for (j = 1; j < n; j++) b[j] -= b[j - 1] * e[j - 1];
+        b[n - 1] /= d[n - 1];
+        for (j = n - 2; j >= 0; j--) b[j] = b[j] / d[j] - b[j + 1] * e[j];
+      }
+      free(d); free(e);
+      return res;
+    }
+    free(d); free(e);
+  }
   if (bw > 64 && n > 512) {
+    /* not narrow-banded: nested dissection keeps the fill of grid-like problems low */
     perm = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)n);
     inv = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)n);
-    nm_rcm(n, Ap, Ai, perm);
+    nm_nested_dissection(n, Ap, Ai, perm);
     for (j = 0; j < n; j++) inv[perm[j]] = j;
-    bw2 = nm_bandwidth(n, Ap, Ai, inv);
-    if (bw2 >= bw) {
-      free(perm); free(inv);
-      perm = inv = NULL;
-    }
+    (void)bw2;
   }
   if (perm) {
     Pp = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n + 1));
@@ -739,6 +1291,27 @@ static double *nm_sp_lusolve(const OV *A, const double *bv, oc_idx m) {
     Ap = Pp;
     Ai = Pi;
     Ax = Px;
+  }
+  if (sympd) {
+    NmChol ch;
+    if (nm_chol_factor(&ch, n, Ap, Ai, Ax)) {
+      free(Pp); free(Pi); free(Px);
+      res = (double *)oc_malloc(sizeof(double) * (size_t)(n * m ? n * m : 1));
+      w1 = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+      w2 = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+      for (j = 0; j < m; j++) {
+        if (perm)
+          for (k = 0; k < n; k++) w1[k] = bv[perm[k] + j * n];
+        else memcpy(w1, bv + j * n, sizeof(double) * (size_t)n);
+        nm_chol_solve(&ch, w1, w2);
+        if (perm)
+          for (k = 0; k < n; k++) res[perm[k] + j * n] = w1[k];
+        else memcpy(res + j * n, w1, sizeof(double) * (size_t)n);
+      }
+      free(w1); free(w2); free(perm); free(inv);
+      nm_chol_free(&ch);
+      return res;
+    }
   }
   nm_lu_factor(&f, n, Ap, Ai, Ax);
   free(Pp); free(Pi); free(Px);
@@ -2585,6 +3158,45 @@ static int nm_is_cellstr(const OV *v) {
   for (i = 0; i < oc_numel(v); i++)
     if (v->cell[i]->cls != OC_CHAR) return 0;
   return 1;
+}
+
+/* blkdiag (scripts/general/blkdiag.m): zeros or sparse result, then one block assignment per argument */
+OCB(blkdiag) {
+  oc_idx r = 0, c = 0;
+  int k, sp = 0;
+  OV *M;
+  OC_BI_PROLOGUE;
+  if (nin < 1) oc_error("Invalid call to blkdiag");
+  for (k = 0; k < nin; k++)
+    if (!oc_isnumeric_cls(in[k]->cls)) oc_error("blkdiag: all arguments must be numeric");
+  for (k = 0; k < nin; k++)
+    if (oc_ndims(in[k]) != 2) oc_error("blkdiag: all arguments must be two-dimensional matrices");
+  for (k = 0; k < nin; k++) {
+    r += in[k]->r;
+    c += in[k]->c;
+    if (in[k]->sp) sp = 1;
+  }
+  M = sp ? nm_sp_empty(OC_DOUBLE, r, c, 0) : oc_alloc(OC_DOUBLE, r, c);
+  r = c = 0;
+  for (k = 0; k < nin; k++) {
+    OV *vp = in[k];
+    if (oc_numel(vp) > 0) {
+      OV *b1 = oc_scalar((double)r + 1), *e1 = oc_scalar((double)(r + vp->r)), *b2 = oc_scalar((double)c + 1),
+         *e2 = oc_scalar((double)(c + vp->c)), *ix[2];
+      oc_sub sb;
+      ix[0] = oc_range(b1, NULL, e1);
+      ix[1] = oc_range(b2, NULL, e2);
+      sb.kind = OC_SUB_PAREN;
+      sb.n = 2;
+      sb.idx = ix;
+      sb.name = NULL;
+      oc_assign(&M, 1, &sb, vp);
+      oc_unref(ix[0]); oc_unref(ix[1]); oc_unref(b1); oc_unref(e1); oc_unref(b2); oc_unref(e2);
+    }
+    r += vp->r;
+    c += vp->c;
+  }
+  out[0] = M;
 }
 
 OCB(lookup) {

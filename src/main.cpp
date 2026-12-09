@@ -204,6 +204,8 @@ struct Options {
   std::vector<std::string> runArgs;
   bool emitC = false, keep = false, debug = false, dynamic = false, strip = true, nativeCpu = false;
   bool lineDirectives = false, quiet = false;
+  bool noCache = false;    // --no-cache: compile the runtime afresh instead of using the cached object
+  bool singleTu = false;   // --single-tu: compile runtime and program as one translation unit
   int gui = -1;            // --gui / --no-gui (default: automatic)
   bool windowed = false;   // --windowed: GUI-subsystem executable on Windows (no console window)
   bool usesGui = false;    // set after code generation
@@ -236,6 +238,9 @@ static void usage(std::ostream &o) {
        "  --no-strip           keep symbols\n"
        "  --line               emit #line directives that map C back to .m lines\n"
        "  --keep               keep the generated C file next to the output\n"
+       "  --no-cache           recompile the runtime instead of reusing the cached object\n"
+       "                       (cache: $OCTC_CACHE_DIR, default the user cache folder; 'off' disables)\n"
+       "  --single-tu          compile the runtime and the program as one translation unit\n"
        "  -X <flag>            pass an extra flag to the C compiler\n"
        "  -q                   suppress compiler warnings\n"
        "  -v                   print the commands being run\n";
@@ -285,6 +290,8 @@ static Options parseArgs(int argc, char **argv) {
     } else if (a == "--no-strip") o.strip = false;
     else if (a == "--line") o.lineDirectives = true;
     else if (a == "--keep") o.keep = true;
+    else if (a == "--no-cache") o.noCache = true;
+    else if (a == "--single-tu") o.singleTu = true;
     else if (a == "-X") o.extraCflags.push_back(need("-X"));
     else if (a == "-q") o.quiet = true;
     else if (a == "-v" || a == "--verbose") gVerbose = true;
@@ -347,16 +354,26 @@ static Toolchain findToolchain(const Options &o, bool cross) {
   return {};
 }
 
+// Compile one C file to an object (objOnly), or compile and link `inputs` (C files and objects) into `out`.
 static std::vector<std::string> compileCommand(const Toolchain &tc, const Options &o, std::string triple,
-                                               const fs::path &cfile, const fs::path &out) {
+                                               const std::vector<fs::path> &inputs, const fs::path &out,
+                                               bool objOnly = false) {
   std::vector<std::string> c;
   bool win = triple.empty() ? hostOS() == "windows" : tripleIsWindows(triple);
   if (tc.kind == "msvc") {
-    c = {tc.exe, "/nologo", "/std:c11", o.dynamic ? "/MD" : "/MT", "/w", "/Fe:" + out.string(), "/Fo:" + (out.string() + ".obj")};
+    c = {tc.exe, "/nologo", "/std:c11", o.dynamic ? "/MD" : "/MT", "/w"};
+    if (objOnly) {
+      c.push_back("/c");
+      c.push_back("/Fo:" + out.string());
+    } else {
+      c.push_back("/Fe:" + out.string());
+      c.push_back("/Fo:" + (out.string() + ".obj"));
+    }
     c.push_back(o.opt == "-O0" ? "/Od" : (o.opt == "-Os" || o.opt == "-Oz" ? "/O1" : "/O2"));
     if (o.debug) c.push_back("/Zi");
     for (auto &x : o.extraCflags) c.push_back(x);
-    c.push_back(cfile.string());
+    for (auto &f : inputs) c.push_back(f.string());
+    if (objOnly) return c;
     if (o.usesGui) {
       c.push_back("user32.lib");
       c.push_back("gdi32.lib");
@@ -383,8 +400,18 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   c.push_back("-std=c11");
   c.push_back(o.opt);
   c.push_back("-w");
+  c.push_back("-Werror=implicit-function-declaration");  // an undeclared call would truncate pointers
   c.push_back("-fno-strict-aliasing");
   if (o.debug) c.push_back("-g");
+  if (objOnly) {
+    if (tc.kind == "clang" && win && !o.dynamic) c.push_back("-fms-runtime-lib=static");
+    for (auto &x : o.extraCflags) c.push_back(x);
+    c.push_back("-c");
+    for (auto &f : inputs) c.push_back(f.string());
+    c.push_back("-o");
+    c.push_back(out.string());
+    return c;
+  }
   if (o.strip && !o.debug && !(hostOS() == "macos" && triple.empty())) c.push_back("-s");
   if (!o.dynamic) {
     if (tc.kind == "zig") {
@@ -396,7 +423,7 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
     }
   }
   for (auto &x : o.extraCflags) c.push_back(x);
-  c.push_back(cfile.string());
+  for (auto &f : inputs) c.push_back(f.string());
   c.push_back("-o");
   c.push_back(out.string());
   if (!win) c.push_back("-lm");
@@ -464,6 +491,78 @@ static fs::path makeTempDir() {
   throw std::runtime_error("cannot create a temporary directory");
 }
 
+// ---------------------------------------------------------------- runtime object cache
+// The runtime is the same for every program (one variant with and one without the GUI), so it is compiled
+// once per compiler, flag set and target and kept as an object file; each build then compiles only the
+// program's own C code and links. OCTC_CACHE_DIR picks the directory; "off" (or --no-cache) disables it.
+static fs::path cacheDir(const Options &o) {
+  if (o.noCache) return {};
+  const char *e = std::getenv("OCTC_CACHE_DIR");
+  fs::path d;
+  if (e && *e) {
+    std::string s = e;
+    if (s == "off" || s == "0" || s == "none") return {};
+    d = s;
+  } else {
+#ifdef _WIN32
+    if (const char *l = std::getenv("LOCALAPPDATA")) d = fs::path(l) / "octc" / "cache";
+#else
+    const char *x = std::getenv("XDG_CACHE_HOME"), *h = std::getenv("HOME");
+    if (hostOS() == "macos" && h) d = fs::path(h) / "Library" / "Caches" / "octc";
+    else if (x && *x) d = fs::path(x) / "octc";
+    else if (h) d = fs::path(h) / ".cache" / "octc";
+#endif
+  }
+  if (d.empty()) return {};
+  std::error_code ec;
+  fs::create_directories(d, ec);
+  if (!fs::is_directory(d, ec)) return {};
+  return d;
+}
+
+static uint64_t fnv1a(uint64_t h, const std::string &s) {
+  for (unsigned char ch : s) {
+    h ^= ch;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+// Object file of the runtime part `rtsrc` for this toolchain/target/flags: from the cache when present,
+// otherwise compiled (into the cache, or into tmp when caching is off). Empty path on failure.
+static fs::path runtimeObject(const Toolchain &tc, const Options &o, const std::string &triple, const std::string &rtsrc,
+                              const fs::path &tmp) {
+  const char *ext = tc.kind == "msvc" ? ".obj" : ".o";
+  std::vector<std::string> proto = compileCommand(tc, o, triple, {fs::path("octrt.c")}, fs::path("octrt.o"), true);
+  uint64_t h = fnv1a(1469598103934665603ULL, rtsrc);
+  for (auto &a : proto) h = fnv1a(h, a + '\x1f');
+  std::error_code ec;
+  auto sz = fs::file_size(tc.exe, ec);
+  h = fnv1a(h, std::to_string(ec ? 0 : (unsigned long long)sz));
+  auto mt = fs::last_write_time(tc.exe, ec);
+  h = fnv1a(h, std::to_string(ec ? 0 : (long long)mt.time_since_epoch().count()));
+  char hex[17];
+  snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+  fs::path dir = cacheDir(o);
+  fs::path cached = dir.empty() ? fs::path() : dir / (std::string("octrt-") + hex + ext);
+  if (!cached.empty() && fs::exists(cached, ec)) {
+    if (gVerbose) std::cerr << "octc: runtime object from cache " << cached.string() << "\n";
+    return cached;
+  }
+  fs::path src = tmp / "octrt.c", obj = tmp / (std::string("octrt-") + hex + ext);
+  writeFile(src, rtsrc);
+  if (!o.quiet && !dir.empty())
+    std::cerr << "octc: compiling the runtime for " << (triple.empty() ? "this host" : triple)
+              << " (once; cached for later builds)\n";
+  if (runCommand(compileCommand(tc, o, triple, {src}, obj, true)) != 0) return {};
+  if (cached.empty()) return obj;
+  fs::path part = dir / (std::string("octrt-") + hex + "-" + fs::path(tmp).filename().string() + ext);
+  fs::copy_file(obj, part, fs::copy_options::overwrite_existing, ec);
+  if (!ec) fs::rename(part, cached, ec);  // atomic publish; a concurrent build may have won the race
+  if (ec) fs::remove(part, ec);
+  return fs::exists(cached, ec) ? cached : obj;
+}
+
 static int cmdDoctor() {
   std::cout << "octc " OCTC_VERSION " on " << hostOS() << "\n\nC toolchains on PATH:\n";
   bool any = false, zig = false;
@@ -528,6 +627,19 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
   fs::path tmp = makeTempDir();
   fs::path cfile = tmp / (stem + ".c");
   writeFile(cfile, csrc);
+  // split into the program-independent runtime and the program (runtime header + compiled code)
+  std::string rtsrc, progsrc;
+  {
+    const std::string pmark = "/* ======================= compiled program ======================= */";
+    const std::string cmark = "/* ---- octrt_core.c ---- */";
+    size_t pi = csrc.find(pmark), ci = csrc.find(cmark);
+    if (pi != std::string::npos && ci != std::string::npos && ci < pi && !o.singleTu) {
+      rtsrc = csrc.substr(0, pi);
+      progsrc = csrc.substr(0, ci) + "\n" + csrc.substr(pi);
+    }
+  }
+  fs::path pfile = tmp / (stem + "_main.c");
+  if (!progsrc.empty()) writeFile(pfile, progsrc);
   if (o.keep) {
     fs::path keepPath = (o.output.empty() ? fs::path(stem) : fs::path(o.output)).replace_extension(".c");
     writeFile(keepPath, csrc);
@@ -555,7 +667,12 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
       std::error_code dec;
       fs::create_directories(out.parent_path(), dec);  // -o dist/App creates dist/
     }
-    std::vector<std::string> cmd = compileCommand(tc, o, triple, cfile, out);
+    std::vector<fs::path> inputs = {cfile};
+    if (!progsrc.empty()) {
+      fs::path rto = runtimeObject(tc, o, triple, rtsrc, tmp);
+      if (!rto.empty()) inputs = {pfile, rto};  // else: fall back to the single translation unit
+    }
+    std::vector<std::string> cmd = compileCommand(tc, o, triple, inputs, out);
     int r = runCommand(cmd);
     if (r != 0) {
       std::cerr << "octc: C compilation failed for " << (t.empty() ? "host" : t) << " (exit " << r << ")";

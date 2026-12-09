@@ -28,7 +28,7 @@ jobs:
           - { target: windows-x64,   triple: x86_64-windows-gnu,     exe: octc.exe }
           - { target: windows-arm64, triple: aarch64-windows-gnu,    exe: octc.exe }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
@@ -58,7 +58,7 @@ jobs:
           else
             tar czf ../octc-${{ github.ref_name }}-${{ matrix.target }}.tar.gz ${{ matrix.target }}
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: octc-${{ matrix.target }}
           path: octc-${{ github.ref_name }}-${{ matrix.target }}.*
@@ -67,7 +67,7 @@ jobs:
     name: octc macos-universal
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Build universal (arm64 + x86_64) binary
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
@@ -82,7 +82,7 @@ jobs:
         run: |
           cp README.md LICENSE dist/macos-universal/
           cd dist && tar czf ../octc-${{ github.ref_name }}-macos-universal.tar.gz macos-universal
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: octc-macos-universal
           path: octc-${{ github.ref_name }}-macos-universal.tar.gz
@@ -103,14 +103,14 @@ jobs:
           - { os: macos-15-intel,   artifact: macos-universal, exe: octc }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: octc-${{ matrix.artifact }}
       - name: Unpack
@@ -136,13 +136,13 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: artifacts
           merge-multiple: true
       - name: Checksums
         run: cd artifacts && sha256sum octc-* > SHA256SUMS && cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
           generate_release_notes: true
