@@ -105,6 +105,7 @@ void oc_free(OV *v) {
     cr_run_oncleanup(f);
     v->f = f;
   }
+  if (v->sp) oc_sp_free(v->sp);
   n = oc_numel(v);
   if (v->re && v->re != v->sbuf) free(v->re);
   if (v->im && v->im != v->sbuf + 1) free(v->im);
@@ -342,6 +343,7 @@ static OFunc *cr_func_dup(const OFunc *f) {
 OV *oc_copy(const OV *v) {
   OV *w;
   oc_idx n = oc_numel(v), i;
+  if (v->sp) return oc_sp_copy(v);
   if (v->cls <= OC_UINT64) {
     w = v->im ? oc_alloc_cplx((oc_class)v->cls, v->r, v->c) : oc_alloc((oc_class)v->cls, v->r, v->c);
     if (n) memcpy(w->re, v->re, sizeof(double) * (size_t)n);
@@ -471,6 +473,7 @@ double oc_saturate(int cls, double x) {
 /* Conversions                                                         */
 /* ================================================================== */
 double oc_to_double(const OV *v, const char *ctx) {
+  if (v->sp) { OV *f = oc_sp_full(v); double d = oc_to_double(f, ctx); oc_unref(f); return d; }
   if (v->cls > OC_UINT64) oc_error("%s: wrong type argument '%s'", ctx ? ctx : "value", oc_class_name(v->cls));
   if (oc_numel(v) < 1) oc_error("%s: argument must not be empty", ctx ? ctx : "value");
   return v->re[0];
@@ -504,6 +507,7 @@ char *oc_row_cstr(const OV *v, oc_idx row) {
   return s;
 }
 int oc_istrue(const OV *v) {
+  if (v->sp) return oc_sp_istrue(v);
   oc_idx n = oc_numel(v), i;
   if (v->cls > OC_UINT64) {
     if (v->cls == OC_CELL) oc_error("wrong type argument 'cell array'");
@@ -542,6 +546,7 @@ int oc_str_ieq(const OV *v, const char *s) {
 }
 
 OV *oc_convert(const OV *v, int cls) {
+  if (v->sp) return oc_sp_convert(v, cls);
   oc_idx n = oc_numel(v), i;
   OV *w;
   if (cls == OC_CELL || cls == OC_STRUCT || cls == OC_FUNC) {
@@ -614,6 +619,7 @@ static int cr_field_order_eq(const OV *a, const OV *b, int *map) {
 
 int oc_isequal(const OV *a, const OV *b) {
   oc_idx n, i;
+  if (a->sp || b->sp) return oc_sp_isequal(a, b);
   if (a->r != b->r || a->c != b->c) return 0;
   n = oc_numel(a);
   if (a->cls <= OC_UINT64 && b->cls <= OC_UINT64) {
@@ -1084,6 +1090,7 @@ OV *oc_reshape(const OV *v, oc_idx r, oc_idx c) {
 }
 OV *oc_transpose(const OV *v, int conj) {
   OV *w;
+  if (v->sp) return oc_sp_transpose(v, conj);
   oc_idx i, j, R = v->r, C = v->c;
   if (v->cls <= OC_UINT64) {
     w = v->im ? oc_alloc_cplx((oc_class)v->cls, C, R) : oc_alloc((oc_class)v->cls, C, R);
@@ -1117,6 +1124,7 @@ OV *oc_transpose(const OV *v, int conj) {
 }
 OV *oc_index_cols(const OV *x, oc_idx col) {
   OV *w;
+  if (x->sp) return oc_sp_index_cols(x, col);
   oc_idx i, R = x->r;
   if (x->cls <= OC_UINT64) {
     w = x->im ? oc_alloc_cplx((oc_class)x->cls, R, 1) : oc_alloc((oc_class)x->cls, R, 1);
@@ -1411,6 +1419,7 @@ static const char *cr_func_text(const OV *v) {
 void oc_print_value(OV *v, const char *name, int ind) {
   oc_idx n = oc_numel(v), i, j;
   char buf[160];
+  if (v->sp) { oc_sp_print(v, name, 0); return; }
   switch (v->cls) {
   case OC_CELL:
     if (n == 0) {
@@ -1502,6 +1511,7 @@ void oc_display(OV *v, const char *name) { oc_print_value(v, name, 0); }
 void oc_disp(OV *v) {
   oc_idx n = oc_numel(v), i, j;
   char buf[160];
+  if (v->sp) { oc_sp_print(v, NULL, 1); return; }
   switch (v->cls) {
   case OC_CHAR:
     if (n == 0) {

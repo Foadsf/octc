@@ -1,1 +1,11 @@
 /* num_builtins.def - builtins implemented in octrt_num.c (one OC_BUILTIN(name) per line). */
+OC_BUILTIN(sparse)
+OC_BUILTIN(spalloc)
+OC_BUILTIN(speye)
+OC_BUILTIN(spdiags)
+OC_BUILTIN(full)
+OC_BUILTIN(issparse)
+OC_BUILTIN(nzmax)
+OC_BUILTIN(nonzeros)
+OC_BUILTIN(spones)
+OC_BUILTIN(spfun)

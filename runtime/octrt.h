@@ -73,6 +73,16 @@ typedef enum {
 
 typedef struct OV OV;
 
+/* Compressed-column sparse payload. A sparse OV has cls OC_DOUBLE or OC_LOGICAL, r/c the matrix size,
+ * re == im == NULL and sp != NULL. cp has c+1 entries, ri/x hold nnz entries (row indices ascending per
+ * column, no explicit zeros after normalisation). */
+typedef struct OSparse {
+  oc_idx nnz, cap;
+  oc_idx *cp;
+  oc_idx *ri;
+  double *x;
+} OSparse;
+
 /* Uniform calling convention for every callable. */
 typedef void (*oc_fn)(OV *const *caps, int nin, OV **in, int nout, OV **out);
 
@@ -103,6 +113,7 @@ struct OV {
   double sbuf[2];/* inline storage for scalars (re, im) */
   int nd;        /* N-D arrays: number of dims (>= 3) in dims, else 0 */
   oc_idx *dims;  /* N-D arrays: all dims; see oc_ndims */
+  struct OSparse *sp; /* sparse matrix payload (re/im are NULL then); see octrt_num.c */
 };
 
 /* ------------------------------------------------------------------ */
@@ -321,7 +332,19 @@ void oc_capture_abort(int tok);                        /* restore on error, disc
 /* ------------------------------------------------------------------ */
 /* Helpers for builtin implementations                                  */
 /* ------------------------------------------------------------------ */
-#define OCB(name) void oc_bi_##name(OV *const *caps, int nin, OV **in, int nout, OV **out)
+/* Sparse operands: a sparse OV (sp != NULL) reaching a builtin is either handled by the name-keyed
+ * sparse dispatcher (octrt_num.c) or converted to full first, so ordinary builtins never see re == NULL.
+ * OCS defines a builtin that accepts sparse operands itself. */
+int oc_sp_any(int nin, OV *const *in);
+void oc_sp_call(const char *name, oc_fn impl, OV *const *caps, int nin, OV **in, int nout, OV **out);
+#define OCS(name) void oc_bi_##name(OV *const *caps, int nin, OV **in, int nout, OV **out)
+#define OCB(name) \
+  static void oc_bid_##name(OV *const *caps, int nin, OV **in, int nout, OV **out); \
+  void oc_bi_##name(OV *const *caps, int nin, OV **in, int nout, OV **out) { \
+    if (oc_sp_any(nin, in)) oc_sp_call(#name, oc_bid_##name, caps, nin, in, nout, out); \
+    else oc_bid_##name(caps, nin, in, nout, out); \
+  } \
+  static void oc_bid_##name(OV *const *caps, int nin, OV **in, int nout, OV **out)
 #define OC_UNUSED(x) (void)(x)
 #define OC_BI_PROLOGUE (void)caps; (void)nout; (void)nin; (void)in; (void)out
 
@@ -344,6 +367,23 @@ int oc_dims_match(const OV *a, const OV *b);
 const char *oc_dims_str(const OV *v);          /* "2x3" (static rotating buffer) */
 double oc_now(void);                           /* wall-clock seconds */
 
+
+/* Sparse matrix API (octrt_num.c). Hooks in the core call these when an operand has sp != NULL. */
+OV *oc_sp_full(const OV *s);                          /* dense copy */
+OV *oc_sp_from_dense(const OV *d);                    /* sparse copy of a real 2-D array */
+OV *oc_sp_copy(const OV *s);
+void oc_sp_free(OSparse *sp);
+OV *oc_sp_binary(int op, OV *a, OV *b);               /* either operand sparse */
+OV *oc_sp_unary(int op, OV *a);
+OV *oc_sp_index(OV *x, int n, OV **idx, const char *name);
+void oc_sp_assign(OV **slot, int depth, const struct oc_sub *subs, OV *rhs); /* *slot is sparse */
+OV *oc_sp_cat(int dim, int n, OV **v);                /* dim 1 = vertcat, 2 = horzcat; some operand sparse */
+void oc_sp_print(OV *v, const char *name, int disp_only);
+int oc_sp_isequal(const OV *a, const OV *b);
+OV *oc_sp_convert(const OV *v, int cls);
+int oc_sp_istrue(const OV *v);
+OV *oc_sp_transpose(const OV *v, int conj);
+OV *oc_sp_index_cols(const OV *x, oc_idx col);
 /* Builtin declarations (generated from builtins.def). */
 #define OC_BUILTIN(name) void oc_bi_##name(OV *const *caps, int nin, OV **in, int nout, OV **out);
 #include "builtins.def"

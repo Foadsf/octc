@@ -252,6 +252,7 @@ static OV *op_elementwise(int op, OV *a, OV *b) {
 }
 
 OV *oc_binary(int op, OV *a, OV *b) {
+  if (a->sp || b->sp) return oc_sp_binary(op, a, b);
   /* fast path: real double scalars */
   if (a->cls == OC_DOUBLE && b->cls == OC_DOUBLE && a->r == 1 && a->c == 1 && b->r == 1 && b->c == 1 && !a->im &&
       !b->im) {
@@ -312,6 +313,7 @@ OV *oc_binary(int op, OV *a, OV *b) {
 OV *oc_unary(int op, OV *a) {
   oc_idx n = oc_numel(a), i;
   OV *r;
+  if (a->sp) return oc_sp_unary(op, a);
   if (op == OC_OP_TRANSPOSE || op == OC_OP_CTRANSPOSE) {
     if (a->cls == OC_FUNC) oc_error("transpose not defined for function handle");
     return oc_transpose(a, op == OC_OP_CTRANSPOSE);
@@ -487,6 +489,7 @@ static OV *op_struct_concat(int n, OV **v, int horiz) {
 }
 
 OV *oc_horzcat(int n, OV **v) {
+  { int k; for (k = 0; k < n; k++) if (v[k]->sp) return oc_sp_cat(2, n, v); }
   int i, cls, cplx, first = -1;
   oc_idx R = 0, C = 0, off;
   OV *res;
@@ -543,6 +546,7 @@ OV *oc_horzcat(int n, OV **v) {
 }
 
 OV *oc_vertcat(int n, OV **v) {
+  { int k; for (k = 0; k < n; k++) if (v[k]->sp) return oc_sp_cat(1, n, v); }
   int i, cls, cplx, first = -1;
   oc_idx R = 0, C = 0, roff;
   OV *res;
@@ -757,6 +761,7 @@ OV *oc_index_named(OV *x, int n, OV **idx, const char *name) {
 
 static OV *op_index_impl(OV *x, int n, OV **idx) {
   OV *res;
+  if (x->sp) return oc_sp_index(x, n, idx, op_ixname);
   if (x->cls == OC_FUNC) {
     OV *out[1] = {NULL};
     oc_call(x, n, idx, 1, out);
@@ -1386,6 +1391,8 @@ static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
 }
 
 void oc_assign(OV **slot, int depth, const oc_sub *subs, OV *rhs) {
+  if (depth > 0 && *slot && (*slot)->sp) { oc_sp_assign(slot, depth, subs, rhs); return; }
+  if (depth == 1 && subs[0].kind == OC_SUB_PAREN && rhs && rhs->sp && *slot && (*slot)->cls <= OC_UINT64 && !(*slot)->sp) { OV *f = oc_sp_full(rhs); oc_assign(slot, depth, subs, f); oc_unref(f); return; }
   if (depth == 0) {
     oc_set(slot, oc_ref(rhs));
     return;
@@ -1434,6 +1441,7 @@ OV *oc_peek(OV *x, int depth, const oc_sub *subs) {
 
 OV *oc_delete_elements(OV *x, int n, OV **idx) {
   OV *res;
+  if (x->sp) { OV *f = oc_sp_full(x), *d = oc_delete_elements(f, n, idx), *s = oc_sp_from_dense(d); oc_unref(f); oc_unref(d); return s; }
   op_ixname = NULL;
   op_ixval = x;
   if (n == 1) {
