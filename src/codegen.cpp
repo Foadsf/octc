@@ -29,6 +29,17 @@ static const char *kBuiltinNames[] = {
 #undef OC_BUILTIN
 };
 
+static const char *kGuiNames[] = {
+#define OC_BUILTIN(n) #n,
+#include "../runtime/gui/gui_builtins.def"
+#undef OC_BUILTIN
+};
+
+bool isGuiBuiltin(const std::string &name) {
+  static std::set<std::string> s(std::begin(kGuiNames), std::end(kGuiNames));
+  return s.count(name) > 0;
+}
+
 bool isBuiltin(const std::string &name) {
   static std::set<std::string> s(std::begin(kBuiltinNames), std::end(kBuiltinNames));
   return s.count(name) > 0;
@@ -36,8 +47,8 @@ bool isBuiltin(const std::string &name) {
 
 // Names handled specially by the compiler (they need the caller's frame).
 static const std::set<std::string> kCompilerSpecial = {"clear", "clearvars", "narginchk", "nargoutchk", "nargin",
-                                                        "nargout", "exist", "eval", "isargout", "keyboard",
-                                                        "inputname", "evalin", "assignin", "who", "whos"};
+                                                        "nargout", "exist", "eval", "evalc", "isargout", "keyboard",
+                                                        "inputname", "evalin", "assignin", "who", "whos", "mfilename"};
 
 static std::string cstr(const std::string &s) {
   std::string o = "\"";
@@ -248,6 +259,167 @@ struct Gen {
     }
   }
 
+  // ---- compile-time evaluation of addpath(...) -------------------------------------
+  // Octave programs extend the search path at run time, typically with
+  //   addpath(fullfile(fileparts(mfilename('fullpath')), 'lib'))
+  // octc resolves functions at compile time, so such calls are evaluated here when
+  // their arguments are compile-time constants, and the directories join the search path.
+  using Env = std::map<std::string, std::string>;
+
+  static std::string parentDir(const std::string &p) {
+    size_t k = p.find_last_of("/\\");
+    if (k == std::string::npos) return "";
+    if (k == 0) return p.substr(0, 1);
+    return p.substr(0, k);
+  }
+
+  void genpathInto(const fs::path &d, std::string &out) {
+    std::error_code ec;
+    if (!fs::is_directory(d, ec)) return;
+    if (!out.empty()) out += ';';
+    out += d.string();
+    for (auto &it : fs::directory_iterator(d, ec)) {
+      std::string n = it.path().filename().string();
+      if (n.empty() || n[0] == '.' || n[0] == '@' || n[0] == '+' || n == "private") continue;
+      if (it.is_directory(ec)) genpathInto(it.path(), out);
+    }
+  }
+
+  bool constStr(const ExprP &e, const std::string &file, const Env &env, std::string &out) {
+    if (!e) return false;
+    if (e->k == EK::Str) {
+      out = e->str;
+      return true;
+    }
+    if (e->k == EK::Id) {
+      auto it = env.find(e->name);
+      if (it != env.end()) {
+        out = it->second;
+        return true;
+      }
+      if (e->name == "mfilename") {
+        out = fs::path(file).stem().string();
+        return true;
+      }
+      return false;
+    }
+    if (e->k == EK::Matrix && e->rows.size() == 1) {
+      std::string acc, s;
+      for (auto &x : e->rows[0]) {
+        if (!constStr(x, file, env, s)) return false;
+        acc += s;
+      }
+      out = acc;
+      return true;
+    }
+    if (e->k == EK::Index && e->brk == '(' && e->a && e->a->k == EK::Id && !env.count(e->a->name)) {
+      const std::string &fn = e->a->name;
+      std::vector<std::string> a;
+      for (auto &x : e->args) {
+        std::string s;
+        if (!constStr(x, file, env, s)) return false;
+        a.push_back(s);
+      }
+      std::error_code ec;
+      fs::path abs = fs::absolute(fs::path(file), ec);
+      if (fn == "mfilename") {
+        if (a.empty()) out = abs.stem().string();
+        else if (a[0] == "fullpath") out = (abs.parent_path() / abs.stem()).string();
+        else if (a[0] == "fullpathext") out = abs.string();
+        else return false;
+        return true;
+      }
+      if (fn == "fileparts" && a.size() == 1) {
+        out = parentDir(a[0]);
+        return true;
+      }
+      if (fn == "fullfile") {
+        std::string acc;
+        for (auto &s : a) {
+          if (s.empty()) continue;
+          if (!acc.empty() && acc.back() != '/' && acc.back() != '\\') acc += '/';
+          acc += s;
+        }
+        out = acc;
+        return true;
+      }
+      if (fn == "genpath" && !a.empty()) {
+        std::string acc;
+        genpathInto(fs::path(a[0]), acc);
+        out = acc.empty() ? a[0] : acc;
+        return true;
+      }
+      if (fn == "pwd" && a.empty()) {
+        out = fs::current_path(ec).string();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void addSearchDirs(const std::string &spec, const std::string &file) {
+    std::vector<std::string> parts;
+    std::string cur;
+    for (size_t i = 0; i < spec.size(); i++) {
+      char c = spec[i];
+      bool drive = c == ':' && cur.size() == 1 && std::isalpha((unsigned char)cur[0]);  // C:\...
+      if (c == ';' || (c == ':' && !drive)) {
+        parts.push_back(cur);
+        cur.clear();
+      } else
+        cur += c;
+    }
+    parts.push_back(cur);
+    for (auto &p : parts) {
+      if (p.empty() || p[0] == '-') continue;
+      fs::path d(p);
+      std::error_code ec;
+      if (d.is_relative()) d = fs::path(file).parent_path() / d;  // relative to the calling file
+      if (!fs::is_directory(d, ec)) continue;
+      std::string ds = fs::weakly_canonical(d, ec).string();
+      if (std::find(prog.searchPath.begin(), prog.searchPath.end(), ds) == prog.searchPath.end())
+        prog.searchPath.push_back(ds);
+    }
+  }
+
+  void scanBlock(const Block &b, const std::string &file, Env &env) {
+    for (auto &s : b) {
+      if (!s) continue;
+      if (s->k == SK::Assign && s->lhs.size() == 1 && s->lhs[0] && s->lhs[0]->k == EK::Id && s->aop < 0) {
+        std::string v;
+        if (constStr(s->e, file, env, v)) env[s->lhs[0]->name] = v;
+        else env.erase(s->lhs[0]->name);
+      }
+      const ExprP &call = s->e;
+      if ((s->k == SK::Expr || s->k == SK::Assign) && call && call->k == EK::Index && call->a &&
+          call->a->k == EK::Id && call->a->name == "addpath") {
+        for (auto &x : call->args) {
+          std::string v;
+          if (constStr(x, file, env, v)) addSearchDirs(v, file);
+        }
+      }
+      for (auto &cl : s->clauses) scanBlock(cl.second, file, env);
+      scanBlock(s->body, file, env);
+      scanBlock(s->elseb, file, env);
+      scanBlock(s->catchb, file, env);
+    }
+  }
+
+  void scanAddpath(int idx) {
+    SourceFile &sf = prog.files[idx];
+    std::string path = sf.path;
+    std::vector<FunctionP> fns = sf.funcs;
+    FunctionP scr = sf.script;
+    for (auto &f : fns) {
+      Env env;
+      scanBlock(f->body, path, env);
+    }
+    if (scr) {
+      Env env;
+      scanBlock(scr->body, path, env);
+    }
+  }
+
   // Look for name.m on the search path; parse and register it.
   bool loadFromPath(const std::string &name) {
     for (auto &dir : prog.searchPath) {
@@ -268,6 +440,7 @@ struct Gen {
           gDiag.warn(p.string(), 1, 1, "'" + name + "' is a script file; calling scripts as functions is not supported");
           return false;
         }
+        scanAddpath(id);
         if (!publicFns.count(name)) publicFns[name] = fileFns[id][nf.funcs[0]->name];
         for (auto &f : nf.funcs) worklist.push_back(fileFns[id][f->name]);
         return true;
@@ -314,7 +487,10 @@ void FnGen::failS(const StmtP &s, const std::string &m) {
 std::string FnGen::resolveFn(const std::string &name, int line, int col) {
   const FnRef *r = G.findFn(name, fileId);
   if (r) return r->cname;
-  if (isBuiltin(name)) return "oc_bi_" + name;
+  if (isBuiltin(name)) {
+    if (isGuiBuiltin(name)) G.prog.usesGui = true;
+    return "oc_bi_" + name;
+  }
   if (!G.missingWarned.count(name)) {
     G.missingWarned.insert(name);
     gDiag.warn(F ? F->file : G.prog.files[fileId].path, line, col,
@@ -344,6 +520,15 @@ void FnGen::collectVars(const Block &b) {
       case SK::MultiAssign:
         for (auto &l : s->lhs)
           if (l) addVar(rootName(l));
+        // x = evalc("y = ...") also defines the variables its code assigns
+        if (s->e && s->e->k == EK::Index && s->e->a->k == EK::Id && s->e->a->name == "evalc" &&
+            !s->e->args.empty() && s->e->args[0]->k == EK::Str) {
+          try {
+            SourceFile sf = parseFile("<evalc>", s->e->args[0]->str + "\n", -1);
+            if (sf.script) collectVars(sf.script->body);
+          } catch (...) {
+          }
+        }
         break;
       case SK::For: addVar(s->var->name); break;
       case SK::Try:
@@ -467,6 +652,42 @@ std::string FnGen::callFn(const std::string &fn, const std::string &name, const 
 std::string FnGen::specialValue(const std::string &name, const std::vector<ExprP> &args, const ExprP &e,
                                 bool &handled) {
   handled = true;
+  if (name == "evalc") {
+    // evalc('code' [, 'catch']): compile the literal code inline and capture
+    // everything it writes to stdout/stderr at run time.
+    if (args.empty() || args[0]->k != EK::Str)
+      fail(e, "evalc: only a literal string argument can be compiled ahead of time");
+    SourceFile sf = parseFile(F ? F->file : "<evalc>", args[0]->str + "\n", -1);
+    if (!sf.script) fail(e, "evalc: function definitions inside evalc are not supported");
+    std::string cap = uniq("cap"), tr = uniq("tr"), t = tmp();
+    std::ostringstream sub;
+    std::swap(body, sub);
+    int savedInd = ind;
+    ind = 0;
+    line("int " + cap + " = oc_capture_begin();");
+    line("{ oc_try " + tr + "; oc_try_push(&" + tr + ");");
+    line("if (setjmp(" + tr + ".jb) == 0) {");
+    cstack.push_back({CleanupEntry::Try, "", nullptr, false});
+    genBlock(sf.script->body);
+    cstack.pop_back();
+    line("oc_try_pop();");
+    line("} else {");
+    line("oc_try_caught(&" + tr + ");");
+    if (args.size() >= 2 && args[1]->k == EK::Str) {
+      // evalc(try, catch): the catch code's output is captured too
+      SourceFile cf = parseFile(F ? F->file : "<evalc>", args[1]->str + "\n", -1);
+      if (cf.script) genBlock(cf.script->body);
+    } else {
+      // restore the streams, then let the error propagate
+      line("oc_capture_abort(" + cap + "); oc_rethrow_last();");
+    }
+    line("} }");
+    line(t + " = oc_capture_end(" + cap + ");");
+    ind = savedInd;
+    std::swap(body, sub);
+    sc("{\n" + sub.str() + "}");
+    return t;
+  }
   if (name == "nargin" && args.empty()) {
     std::string t = tmp();
     sc(t + " = oc_scalar((double)nin);");
@@ -475,6 +696,17 @@ std::string FnGen::specialValue(const std::string &name, const std::vector<ExprP
   if (name == "nargout" && args.empty()) {
     std::string t = tmp();
     sc(t + " = oc_scalar((double)nout);");
+    return t;
+  }
+  if (name == "mfilename" && args.size() <= 1) {
+    std::string file = F ? F->file : G.prog.files[fileId].path;
+    std::string stem = fs::path(file).stem().string();
+    std::string mode = args.size() == 1 && args[0]->k == EK::Str ? args[0]->str : "";
+    std::string t = tmp();
+    if (mode == "fullpath" || mode == "fullpathext")
+      sc(t + " = oc_mfilename_full(" + cstr(stem) + ", " + (mode == "fullpathext" ? "1" : "0") + ");");
+    else
+      sc(t + " = oc_str(" + cstr(stem) + ");");
     return t;
   }
   if (name == "isargout") {
@@ -989,6 +1221,14 @@ bool FnGen::specialCall(const StmtP &s, const ExprP &call, const std::string &na
     return true;
   }
   if (name == "keyboard" || name == "who" || name == "whos") return true;
+  if (name == "evalc") {
+    // statement form: run the code with its output captured and discarded
+    beginScope();
+    bool handled;
+    specialValue(name, args, call, handled);
+    endScope();
+    return true;
+  }
   if (name == "eval") {
     if (args.empty() || args[0]->k != EK::Str)
       failS(s, "eval: only a literal string argument can be compiled ahead of time");
@@ -1530,6 +1770,7 @@ void Gen::genFunction(const Function &f, int fileId) {
 
 std::string Gen::run() {
   for (size_t i = 0; i < prog.files.size(); i++) registerFile((int)i);
+  for (size_t i = 0; i < prog.files.size(); i++) scanAddpath((int)i);
   // NOTE: prog.files grows while generating (functions loaded from the search path),
   // so never hold references into it across generation.
   size_t initialFiles = prog.files.size();
@@ -1547,6 +1788,11 @@ std::string Gen::run() {
   const SourceFile &entry = prog.files[prog.entryFile];
   std::ostringstream o;
   o << "/* Generated by octc " OCTC_VERSION " - GNU Octave ahead-of-time compiler. Do not edit. */\n";
+  if (opt.gui == 1 || (opt.gui < 0 && prog.usesGui)) {
+    prog.usesGui = true;
+    o << "#define OCTC_GUI 1\n";
+  } else
+    prog.usesGui = false;
   o << runtimeSource() << "\n";
   o << "/* ======================= compiled program ======================= */\n";
   o << statics.str() << "\n" << protos.str() << "\n" << defs.str();

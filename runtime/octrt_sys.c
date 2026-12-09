@@ -1,0 +1,1021 @@
+/*
+ * octrt_sys.c - file system and path builtins: fileparts, fullfile, filesep, pathsep,
+ * pwd, cd, tempdir, tempname, dir, isfile, isfolder, isdir, mkdir, rmdir, delete,
+ * unlink, copyfile, movefile, getpid, addpath/rmpath/genpath/path (compile-time
+ * resolved; no-ops at run time), merge, and the run-time side of mfilename.
+ */
+#include "octrt.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#include <windows.h>
+#define SY_SEP '\\'
+#define SY_PATHSEP ";"
+#else
+#include <dirent.h>
+#include <stdint.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#define SY_SEP '/'
+#define SY_PATHSEP ":"
+#endif
+
+void (*oc_hook_main_end)(void);
+void (*oc_hook_pause)(double);
+void (*oc_hook_delete_handles)(OV *);
+
+static char *sy_str(OV *v, const char *fname) {
+  if (!v || (v->cls != OC_CHAR && !oc_isempty(v))) oc_error("%s: argument must be a string", fname);
+  return oc_to_cstr(v);
+}
+
+static int sy_issep(char c) {
+#ifdef _WIN32
+  return c == '/' || c == '\\';
+#else
+  return c == '/';
+#endif
+}
+
+static int sy_stat(const char *p, int *isdir, double *size, double *mtime) {
+#ifdef _WIN32
+  struct _stat64 st;
+  if (_stat64(p, &st) != 0) return 0;
+  if (isdir) *isdir = (st.st_mode & _S_IFDIR) != 0;
+#else
+  struct stat st;
+  if (stat(p, &st) != 0) return 0;
+  if (isdir) *isdir = S_ISDIR(st.st_mode);
+#endif
+  if (size) *size = (double)st.st_size;
+  if (mtime) *mtime = (double)st.st_mtime;
+  return 1;
+}
+
+/* [dir, name, ext] = fileparts(filename) */
+OCB(fileparts) {
+  char *s, *slash = NULL, *dot, *p;
+  OC_BI_PROLOGUE;
+  oc_nargchk("fileparts", nin, 1, 1);
+  if (in[0]->cls != OC_CHAR && !oc_isempty(in[0])) oc_error("fileparts: FILENAME must be a single string");
+  if (in[0]->r > 1) oc_error("fileparts: FILENAME must be a single string");
+  s = oc_to_cstr(in[0]);
+  for (p = s; *p; p++)
+    if (sy_issep(*p)) slash = p;
+  {
+    char *base = slash ? slash + 1 : s;
+    dot = strrchr(base, '.');
+    if (slash) out[0] = oc_strn(s, (size_t)(slash == s ? 1 : slash - s));
+    else out[0] = oc_str("");
+    if (nout > 1) out[1] = dot ? oc_strn(base, (size_t)(dot - base)) : oc_str(base);
+    if (nout > 2) out[2] = dot ? oc_str(dot) : oc_str("");
+  }
+  free(s);
+}
+
+OCB(fullfile) {
+  size_t len = 0, cap = 64;
+  char *r = (char *)oc_malloc(cap);
+  int k;
+  OC_BI_PROLOGUE;
+  r[0] = 0;
+  for (k = 0; k < nin; k++) {
+    char *s;
+    size_t l;
+    if (in[k]->cls == OC_CELL) oc_error("fullfile: cell array arguments are not supported by octc");
+    s = oc_to_cstr(in[k]);
+    l = strlen(s);
+    if (l == 0) {
+      free(s);
+      continue;
+    }
+    if (len + l + 2 >= cap) {
+      cap = (len + l) * 2 + 16;
+      r = (char *)oc_realloc(r, cap);
+    }
+    if (len > 0 && !sy_issep(r[len - 1])) r[len++] = SY_SEP;
+    {
+      char *p = s;
+      if (len > 0)
+        while (sy_issep(*p)) p++;
+      l = strlen(p);
+      memcpy(r + len, p, l + 1);
+      len += l;
+    }
+    free(s);
+  }
+#ifdef _WIN32
+  {
+    size_t i;
+    for (i = 0; i < len; i++)
+      if (r[i] == '/') r[i] = '\\';
+  }
+#endif
+  out[0] = oc_str(r);
+  free(r);
+}
+
+OCB(filesep) {
+  char s[2] = {SY_SEP, 0};
+  OC_BI_PROLOGUE;
+  out[0] = oc_str(s);
+}
+
+OCB(pathsep) {
+  OC_BI_PROLOGUE;
+  out[0] = oc_str(SY_PATHSEP);
+}
+
+OCB(pwd) {
+  char buf[4096];
+  OC_BI_PROLOGUE;
+#ifdef _WIN32
+  if (!_getcwd(buf, sizeof buf)) buf[0] = 0;
+#else
+  if (!getcwd(buf, sizeof buf)) buf[0] = 0;
+#endif
+  out[0] = oc_str(buf);
+}
+
+OCB(cd) {
+  char *s;
+  OC_BI_PROLOGUE;
+  if (nin == 0) {
+    const char *h = getenv("HOME");
+#ifdef _WIN32
+    if (!h) h = getenv("USERPROFILE");
+#endif
+    if (!h) return;
+    s = oc_strdup(h);
+  } else
+    s = sy_str(in[0], "cd");
+#ifdef _WIN32
+  if (_chdir(s) != 0)
+#else
+  if (chdir(s) != 0)
+#endif
+  {
+    char msg[512];
+    snprintf(msg, sizeof msg, "cd: %s: No such file or directory", s);
+    free(s);
+    oc_error("%s", msg);
+  }
+  free(s);
+  if (nout > 0) oc_bi_pwd(caps, 0, NULL, 1, out);
+}
+
+static void sy_tempdir(char *buf, size_t n) {
+  const char *t = getenv("TMPDIR");
+#ifdef _WIN32
+  if (!t || !*t) t = getenv("TEMP");
+  if (!t || !*t) t = getenv("TMP");
+  if (!t || !*t) t = "C:\\Windows\\Temp";
+#else
+  if (!t || !*t) t = "/tmp";
+#endif
+  snprintf(buf, n, "%s", t);
+  {
+    size_t l = strlen(buf);
+    while (l > 1 && sy_issep(buf[l - 1])) buf[--l] = 0;
+  }
+}
+
+OCB(tempdir) {
+  char b[2048];
+  OC_BI_PROLOGUE;
+  sy_tempdir(b, sizeof b);
+  out[0] = oc_str(b);
+}
+
+OCB(tempname) {
+  char b[2048], d[2048], pre[256] = "oct-";
+  static unsigned counter;
+  OC_BI_PROLOGUE;
+  if (nin >= 1 && !oc_isempty(in[0])) {
+    char *s = oc_to_cstr(in[0]);
+    snprintf(d, sizeof d, "%s", s);
+    free(s);
+  } else
+    sy_tempdir(d, sizeof d);
+  if (nin >= 2) {
+    char *s = oc_to_cstr(in[1]);
+    snprintf(pre, sizeof pre, "%s", s);
+    free(s);
+  }
+  {
+    unsigned x = (unsigned)time(NULL) ^ (unsigned)(++counter * 2654435761u) ^ (unsigned)clock();
+    static const char al[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    char r[7];
+    int k;
+    for (k = 0; k < 6; k++) {
+      x = x * 1103515245u + 12345u;
+      r[k] = al[(x >> 16) % 62];
+    }
+    r[6] = 0;
+    snprintf(b, sizeof b, "%s%c%s%s", d, SY_SEP, pre, r);
+  }
+  out[0] = oc_str(b);
+}
+
+OCB(isfile) {
+  int isd = 0;
+  char *s;
+  OC_BI_PROLOGUE;
+  oc_nargchk("isfile", nin, 1, 1);
+  if (in[0]->cls != OC_CHAR) {
+    out[0] = oc_logical(0);
+    return;
+  }
+  s = oc_to_cstr(in[0]);
+  out[0] = oc_logical(sy_stat(s, &isd, NULL, NULL) && !isd);
+  free(s);
+}
+
+OCB(isfolder) {
+  int isd = 0;
+  char *s;
+  OC_BI_PROLOGUE;
+  oc_nargchk("isfolder", nin, 1, 1);
+  if (in[0]->cls != OC_CHAR) {
+    out[0] = oc_logical(0);
+    return;
+  }
+  s = oc_to_cstr(in[0]);
+  out[0] = oc_logical(sy_stat(s, &isd, NULL, NULL) && isd);
+  free(s);
+}
+
+OCB(isdir) { oc_bi_isfolder(caps, nin, in, nout, out); }
+
+OCB(mkdir) {
+  char *s, *full;
+  int rc, isd = 0;
+  OC_BI_PROLOGUE;
+  oc_nargchk("mkdir", nin, 1, 2);
+  s = sy_str(in[0], "mkdir");
+  if (nin == 2) {
+    char *b = sy_str(in[1], "mkdir");
+    full = (char *)oc_malloc(strlen(s) + strlen(b) + 2);
+    sprintf(full, "%s%c%s", s, SY_SEP, b);
+    free(b);
+    free(s);
+  } else
+    full = s;
+  if (sy_stat(full, &isd, NULL, NULL) && isd) rc = 0;
+  else {
+    /* create parents as needed */
+    char *p;
+    for (p = full + 1; *p; p++)
+      if (sy_issep(*p)) {
+        char c = *p;
+        *p = 0;
+#ifdef _WIN32
+        _mkdir(full);
+#else
+        mkdir(full, 0777);
+#endif
+        *p = c;
+      }
+#ifdef _WIN32
+    rc = _mkdir(full);
+#else
+    rc = mkdir(full, 0777);
+#endif
+  }
+  if (nout > 0) out[0] = oc_logical(rc == 0);
+  if (nout > 1) out[1] = oc_str(rc == 0 ? "" : strerror(errno));
+  if (nout > 2) out[2] = oc_str(rc == 0 ? "" : "mkdir");
+  if (rc != 0 && nout == 0) {
+    char msg[600];
+    snprintf(msg, sizeof msg, "mkdir: %s: %s", full, strerror(errno));
+    free(full);
+    oc_error("%s", msg);
+  }
+  free(full);
+}
+
+OCB(rmdir) {
+  char *s;
+  int rc;
+  OC_BI_PROLOGUE;
+  oc_nargchk("rmdir", nin, 1, 2);
+  s = sy_str(in[0], "rmdir");
+#ifdef _WIN32
+  rc = _rmdir(s);
+#else
+  rc = rmdir(s);
+#endif
+  if (nout > 0) out[0] = oc_logical(rc == 0);
+  if (nout > 1) out[1] = oc_str(rc == 0 ? "" : strerror(errno));
+  if (rc != 0 && nout == 0) {
+    char msg[600];
+    snprintf(msg, sizeof msg, "rmdir: operation failed: %s", strerror(errno));
+    free(s);
+    oc_error("%s", msg);
+  }
+  free(s);
+}
+
+/* simple glob matching for '*' and '?' */
+static int sy_match(const char *pat, const char *s) {
+  if (!*pat) return !*s;
+  if (*pat == '*') return sy_match(pat + 1, s) || (*s && sy_match(pat, s + 1));
+  if (*s && (*pat == '?' || *pat == *s)) return sy_match(pat + 1, s + 1);
+  return 0;
+}
+
+static void sy_delete_file(const char *pat) {
+  /* supports wildcards in the file part */
+  if (strchr(pat, '*') || strchr(pat, '?')) {
+    char dir[2048], *slash = NULL;
+    const char *p, *fp;
+    for (p = pat; *p; p++)
+      if (sy_issep(*p)) slash = (char *)p;
+    if (slash) {
+      snprintf(dir, sizeof dir, "%.*s", (int)(slash - pat), pat);
+      fp = slash + 1;
+    } else {
+      strcpy(dir, ".");
+      fp = pat;
+    }
+#ifdef _WIN32
+    {
+      struct _finddata_t fd;
+      char spec[2100];
+      intptr_t h;
+      snprintf(spec, sizeof spec, "%s\\*", dir);
+      h = _findfirst(spec, &fd);
+      if (h != -1) {
+        do {
+          if (!(fd.attrib & _A_SUBDIR) && sy_match(fp, fd.name)) {
+            char full[2400];
+            snprintf(full, sizeof full, "%s\\%s", dir, fd.name);
+            remove(full);
+          }
+        } while (_findnext(h, &fd) == 0);
+        _findclose(h);
+      }
+    }
+#else
+    {
+      DIR *d = opendir(dir);
+      struct dirent *de;
+      if (d) {
+        while ((de = readdir(d))) {
+          char full[2400];
+          int isd = 0;
+          snprintf(full, sizeof full, "%s/%s", dir, de->d_name);
+          if (sy_match(fp, de->d_name) && sy_stat(full, &isd, NULL, NULL) && !isd) remove(full);
+        }
+        closedir(d);
+      }
+    }
+#endif
+    return;
+  }
+  if (remove(pat) != 0) oc_warning("delete: %s: %s", pat, strerror(errno));
+}
+
+OCB(delete) {
+  int k;
+  OC_BI_PROLOGUE;
+  if (nin < 1) oc_error("Invalid call to delete");
+  if (in[0]->cls == OC_CHAR) {
+    for (k = 0; k < nin; k++) {
+      char *s = sy_str(in[k], "delete");
+      sy_delete_file(s);
+      free(s);
+    }
+    return;
+  }
+  if (oc_hasdata_cls(in[0]->cls)) {
+    if (oc_isempty(in[0])) return;
+    if (!oc_hook_delete_handles) oc_error("delete: invalid graphics handle");
+    oc_hook_delete_handles(in[0]);
+    return;
+  }
+  oc_error("delete: first argument must be a filename or graphics handle");
+}
+
+OCB(unlink) {
+  char *s;
+  int rc;
+  OC_BI_PROLOGUE;
+  oc_nargchk("unlink", nin, 1, 1);
+  s = sy_str(in[0], "unlink");
+  rc = remove(s);
+  free(s);
+  if (nout > 0) out[0] = oc_scalar(rc == 0 ? 0 : -1);
+  if (nout > 1) out[1] = oc_str(rc == 0 ? "" : strerror(errno));
+}
+
+static int sy_copy(const char *a, const char *b) {
+  FILE *in = fopen(a, "rb"), *o;
+  char buf[65536];
+  size_t n;
+  int isd = 0;
+  char target[4096];
+  if (!in) return 0;
+  if (sy_stat(b, &isd, NULL, NULL) && isd) {
+    const char *base = a, *p;
+    for (p = a; *p; p++)
+      if (sy_issep(*p)) base = p + 1;
+    snprintf(target, sizeof target, "%s%c%s", b, SY_SEP, base);
+    b = target;
+  }
+  o = fopen(b, "wb");
+  if (!o) {
+    fclose(in);
+    return 0;
+  }
+  while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+    if (fwrite(buf, 1, n, o) != n) {
+      fclose(in);
+      fclose(o);
+      return 0;
+    }
+  fclose(in);
+  return fclose(o) == 0;
+}
+
+OCB(copyfile) {
+  char *a, *b;
+  int ok;
+  OC_BI_PROLOGUE;
+  oc_nargchk("copyfile", nin, 2, 3);
+  a = sy_str(in[0], "copyfile");
+  b = sy_str(in[1], "copyfile");
+  ok = sy_copy(a, b);
+  free(a);
+  free(b);
+  if (nout > 0) out[0] = oc_logical(ok);
+  if (nout > 1) out[1] = oc_str(ok ? "" : "copyfile: operation failed");
+  if (!ok && nout == 0) oc_error("copyfile: operation failed");
+}
+
+OCB(movefile) {
+  char *a, *b;
+  int ok;
+  OC_BI_PROLOGUE;
+  oc_nargchk("movefile", nin, 2, 3);
+  a = sy_str(in[0], "movefile");
+  b = sy_str(in[1], "movefile");
+  ok = rename(a, b) == 0;
+  if (!ok && sy_copy(a, b)) ok = remove(a) == 0;
+  free(a);
+  free(b);
+  if (nout > 0) out[0] = oc_logical(ok);
+  if (nout > 1) out[1] = oc_str(ok ? "" : "movefile: operation failed");
+  if (!ok && nout == 0) oc_error("movefile: operation failed");
+}
+
+OCB(getpid) {
+  OC_BI_PROLOGUE;
+#ifdef _WIN32
+  out[0] = oc_scalar((double)_getpid());
+#else
+  out[0] = oc_scalar((double)getpid());
+#endif
+}
+
+/* dir(path): struct array name, folder, date, bytes, isdir, datenum, statinfo */
+static void sy_dir_add(oc_list *names, oc_list *folders, oc_list *bytes, oc_list *isdirs, oc_list *dates,
+                       const char *folder, const char *name) {
+  char full[4096];
+  int isd = 0;
+  double size = 0, mt = 0;
+  snprintf(full, sizeof full, "%s%c%s", folder, SY_SEP, name);
+  sy_stat(full, &isd, &size, &mt);
+  oc_list_push(names, oc_str(name));
+  oc_list_push(folders, oc_str(folder));
+  oc_list_push(bytes, oc_scalar(isd ? 0 : size));
+  oc_list_push(isdirs, oc_logical(isd));
+  oc_list_push(dates, oc_scalar(mt));
+}
+
+OCB(dir) {
+  char *arg = nin >= 1 ? sy_str(in[0], "dir") : oc_strdup(".");
+  char folder[4096], pat[1024] = "*";
+  int isd = 0, k;
+  oc_list names, folders, bytes, isdirs, dates;
+  OV *s;
+  OC_BI_PROLOGUE;
+  memset(&names, 0, sizeof names);
+  memset(&folders, 0, sizeof folders);
+  memset(&bytes, 0, sizeof bytes);
+  memset(&isdirs, 0, sizeof isdirs);
+  memset(&dates, 0, sizeof dates);
+  if (sy_stat(arg, &isd, NULL, NULL) && isd) {
+    snprintf(folder, sizeof folder, "%s", arg);
+  } else {
+    char *slash = NULL, *p;
+    for (p = arg; *p; p++)
+      if (sy_issep(*p)) slash = p;
+    if (slash) {
+      snprintf(folder, sizeof folder, "%.*s", (int)(slash - arg), arg);
+      if (!folder[0]) strcpy(folder, "/");
+      snprintf(pat, sizeof pat, "%s", slash + 1);
+    } else {
+      strcpy(folder, ".");
+      snprintf(pat, sizeof pat, "%s", arg);
+    }
+  }
+  /* make folder absolute like Octave */
+  {
+    char cwd[4096];
+    int abs_path = sy_issep(folder[0]);
+#ifdef _WIN32
+    if (folder[0] && folder[1] == ':') abs_path = 1;
+    if (!abs_path && _getcwd(cwd, sizeof cwd))
+#else
+    if (!abs_path && getcwd(cwd, sizeof cwd))
+#endif
+    {
+      char tmp[8200];
+      if (!strcmp(folder, ".")) snprintf(tmp, sizeof tmp, "%s", cwd);
+      else snprintf(tmp, sizeof tmp, "%s%c%s", cwd, SY_SEP, folder);
+      snprintf(folder, sizeof folder, "%s", tmp);
+    }
+  }
+#ifdef _WIN32
+  {
+    struct _finddata_t fd;
+    char spec[4200];
+    intptr_t h;
+    snprintf(spec, sizeof spec, "%s\\*", folder);
+    h = _findfirst(spec, &fd);
+    if (h != -1) {
+      do
+        if (sy_match(pat, fd.name)) sy_dir_add(&names, &folders, &bytes, &isdirs, &dates, folder, fd.name);
+      while (_findnext(h, &fd) == 0);
+      _findclose(h);
+    }
+  }
+#else
+  {
+    DIR *d = opendir(folder);
+    struct dirent *de;
+    if (d) {
+      while ((de = readdir(d)))
+        if (sy_match(pat, de->d_name)) sy_dir_add(&names, &folders, &bytes, &isdirs, &dates, folder, de->d_name);
+      closedir(d);
+    }
+  }
+#endif
+  s = oc_struct_new(names.n, 1);
+  oc_struct_addfield(s, "name");
+  oc_struct_addfield(s, "folder");
+  oc_struct_addfield(s, "date");
+  oc_struct_addfield(s, "bytes");
+  oc_struct_addfield(s, "isdir");
+  oc_struct_addfield(s, "datenum");
+  oc_struct_addfield(s, "statinfo");
+  for (k = 0; k < names.n; k++) {
+    double mt = dates.v[k]->re[0];
+    time_t tt = (time_t)mt;
+    struct tm *tmv = localtime(&tt);
+    char db[64] = "";
+    static const char *mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    if (tmv)
+      snprintf(db, sizeof db, "%02d-%s-%04d %02d:%02d:%02d", tmv->tm_mday, mon[tmv->tm_mon], tmv->tm_year + 1900,
+               tmv->tm_hour, tmv->tm_min, tmv->tm_sec);
+    oc_struct_set(s, k, "name", oc_ref(names.v[k]));
+    oc_struct_set(s, k, "folder", oc_ref(folders.v[k]));
+    oc_struct_set(s, k, "date", oc_str(db));
+    oc_struct_set(s, k, "bytes", oc_ref(bytes.v[k]));
+    oc_struct_set(s, k, "isdir", oc_ref(isdirs.v[k]));
+    oc_struct_set(s, k, "datenum", oc_scalar(mt / 86400.0 + 719529.0));
+    oc_struct_set(s, k, "statinfo", oc_struct_new(1, 1));
+  }
+  oc_list_free(&names);
+  oc_list_free(&folders);
+  oc_list_free(&bytes);
+  oc_list_free(&isdirs);
+  oc_list_free(&dates);
+  free(arg);
+  if (nout == 0 && 0) return;
+  out[0] = s;
+}
+
+/* Search-path functions: octc resolves functions at compile time (addpath calls with
+   constant arguments are honoured by the compiler), so at run time these only keep
+   the path string that path() reports. */
+static char *sy_path;
+
+OCB(path) {
+  OC_BI_PROLOGUE;
+  out[0] = oc_str(sy_path ? sy_path : ".");
+}
+
+OCB(addpath) {
+  int k;
+  OC_BI_PROLOGUE;
+  if (nout > 0) out[0] = oc_str(sy_path ? sy_path : ".");
+  for (k = 0; k < nin; k++) {
+    char *s = oc_to_cstr(in[k]);
+    if (s[0] != '-') {
+      size_t l = sy_path ? strlen(sy_path) : 1, ls = strlen(s);
+      char *np = (char *)oc_malloc(l + ls + 2);
+      sprintf(np, "%s%s%s", s, SY_PATHSEP, sy_path ? sy_path : ".");
+      free(sy_path);
+      sy_path = np;
+    }
+    free(s);
+  }
+}
+
+OCB(rmpath) {
+  OC_BI_PROLOGUE;
+  if (nout > 0) out[0] = oc_str(sy_path ? sy_path : ".");
+}
+
+OCB(genpath) {
+  OC_BI_PROLOGUE;
+  oc_nargchk("genpath", nin, 1, 3);
+  out[0] = oc_ref(in[0]);
+}
+
+/* merge(mask, tval, fval) - also known as ifelse */
+OCB(merge) {
+  OC_BI_PROLOGUE;
+  oc_nargchk("merge", nin, 3, 3);
+  if (oc_numel(in[0]) == 1) {
+    out[0] = oc_ref(oc_istrue(in[0]) ? in[1] : in[2]);
+    return;
+  }
+  {
+    OV *m = in[0], *r;
+    oc_idx k, n = oc_numel(m);
+    if (!oc_hasdata_cls(in[1]->cls) || !oc_hasdata_cls(in[2]->cls)) oc_error("merge: TVAL and FVAL must be arrays");
+    r = oc_alloc(OC_DOUBLE, m->r, m->c);
+    for (k = 0; k < n; k++) {
+      OV *src = m->re[k] != 0 ? in[1] : in[2];
+      r->re[k] = oc_numel(src) == 1 ? src->re[0] : src->re[k];
+    }
+    out[0] = r;
+  }
+}
+OCB(ifelse) { oc_bi_merge(caps, nin, in, nout, out); }
+
+/* run-time mfilename('fullpath'): <directory of the executable>/<name> */
+OV *oc_mfilename_full(const char *base, int with_ext) {
+  char exe[4096] = "", *slash = NULL, *p;
+#ifdef _WIN32
+  {
+    DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
+    if (n == 0 || n >= sizeof exe) exe[0] = 0;
+  }
+#elif defined(__linux__)
+  {
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    exe[n > 0 ? n : 0] = 0;
+  }
+#elif defined(__APPLE__)
+  {
+    char raw[4096];
+    uint32_t n = (uint32_t)sizeof raw;
+    char *rp;
+    if (_NSGetExecutablePath(raw, &n) != 0) raw[0] = 0;
+    rp = raw[0] ? realpath(raw, NULL) : NULL;
+    snprintf(exe, sizeof exe, "%s", rp ? rp : raw);
+    free(rp);
+  }
+#else
+  if (oc_argc() > 0 && oc_argv()[0]) {
+    char *rp = realpath(oc_argv()[0], NULL);
+    if (rp) {
+      snprintf(exe, sizeof exe, "%s", rp);
+      free(rp);
+    } else
+      snprintf(exe, sizeof exe, "%s", oc_argv()[0]);
+  }
+#endif
+  for (p = exe; *p; p++)
+    if (sy_issep(*p)) slash = p;
+  if (slash) *slash = 0;
+  else strcpy(exe, ".");
+  {
+    char r[4400];
+    snprintf(r, sizeof r, "%s%c%s%s", exe, SY_SEP, base, with_ext ? ".m" : "");
+    return oc_str(r);
+  }
+}
+
+OCB(mfilename) {
+  OC_BI_PROLOGUE;
+  out[0] = oc_str("");
+}
+
+/* ------------------------------------------------------------------ evalc output capture
+ * evalc compiles its literal code inline; at run time the process-level stdout and
+ * stderr descriptors are pointed at a temporary file while that code runs, so every
+ * kind of output (printf, disp, display, warnings) is captured exactly as printed. */
+#ifdef _WIN32
+#define sy_dup _dup
+#define sy_dup2 _dup2
+#define sy_close _close
+#define sy_fileno _fileno
+#else
+#define sy_dup dup
+#define sy_dup2 dup2
+#define sy_close close
+#define sy_fileno fileno
+#endif
+
+typedef struct {
+  int fd1, fd2;
+  FILE *tf;
+  char path[2300];
+} sy_capture;
+static sy_capture sy_caps[32];
+static int sy_ncap;
+
+int oc_capture_begin(void) {
+  sy_capture *c;
+  char dir[2048];
+  static unsigned seq;
+  if (sy_ncap >= 32) oc_error("evalc: nested too deeply");
+  c = &sy_caps[sy_ncap];
+  fflush(stdout);
+  fflush(stderr);
+  sy_tempdir(dir, sizeof dir);
+  snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-%u.tmp", dir, SY_SEP, (int)
+#ifdef _WIN32
+           _getpid()
+#else
+           getpid()
+#endif
+           , (unsigned)time(NULL), ++seq);
+  c->tf = fopen(c->path, "w+b");
+  if (!c->tf) oc_error("evalc: cannot create temporary file '%s'", c->path);
+  c->fd1 = sy_dup(1);
+  c->fd2 = sy_dup(2);
+  sy_dup2(sy_fileno(c->tf), 1);
+  sy_dup2(sy_fileno(c->tf), 2);
+  return sy_ncap++;
+}
+
+static void sy_capture_restore(int tok) {
+  sy_capture *c;
+  if (tok < 0 || tok >= sy_ncap) return;
+  /* unwind anything nested deeper that an error skipped */
+  while (sy_ncap - 1 > tok) sy_capture_restore(sy_ncap - 1);
+  c = &sy_caps[tok];
+  fflush(stdout);
+  fflush(stderr);
+  if (c->fd1 >= 0) {
+    sy_dup2(c->fd1, 1);
+    sy_close(c->fd1);
+  }
+  if (c->fd2 >= 0) {
+    sy_dup2(c->fd2, 2);
+    sy_close(c->fd2);
+  }
+  sy_ncap = tok;
+}
+
+OV *oc_capture_end(int tok) {
+  sy_capture *c = &sy_caps[tok];
+  OV *r;
+  char *buf;
+  long n;
+  size_t got, i, j;
+  sy_capture_restore(tok);
+  fseek(c->tf, 0, SEEK_END);
+  n = ftell(c->tf);
+  if (n < 0) n = 0;
+  fseek(c->tf, 0, SEEK_SET);
+  buf = (char *)malloc((size_t)n + 1);
+  got = buf ? fread(buf, 1, (size_t)n, c->tf) : 0;
+  fclose(c->tf);
+  remove(c->path);
+  if (!buf) return oc_str("");
+  /* text-mode streams write CRLF on Windows; Octave strings use LF */
+  for (i = j = 0; i < got; i++)
+    if (!(buf[i] == '\r' && i + 1 < got && buf[i + 1] == '\n')) buf[j++] = buf[i];
+  r = oc_strn(buf, j);
+  free(buf);
+  return r;
+}
+
+void oc_capture_abort(int tok) {
+  sy_capture *c;
+  if (tok < 0 || tok >= sy_ncap) return;
+  c = &sy_caps[tok];
+  sy_capture_restore(tok);
+  fclose(c->tf);
+  remove(c->path);
+}
+
+/* ------------------------------------------------------------------ dlmread / csvread */
+/* Octave picks the first of ",:; \t" on the first data line; a space or tab means
+ * runs of whitespace separate fields. */
+static int sy_dlm_auto(const char *line) {
+  const char *p = line;
+  while (*p == ' ' || *p == '\t') p++;
+  for (; *p; p++) {
+    if (*p == ',' || *p == ':' || *p == ';') return *p;
+    if (*p == ' ' || *p == '\t') return ' ';
+  }
+  return ' ';
+}
+/* Parse a spreadsheet-style column ("A", "AB") or a cell ("B3"); returns chars consumed. */
+static int sy_cellref(const char *s, long *row, long *col) {
+  int k = 0;
+  long c = 0, r = 0;
+  while (s[k] && ((s[k] >= 'A' && s[k] <= 'Z') || (s[k] >= 'a' && s[k] <= 'z'))) {
+    c = c * 26 + ((s[k] | 32) - 'a' + 1);
+    k++;
+  }
+  if (!k) return 0;
+  while (s[k] >= '0' && s[k] <= '9') r = r * 10 + (s[k++] - '0');
+  *col = c - 1;
+  *row = r - 1;
+  return k;
+}
+
+static void sy_dlmread(const char *fname, int nin, OV **in, OV **out, int is_csv) {
+  char *path, *data = NULL;
+  int sep = is_csv ? ',' : 0, argi = 1;
+  long r0 = 0, c0 = 0, r1 = -1, c1 = -1;
+  double emptyval = 0;
+  FILE *f;
+  long fsz;
+  oc_nargchk(fname, nin, 1, 7);
+  path = sy_str(in[0], fname);
+  if (!is_csv && nin > argi && in[argi]->cls == OC_CHAR && !oc_str_eq(in[argi], "emptyvalue")) {
+    char *s = oc_to_cstr(in[argi]);
+    if (!s[0]) sep = 0;
+    else if (s[0] == '\\' && s[1] == 't') sep = '\t';
+    else sep = (unsigned char)s[0];
+    free(s);
+    argi++;
+  } else if (!is_csv && nin > argi && oc_isempty(in[argi])) {
+    argi++;
+  }
+  if (nin > argi && !(in[argi]->cls == OC_CHAR && oc_str_eq(in[argi], "emptyvalue"))) {
+    OV *a = in[argi];
+    if (a->cls == OC_CHAR) {
+      /* "A2..C10" or "A2:C10" */
+      char *s = oc_to_cstr(a);
+      const char *p = s;
+      int k = sy_cellref(p, &r0, &c0);
+      if (!k) oc_error("%s: error parsing RANGE", fname);
+      p += k;
+      while (*p == '.' || *p == ':') p++;
+      if (*p && !sy_cellref(p, &r1, &c1)) oc_error("%s: error parsing RANGE", fname);
+      free(s);
+      argi++;
+    } else if (oc_numel(a) == 4) {
+      r0 = (long)a->re[0];
+      c0 = (long)a->re[1];
+      r1 = (long)a->re[2];
+      c1 = (long)a->re[3];
+      argi++;
+    } else {
+      r0 = (long)oc_to_double(a, fname);
+      argi++;
+      if (nin > argi && !(in[argi]->cls == OC_CHAR)) c0 = (long)oc_to_double(in[argi++], fname);
+    }
+  }
+  while (nin > argi + 1 && in[argi]->cls == OC_CHAR && oc_str_eq(in[argi], "emptyvalue")) {
+    emptyval = oc_to_double(in[argi + 1], fname);
+    argi += 2;
+  }
+  f = fopen(path, "rb");
+  if (!f) oc_error("%s: unable to open file '%s'", fname, path);
+  free(path);
+  fseek(f, 0, SEEK_END);
+  fsz = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  data = (char *)malloc((size_t)(fsz > 0 ? fsz : 0) + 2);
+  if (!data) oc_error("%s: out of memory", fname);
+  fsz = (long)fread(data, 1, (size_t)(fsz > 0 ? fsz : 0), f);
+  fclose(f);
+  data[fsz] = 0;
+  {
+    /* pass 1: split into lines and fields, recording values */
+    long nrows = 0, ncols = 0, cap = 256, nvals = 0, vcap = 1024;
+    long *rowstart = (long *)malloc(sizeof(long) * (size_t)cap);
+    long *rowlen = (long *)malloc(sizeof(long) * (size_t)cap);
+    double *vals = (double *)malloc(sizeof(double) * (size_t)vcap);
+    char *lp = data;
+    long row = 0;
+    OV *m;
+    long R, C, i, j;
+    while (*lp) {
+      char *le = lp;
+      long nf = 0;
+      int lsep;
+      while (*le && *le != '\n') le++;
+      if (*le) *le++ = 0;
+      {
+        size_t L = strlen(lp);
+        if (L && lp[L - 1] == '\r') lp[L - 1] = 0;
+      }
+      if (row >= r0 && (r1 < 0 || row <= r1)) {
+        char *p = lp;
+        if (!sep) sep = sy_dlm_auto(lp);
+        lsep = sep;
+        if (nrows == cap) {
+          cap *= 2;
+          rowstart = (long *)realloc(rowstart, sizeof(long) * (size_t)cap);
+          rowlen = (long *)realloc(rowlen, sizeof(long) * (size_t)cap);
+        }
+        rowstart[nrows] = nvals;
+        if (lsep == ' ')
+          while (*p == ' ' || *p == '\t') p++;
+        while (*p || (nf > 0 && lsep != ' ' && p[-1] == (char)lsep)) {
+          char *fe = p, *endp;
+          double v;
+          if (lsep == ' ') {
+            while (*fe && *fe != ' ' && *fe != '\t') fe++;
+          } else {
+            while (*fe && *fe != (char)lsep) fe++;
+          }
+          {
+            char save = *fe;
+            *fe = 0;
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) v = emptyval;
+            else {
+              v = strtod(p, &endp);
+              if (endp == p) {
+                if (!strncmp(p, "Inf", 3) || !strncmp(p, "inf", 3)) v = INFINITY;
+                else if (!strncmp(p, "-Inf", 4) || !strncmp(p, "-inf", 4)) v = -INFINITY;
+                else if (!strncmp(p, "NaN", 3) || !strncmp(p, "nan", 3)) v = NAN;
+                else v = emptyval;
+              }
+            }
+            *fe = save;
+          }
+          if (nvals == vcap) {
+            vcap *= 2;
+            vals = (double *)realloc(vals, sizeof(double) * (size_t)vcap);
+          }
+          vals[nvals++] = v;
+          nf++;
+          if (!*fe) break;
+          p = fe + 1;
+          if (lsep == ' ') {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+          } else if (!*p) {
+            /* trailing separator: one more empty field */
+            if (nvals == vcap) {
+              vcap *= 2;
+              vals = (double *)realloc(vals, sizeof(double) * (size_t)vcap);
+            }
+            vals[nvals++] = emptyval;
+            nf++;
+            break;
+          }
+        }
+        rowlen[nrows] = nf;
+        if (nf > ncols) ncols = nf;
+        nrows++;
+      }
+      row++;
+      lp = le;
+    }
+    /* drop trailing blank lines */
+    while (nrows > 0 && rowlen[nrows - 1] == 0) nrows--;
+    C = ncols - c0;
+    if (c1 >= 0 && c1 - c0 + 1 < C) C = c1 - c0 + 1;
+    if (C < 0) C = 0;
+    R = nrows;
+    m = oc_alloc(OC_DOUBLE, R, C);
+    for (i = 0; i < R; i++)
+      for (j = 0; j < C; j++) {
+        long k = c0 + j;
+        m->re[i + j * R] = k < rowlen[i] ? vals[rowstart[i] + k] : emptyval;
+      }
+    free(rowstart);
+    free(rowlen);
+    free(vals);
+    free(data);
+    out[0] = m;
+  }
+}
+
+OCB(dlmread) {
+  OC_BI_PROLOGUE;
+  sy_dlmread("dlmread", nin, in, out, 0);
+}
+
+OCB(csvread) {
+  OC_BI_PROLOGUE;
+  sy_dlmread("csvread", nin, in, out, 1);
+}

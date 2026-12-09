@@ -2641,6 +2641,10 @@ OCB(pause) {
   OC_BI_PROLOGUE;
   if (nin == 0) return;
   s = oc_to_double(in[0], "pause");
+  if (oc_hook_pause) {
+    oc_hook_pause(isinf(s) ? -1 : s);
+    return;
+  }
   if (!(s > 0) || isinf(s)) return;
   fflush(oc_fid_file(1));
 #ifdef _WIN32
@@ -2795,35 +2799,6 @@ OCB(nproc) {
 /* ================================================================== */
 /* No-op compatibility                                                 */
 /* ================================================================== */
-static const char *sx_gfx_seen[32];
-static int sx_gfx_nseen;
-static void sx_gfx(const char *name) {
-  int k;
-  for (k = 0; k < sx_gfx_nseen; k++)
-    if (sx_gfx_seen[k] == name) return;
-  if (sx_gfx_nseen < 32) sx_gfx_seen[sx_gfx_nseen++] = name;
-  fflush(oc_fid_file(1));
-  fprintf(stderr, "warning: octc: graphics function '%s' is not supported in compiled programs; ignored\n", name);
-}
-#define SX_GFX(nm) \
-  OCB(nm) { OC_BI_PROLOGUE; sx_gfx(#nm); }
-OCB(figure) {
-  OC_BI_PROLOGUE;
-  sx_gfx("figure");
-  if (nout > 0) out[0] = oc_scalar(1);
-}
-SX_GFX(plot)
-SX_GFX(hold)
-SX_GFX(xlabel)
-SX_GFX(ylabel)
-SX_GFX(zlabel)
-SX_GFX(title)
-SX_GFX(legend)
-SX_GFX(grid)
-SX_GFX(axis)
-SX_GFX(subplot)
-SX_GFX(close)
-SX_GFX(drawnow)
 OCB(clc) { OC_BI_PROLOGUE; }
 OCB(more) { OC_BI_PROLOGUE; }
 OCB(pkg) { OC_BI_PROLOGUE; }

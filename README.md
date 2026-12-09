@@ -9,7 +9,7 @@ ARM64, RISC-V and more.
             ┌──────────── octc (single static C++17 binary, any OS/arch) ────────────┐
  prog.m ──▶ │ context-sensitive lexer → recursive-descent/Pratt parser → AST          │
  lib/*.m    │ name resolution (variables · subfunctions · path functions · builtins)  │
-            │ C11 code generator  +  embedded C runtime (~16k lines, amalgamated)     │
+            │ C11 code generator  +  embedded C runtime (~26k lines, amalgamated)     │
             └───────────────────────────────┬─────────────────────────────────────────┘
                                             │ portable C11 (one self-contained file)
                  zig cc / clang / gcc / MSVC│ baseline ISA, static C runtime
@@ -46,6 +46,8 @@ still `emit-c` and compile the file elsewhere.
 | `--cpu native` | tune for the build machine (default: portable baseline ISA) |
 | `--dynamic` | link the C runtime dynamically (default: static, monolithic) |
 | `-g`, `--no-strip`, `--line` | debug info, keep symbols, `#line` mapping back to `.m` |
+| `--gui` / `--no-gui` | force the graphics runtime in or out (default: included when the program calls a graphics function) |
+| `--windowed` | Windows: build a GUI-subsystem executable (no console window; output still reaches a parent console) |
 | `--keep`, `-X <flag>`, `-v`, `-q` | keep generated C, extra C flag, verbose, quiet |
 
 ### Targets
@@ -78,13 +80,18 @@ Programs are script files (with local functions) or function files; functions in
   `s.a(3).b{2} = v`, dynamic fields `s.(name)`.
 * **Functions:** `nargin/nargout`, `varargin/varargout`, `narginchk`, recursion,
   subfunctions, anonymous functions capturing by value, `feval`, `cellfun`/`arrayfun`,
-  `func2str`, `eval` with literal strings (compiled ahead of time).
-* **Library:** ~380 builtins — construction and shape functions, elementwise math (with
+  `func2str`, `eval`/`evalc` with literal strings (compiled ahead of time; `evalc` captures
+  stdout and stderr), `onCleanup`.
+* **Library:** ~500 builtins — construction and shape functions, elementwise math (with
   complex branch cuts), reductions, sorting and sets, linear algebra (`\`, `/`, `inv`,
   `det`, `lu`, `qr`, `chol`, `eig`, `svd`, `expm`, `pinv`, `norm`, `cond`, …), `fft/ifft`,
   `ode45`, `fzero`, `fminsearch`, `integral`, `interp1`, `polyfit`, strings and regular
   expressions, cells/structs, `sprintf/printf/fprintf` with Octave's recycling rules, file
-  I/O, time functions.
+  I/O, `dlmread`/`csvread`, file system (`fullfile`, `fileparts`, `dir`, `mkdir`, `delete`,
+  `tempname`, …), time functions.
+* **Search path:** `addpath(fullfile(fileparts(mfilename('fullpath')), 'lib'))`, `genpath`
+  and similar calls with arguments known at compile time are resolved by octc, so programs
+  that set up their own path compile unchanged.
 * **Output** is formatted exactly like Octave (`x = 5`, column scaling, `Columns 1 through
   8:`, cell/struct layouts, `format long`) and error messages/identifiers follow Octave, so
   `err.message` prints the same text.
@@ -94,9 +101,50 @@ Programs are script files (with local functions) or function files; functions in
 * N-dimensional arrays (2-D only), `classdef` classes, sparse matrices.
 * `eval`/`evalin`/`assignin` of strings only known at run time, `str2func` of anonymous
   function text at run time — there is no interpreter inside the executable.
-* Graphics and GUI functions (`plot`, `figure`, …) compile to no-ops with a warning.
+* 3-D plotting (`plot3`, `surf`, `mesh`), `getframe`, `uitable`, `uitree`, timers.
 * `int64` values beyond 2^53 lose precision; random number sequences differ from Octave's
   Mersenne Twister; eigen/singular vector signs may differ from LAPACK.
+
+## Graphics and GUIs
+
+Programs that use Octave Handle Graphics compile to native GUI applications with no toolkit,
+no Qt and no shared libraries: octc embeds its own implementation of the graphics object
+system and draws everything itself.
+
+* **Objects and properties:** `figure`, `axes`, `uicontrol` (push/toggle buttons, check
+  boxes, radio buttons, sliders, edit fields, list boxes, pop-up menus, text, frames),
+  `uipanel`, `uibuttongroup`, `uimenu`, `line`, `patch`, `image`, `text`, legends; `set`/`get`
+  with Octave's case-insensitive, abbreviable property names, units and defaults; `findobj`,
+  `findall`, `allchild`, `ancestor`, `copyobj`, `guidata`, `setappdata`/`getappdata`.
+* **Plotting:** `plot`, `semilogx/y`, `loglog`, `bar`, `barh`, `area`, `stairs`, `scatter`,
+  `fill`, `patch`, `image`, `imagesc`, `imshow`, `subplot`, `hold`, `grid`, `box`, `axis`,
+  `xlim/ylim`, ticks and tick labels, `xlabel/ylabel/title` with TeX (`\alpha`, `x^2`),
+  `legend`, `colormap` (viridis, parula, jet, …).
+* **Events:** `Callback` (function handle, `{@fcn, args…}` or a function name),
+  `ButtonDownFcn`, `KeyPressFcn`, `WindowButton{Down,Motion,Up}Fcn`, `SizeChangedFcn`,
+  `CloseRequestFcn`, `DeleteFcn`; `uiwait`/`uiresume`, `waitfor`, `drawnow`, `pause`. A
+  program whose figures are still open when the script ends keeps serving them, as Octave does.
+* **Dialogs:** `msgbox`, `errordlg`, `warndlg`, `helpdlg`, `questdlg`, `inputdlg`, `listdlg`;
+  `uigetfile`/`uiputfile`/`uigetdir` use the native file dialog (Windows common dialog,
+  `NSOpenPanel` on macOS, zenity or kdialog on Linux) and fall back to a built-in one.
+* **Export:** `print -dpng` / `saveas` render the figure, widgets included, to PNG.
+
+The renderer is a software rasterizer (anti-aliased polygons, strokes, dashes, markers) with
+its own TrueType engine; it uses the system fonts and falls back to an embedded DejaVu Sans
+subset. It reaches the screen through a thin backend per platform: Win32 (`user32`/`gdi32`),
+X11 spoken directly over its socket (no libX11, so static Linux binaries open windows), and
+Cocoa loaded at run time through the Objective-C runtime (no frameworks linked). Setting
+`OCTC_GUI=headless` runs the same program without a display, which is how GUI code is tested;
+`OCTC_GUI_AUTOCLOSE=<seconds>` closes all figures after a delay.
+
+```sh
+octc build app.m --windowed -o App.exe        # Windows GUI application
+octc build app.m --target linux-x64           # static ELF that opens X11 windows
+OCTC_GUI=headless ./app                       # run the same GUI program without a display
+```
+
+The [octave-gui-template](https://github.com/Foadsf/octave-gui-template) repository is a
+plain-Octave GUI application that octc compiles unchanged, and serves as an end-to-end test.
 
 ## Performance
 
@@ -123,8 +171,12 @@ python tests/run_tests.py --octc build/octc --target linux-arm64 --runner qemu-a
 python tests/run_tests.py --regen --octave octave-cli           # refresh expectations
 ```
 
+`tests/gui/*.m` exercise the graphics runtime; `gui_smoke.m` passes unchanged in GNU Octave
+11.3 (Qt toolkit) and in octc, headless and on a real display.
+
 Verified locally: all cases pass with clang (Windows), MSVC `cl` (Windows), MinGW-w64 gcc
-(Windows) and gcc (Linux, static). CI repeats this on Linux x64/ARM64, Windows x64/ARM64 and
+(Windows) and gcc (Linux, static); the GUI tests pass on Win32 and on X11 (Xvfb, local socket
+and TCP displays). CI repeats this on Linux x64/ARM64, Windows x64/ARM64 and
 macOS ARM64/x64, cross-compiles every case to eight targets from one Linux host and executes
 the ARM64, ARMv7 and RISC-V binaries under QEMU.
 
@@ -147,8 +199,9 @@ universal binary, each verified by running the conformance suite on real hardwar
 
 ```text
 src/        lexer.cpp parser.cpp codegen.cpp main.cpp octc.hpp   (compiler)
-runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c
-tests/      cases/*.m  expected/*.out  run_tests.py
+runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c
+runtime/gui graphics: object system, renderer, fonts, PNG, Win32/X11/Cocoa backends
+tests/      cases/*.m  expected/*.out  run_tests.py  gui/*.m
 examples/   hello.m bench_loops.m
 .github/    workflows/ci.yml  workflows/release.yml
 ```
@@ -164,4 +217,5 @@ examples/   hello.m bench_loops.m
 ## License
 
 MIT — see [LICENSE](LICENSE). octc contains no GNU Octave source code; compiled programs
-link only against the octc runtime and the platform C library.
+link only against the octc runtime and the platform C library. GUI programs embed a subset
+of the DejaVu Sans font ([license](runtime/gui/LICENSE-DejaVu.txt)).

@@ -191,6 +191,9 @@ struct Options {
   std::vector<std::string> runArgs;
   bool emitC = false, keep = false, debug = false, dynamic = false, strip = true, nativeCpu = false;
   bool lineDirectives = false, quiet = false;
+  int gui = -1;            // --gui / --no-gui (default: automatic)
+  bool windowed = false;   // --windowed: GUI-subsystem executable on Windows (no console window)
+  bool usesGui = false;    // set after code generation
 };
 
 static void usage(std::ostream &o) {
@@ -213,6 +216,9 @@ static void usage(std::ostream &o) {
        "                       (default: $OCTC_CC, then zig, clang, gcc, cc, cl)\n"
        "  --cpu native         tune for this machine's CPU (default: portable baseline ISA)\n"
        "  --dynamic            link the C runtime dynamically (default: static/monolithic)\n"
+       "  --gui | --no-gui     force the native GUI runtime in or out (default: included when the\n"
+       "                       program calls graphics functions such as figure, uicontrol, plot)\n"
+       "  --windowed           Windows: build a GUI-subsystem executable (no console window)\n"
        "  -g                   include debug info (implies --no-strip)\n"
        "  --no-strip           keep symbols\n"
        "  --line               emit #line directives that map C back to .m lines\n"
@@ -257,6 +263,9 @@ static Options parseArgs(int argc, char **argv) {
     } else if (a == "--emit-c") o.emitC = true;
     else if (a == "--dynamic") o.dynamic = true;
     else if (a == "--static") o.dynamic = false;
+    else if (a == "--gui") o.gui = 1;
+    else if (a == "--no-gui") o.gui = 0;
+    else if (a == "--windowed") o.windowed = true;
     else if (a == "-g") {
       o.debug = true;
       o.strip = false;
@@ -297,8 +306,13 @@ static Toolchain classify(const std::string &exe) {
 
 static Toolchain findToolchain(const Options &o, bool cross) {
   std::vector<std::string> cands;
-  if (!o.cc.empty()) cands.push_back(o.cc);
-  else {
+  if (!o.cc.empty()) {
+    std::string c = o.cc;
+    std::string lc = c;
+    std::transform(lc.begin(), lc.end(), lc.begin(), ::tolower);
+    if (lc == "msvc") c = "cl";  // toolchain kind accepted as a compiler name
+    cands.push_back(c);
+  } else {
     if (const char *e = std::getenv("OCTC_CC")) cands.push_back(e);
     if (cross) cands.push_back("zig");
     else {
@@ -330,6 +344,15 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
     if (o.debug) c.push_back("/Zi");
     for (auto &x : o.extraCflags) c.push_back(x);
     c.push_back(cfile.string());
+    if (o.usesGui) {
+      c.push_back("user32.lib");
+      c.push_back("gdi32.lib");
+    }
+    if (o.windowed) {
+      c.push_back("/link");
+      c.push_back("/SUBSYSTEM:WINDOWS");
+      c.push_back("/ENTRY:mainCRTStartup");
+    }
     return c;
   }
   if (tc.kind == "zig") c = {tc.exe, "cc"};
@@ -364,6 +387,14 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   c.push_back("-o");
   c.push_back(out.string());
   if (!win) c.push_back("-lm");
+  if (win && o.usesGui) {
+    c.push_back("-luser32");
+    c.push_back("-lgdi32");
+  }
+  if (win && o.windowed) {
+    if (tc.kind == "clang" && triple.empty()) c.push_back("-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup");
+    else c.push_back("-mwindows");
+  }
   return c;
 }
 
@@ -449,7 +480,10 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
   Program prog = loadProgram(o);
   CodegenOptions co;
   co.lineDirectives = o.lineDirectives;
+  co.gui = o.gui;
   std::string csrc = generateC(prog, co);
+  o.usesGui = prog.usesGui;
+  if (gVerbose && o.usesGui) std::cerr << "octc: graphics functions used: including the native GUI runtime\n";
   fs::path in0 = o.inputs[0];
   std::string stem = in0.stem().string();
   if (o.cmd == "check") {

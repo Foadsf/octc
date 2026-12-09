@@ -1,0 +1,30 @@
+[a/b] [c] [.txt]
+[] [noext] []
+files_io
+   1   2   3
+   4   0   6
+   7   8   0
+   2   3
+   0   6
+   8   0
+   1   2
+   4   0
+   1   2   3
+   4  -1   6
+   7   8  -1
+exists after delete: 0
+     1.0000     2.5000    -3.0000
+   400.0000     5.0000     6.0000
+captured 27 chars
+<line 1
+line 2
+line 3
+x = 6>
+<caught>
+rethrown: inner failure
+after evalc
+in body
+cleanup ran
+r = 7
+scope cleanup
+done

@@ -137,15 +137,18 @@ std::string unparse(const ExprP &e);
 
 // ---------------------------------------------------------------- builtins
 bool isBuiltin(const std::string &name);
+bool isGuiBuiltin(const std::string &name);
 
 // ---------------------------------------------------------------- codegen
 struct Program {
   std::vector<SourceFile> files;
   std::vector<std::string> searchPath;
   int entryFile = 0;
+  bool usesGui = false;  // set by codegen: the program references graphics builtins
 };
 
 struct CodegenOptions {
+  int gui = -1;  // -1 auto (compile the GUI runtime in when graphics functions are used), 0 off, 1 on
   bool lineDirectives = false;
   bool fastScalars = true;
 };

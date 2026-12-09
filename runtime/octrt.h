@@ -26,6 +26,9 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1 /* keep Darwin extensions visible next to POSIX */
+#endif
 #if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS 1
 #endif
@@ -291,7 +294,15 @@ void oc_init(int argc, char **argv);
 OC_NORETURN void oc_exit(int status);
 int oc_argc(void);
 char **oc_argv(void);
-void oc_run_main(void (*entry)(void));      /* runs entry with top-level error handler, then exits */
+void oc_run_main(void (*entry)(void));
+/* Hooks set by the GUI runtime (octrt_sys.c defines them; NULL without GUI). */
+extern void (*oc_hook_main_end)(void);   /* after the main program: serve open figures */
+extern void (*oc_hook_pause)(double);    /* pause(s) that keeps windows responsive (-1 = forever) */
+extern void (*oc_hook_delete_handles)(OV *); /* delete(h) for graphics handles */
+OV *oc_mfilename_full(const char *base, int with_ext); /* run-time mfilename('fullpath') */      /* runs entry with top-level error handler, then exits */
+int oc_capture_begin(void);                            /* evalc: redirect stdout/stderr */
+OV *oc_capture_end(int tok);                           /* restore and return captured text */
+void oc_capture_abort(int tok);                        /* restore on error, discard text */
 
 /* ------------------------------------------------------------------ */
 /* Helpers for builtin implementations                                  */

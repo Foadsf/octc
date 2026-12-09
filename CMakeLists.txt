@@ -11,8 +11,10 @@ endif()
 option(OCTC_STATIC "Link octc statically (monolithic, portable binary)" ON)
 
 set(RT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
+file(GLOB RT_GUI_SOURCES CONFIGURE_DEPENDS ${RT_DIR}/gui/*.c ${RT_DIR}/gui/*.h ${RT_DIR}/gui/*.def ${RT_DIR}/gui/*.inc)
 set(RT_SOURCES ${RT_DIR}/octrt.h ${RT_DIR}/builtins.def ${RT_DIR}/octrt_core.c
-               ${RT_DIR}/octrt_ops.c ${RT_DIR}/octrt_lib.c ${RT_DIR}/octrt_str.c)
+               ${RT_DIR}/octrt_ops.c ${RT_DIR}/octrt_lib.c ${RT_DIR}/octrt_str.c
+               ${RT_DIR}/octrt_sys.c ${RT_DIR}/octrt_gui.c ${RT_GUI_SOURCES})
 set(EMBED_INC ${CMAKE_CURRENT_BINARY_DIR}/gen/runtime_embed.inc)
 
 add_custom_command(

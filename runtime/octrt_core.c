@@ -69,10 +69,42 @@ static void cr_free_func(OFunc *f) {
   free(f);
 }
 
+static char *cr_err_msg; /* defined with the error machinery below */
+/* onCleanup objects: a function handle whose release runs the stored function */
+static void cr_oncleanup_fn(OV *const *caps, int nin, OV **in, int nout, OV **out) {
+  (void)caps; (void)nin; (void)in; (void)nout; (void)out;
+}
+static void cr_run_oncleanup(OFunc *f) {
+  oc_try t;
+  if (!f || f->ncap < 1 || !f->caps[0]) return;
+  oc_try_push(&t);
+  if (setjmp(t.jb) == 0) {
+    oc_call(f->caps[0], 0, NULL, 0, NULL);
+    oc_try_pop();
+  } else {
+    oc_try_caught(&t);
+    fflush(stdout);
+    fprintf(stderr, "warning: onCleanup: error caught while executing cleanup function:\n%s\n", cr_err_msg ? cr_err_msg : "");
+  }
+}
+OCB(onCleanup) {
+  OC_BI_PROLOGUE;
+  oc_nargchk("onCleanup", nin, 1, 1);
+  if (in[0]->cls != OC_FUNC) oc_error("onCleanup: argument must be a function handle");
+  out[0] = oc_anon(cr_oncleanup_fn, "onCleanup", 1, in);
+}
+
 void oc_free(OV *v) {
   oc_idx i, n;
   if (!v) return;
   if (v->magic == 1) { v->refc = 1 << 30; return; } /* static colon */
+  if (v->cls == OC_FUNC && v->f && v->f->fn == cr_oncleanup_fn) {
+    OFunc *f = v->f;
+    v->f = NULL; /* run once */
+    v->refc = 1;
+    cr_run_oncleanup(f);
+    v->f = f;
+  }
   n = oc_numel(v);
   if (v->re && v->re != v->sbuf) free(v->re);
   if (v->im && v->im != v->sbuf + 1) free(v->im);
@@ -843,6 +875,14 @@ oc_fn oc_lookup_fn(const char *name) {
 }
 
 void oc_call(OV *fh, int nin, OV **in, int nout, OV **out) {
+  if (!out) {
+    /* Callers that discard results (callbacks, onCleanup) pass no output
+     * array; builtins may still store an 'ans' value into out[0]. */
+    OV *scratch[1] = {NULL};
+    oc_call(fh, nin, in, 0, scratch);
+    if (scratch[0]) oc_unref(scratch[0]);
+    return;
+  }
   if (fh->cls == OC_FUNC) {
     fh->f->fn(fh->f->caps, nin, in, nout, out);
     return;
@@ -1824,6 +1864,18 @@ static char cr_outbuf[1 << 16];
 void oc_init(int argc, char **argv) {
   cr_argc = argc;
   cr_argv = argv;
+#ifdef _WIN32
+  {
+    /* GUI-subsystem executables (--windowed) have no console: attach to the parent's, if any */
+    HANDLE ho = GetStdHandle(STD_OUTPUT_HANDLE);
+    if ((ho == NULL || ho == INVALID_HANDLE_VALUE) && AttachConsole((DWORD)-1)) {
+      if (!freopen("CONOUT$", "w", stdout)) { /* ignore */
+      }
+      if (!freopen("CONOUT$", "w", stderr)) { /* ignore */
+      }
+    }
+  }
+#endif
   setvbuf(stdout, cr_outbuf, _IOFBF, sizeof(cr_outbuf));
 }
 void oc_exit(int status) {
@@ -1838,6 +1890,7 @@ int oc_argc(void) { return cr_argc; }
 char **oc_argv(void) { return cr_argv; }
 void oc_run_main(void (*entry)(void)) {
   entry();
+  if (oc_hook_main_end) oc_hook_main_end();
   oc_exit(0);
 }
 

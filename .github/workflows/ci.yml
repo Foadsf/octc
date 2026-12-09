@@ -54,6 +54,35 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: python tests/run_tests.py --octc "$OCTC" --cc cl
+      - name: GUI runtime, headless (zig cc / system cc / MSVC cl)
+        shell: bash
+        env:
+          OCTC_GUI: headless
+        run: |
+          set -euo pipefail
+          compilers="zig"
+          if [ "$RUNNER_OS" = "Windows" ]; then compilers="$compilers cl"; else compilers="$compilers cc"; fi
+          for cc in $compilers; do
+            echo "::group::gui_smoke with $cc"
+            "$OCTC" build tests/gui/gui_smoke.m -o "gui_smoke_$cc" --cc "$cc"
+            "./gui_smoke_$cc" | tee "gui_$cc.txt"
+            grep -q "PASS: gui_smoke" "gui_$cc.txt"
+            echo "::endgroup::"
+          done
+      - name: Install Xvfb
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+      - name: GUI runtime, real window system (Win32 / X11 under Xvfb / Cocoa)
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$OCTC" build tests/gui/gui_window.m -o gui_window --cc zig
+          "$OCTC" build tests/gui/gui_smoke.m -o gui_smoke_win --cc zig
+          run() { if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi; }
+          run ./gui_window | tee win.txt
+          grep -q "PASS: gui_window" win.txt
+          run ./gui_smoke_win | tee smoke.txt
+          grep -q "PASS: gui_smoke" smoke.txt
       - name: emit-c is self-contained
         shell: bash
         run: |
@@ -95,6 +124,16 @@ jobs:
         run: |
           build/octc build examples/hello.m --target linux-arm64 -o hello-arm64
           file hello-arm64 | tee /dev/stderr | grep -q "statically linked"
+      - name: Cross-compile a GUI program for every target
+        run: |
+          set -euo pipefail
+          for t in linux-x64 linux-arm64 linux-riscv64 linux-armv7 windows-x64 windows-arm64 macos-arm64 macos-x64; do
+            build/octc build tests/gui/gui_smoke.m --target "$t" -o "gui-$t"
+            file "gui-$t" | cut -c1-160
+          done
+          file gui-linux-arm64 | grep -q "statically linked"
+          OCTC_GUI=headless ./gui-linux-x64 | grep -q "PASS: gui_smoke"
+          OCTC_GUI=headless qemu-aarch64 ./gui-linux-arm64 | grep -q "PASS: gui_smoke"
 
   # Differential check against the reference interpreter on Linux.
   octave-oracle:

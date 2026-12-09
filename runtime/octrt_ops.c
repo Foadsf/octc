@@ -911,7 +911,7 @@ int oc_struct_addfield(OV *s, const char *name) {
   }
   s->fn[s->nf] = oc_strdup(name);
   nsv = (OV **)oc_malloc(sizeof(OV *) * (size_t)((s->nf + 1) * n + 1));
-  if (s->nf * n) memcpy(nsv, s->sv, sizeof(OV *) * (size_t)(s->nf * n));
+  if (s->nf > 0 && n > 0) memcpy(nsv, s->sv, sizeof(OV *) * (size_t)(s->nf * n));
   for (e = 0; e < n; e++) nsv[s->nf * n + e] = oc_empty();
   free(s->sv);
   s->sv = nsv;

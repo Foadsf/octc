@@ -2,19 +2,40 @@
 #
 # Usage: cmake -DRT_DIR=<runtime dir> -DOUT=<output .inc> -P embed_runtime.cmake
 # Pure CMake script mode, so it also works when octc itself is cross-compiled.
+#
+# Every local `#include "file"` (other than octrt.h, which is emitted once at the top)
+# is inlined recursively, relative to the including file, so the result is ONE
+# self-contained C translation unit.
 
 if(NOT RT_DIR OR NOT OUT)
   message(FATAL_ERROR "embed_runtime.cmake: RT_DIR and OUT are required")
 endif()
 
-file(READ "${RT_DIR}/builtins.def" DEF)
-file(READ "${RT_DIR}/octrt.h" HDR)
-string(REPLACE "#include \"builtins.def\"" "${DEF}" HDR "${HDR}")
+function(octc_inline path out_var)
+  get_filename_component(dir "${path}" DIRECTORY)
+  file(READ "${path}" text)
+  string(REGEX MATCHALL "#include \"[^\"]+\"" incs "${text}")
+  if(incs)
+    list(REMOVE_DUPLICATES incs)
+  endif()
+  foreach(inc IN LISTS incs)
+    string(REGEX REPLACE "#include \"([^\"]+)\"" "\\1" name "${inc}")
+    if(name STREQUAL "octrt.h")
+      string(REPLACE "${inc}" "" text "${text}")
+    elseif(EXISTS "${dir}/${name}")
+      octc_inline("${dir}/${name}" sub)
+      string(REPLACE "${inc}" "/* ---- ${name} ---- */\n${sub}" text "${text}")
+    else()
+      message(FATAL_ERROR "embed_runtime.cmake: ${path}: cannot inline ${name}")
+    endif()
+  endforeach()
+  set(${out_var} "${text}" PARENT_SCOPE)
+endfunction()
+
+octc_inline("${RT_DIR}/octrt.h" HDR)
 set(ALL "/* ---- octrt.h ---- */\n${HDR}\n")
-foreach(src octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c)
-  file(READ "${RT_DIR}/${src}" C)
-  string(REPLACE "#include \"octrt.h\"" "" C "${C}")
-  string(REPLACE "#include \"builtins.def\"" "${DEF}" C "${C}")
+foreach(src octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c octrt_gui.c)
+  octc_inline("${RT_DIR}/${src}" C)
   string(APPEND ALL "/* ---- ${src} ---- */\n${C}\n")
 endforeach()
 
