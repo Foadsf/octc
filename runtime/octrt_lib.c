@@ -187,57 +187,420 @@ static lb_cx lb_catanh(lb_cx z) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Random numbers: xoshiro256** seeded through splitmix64               */
+/* Random numbers, stream-compatible with GNU Octave                   */
+/*  'state'/'twister' (default): MT19937 with one saved state per      */
+/*    distribution, randu53/randu24 uniforms, 256-level ziggurat       */
+/*    normals and exponentials (liboctave/numeric/randmtzig.cc).       */
+/*  'seed': the legacy RANLIB L'Ecuyer generators, one per             */
+/*    distribution, evaluated in single precision like the Fortran.    */
 /* ------------------------------------------------------------------ */
-static uint64_t lb_rs[4];
-static int lb_rs_ready = 0;
-static int lb_have_spare = 0;
-static double lb_spare = 0;
+#define LB_MTN 624
+#define LB_MTM 397
+enum { LB_DUNIF = 1, LB_DNORM = 2, LB_DEXP = 3, LB_DPOIS = 4, LB_DGAM = 5, LB_NDIST = 6 };
+typedef struct {
+  uint32_t st[LB_MTN];
+  int left, nxt, init;
+} lb_mt;
+static lb_mt lb_mts[LB_NDIST];
+static int lb_dist = LB_DUNIF; /* distribution whose stream is drawn from */
+static int lb_old_gen = 0;     /* Octave's m_use_old_generators */
+static int32_t lb_cg1[LB_NDIST], lb_cg2[LB_NDIST];
+static int lb_rl_ready = 0;
 
-static uint64_t lb_splitmix(uint64_t *x) {
-  uint64_t z = (*x += 0x9E3779B97F4A7C15ULL);
-  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-  return z ^ (z >> 31);
+static void lb_mt_init1(lb_mt *m, uint32_t s) {
+  int j;
+  m->st[0] = s;
+  for (j = 1; j < LB_MTN; j++) m->st[j] = 1812433253u * (m->st[j - 1] ^ (m->st[j - 1] >> 30)) + (uint32_t)j;
+  m->left = 1;
+  m->nxt = 0;
+  m->init = 1;
 }
-static void lb_seed(uint64_t s) {
-  int k;
-  for (k = 0; k < 4; k++) lb_rs[k] = lb_splitmix(&s);
-  lb_rs_ready = 1;
-  lb_have_spare = 0;
+static void lb_mt_init_arr(lb_mt *m, const uint32_t *key, int len) {
+  int i = 1, j = 0, k;
+  lb_mt_init1(m, 19650218u);
+  for (k = (LB_MTN > len ? LB_MTN : len); k; k--) {
+    m->st[i] = (m->st[i] ^ ((m->st[i - 1] ^ (m->st[i - 1] >> 30)) * 1664525u)) + key[j] + (uint32_t)j;
+    i++;
+    j++;
+    if (i >= LB_MTN) { m->st[0] = m->st[LB_MTN - 1]; i = 1; }
+    if (j >= len) j = 0;
+  }
+  for (k = LB_MTN - 1; k; k--) {
+    m->st[i] = (m->st[i] ^ ((m->st[i - 1] ^ (m->st[i - 1] >> 30)) * 1566083941u)) - (uint32_t)i;
+    i++;
+    if (i >= LB_MTN) { m->st[0] = m->st[LB_MTN - 1]; i = 1; }
+  }
+  m->st[0] = 0x80000000u;
+  m->left = 1;
+  m->nxt = 0;
+  m->init = 1;
 }
-static uint64_t lb_rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
-static uint64_t lb_next(void) {
-  uint64_t r, t;
-  if (!lb_rs_ready) lb_seed((uint64_t)time(NULL) ^ ((uint64_t)clock() << 32) ^ 0x5DEECE66DULL);
-  r = lb_rotl(lb_rs[1] * 5, 7) * 9;
-  t = lb_rs[1] << 17;
-  lb_rs[2] ^= lb_rs[0];
-  lb_rs[3] ^= lb_rs[1];
-  lb_rs[1] ^= lb_rs[2];
-  lb_rs[0] ^= lb_rs[3];
-  lb_rs[2] ^= t;
-  lb_rs[3] = lb_rotl(lb_rs[3], 45);
-  return r;
+/* fresh entropy, as Octave does at startup and for rand("state","reset") */
+static void lb_mt_entropy(lb_mt *m) {
+  static uint32_t ctr = 0;
+  uint32_t e[6];
+  e[0] = (uint32_t)time(NULL);
+  e[1] = (uint32_t)clock();
+  e[2] = (uint32_t)(uintptr_t)m;
+  e[3] = (uint32_t)((uintptr_t)&ctr >> 12);
+  e[4] = ++ctr;
+  e[5] = (uint32_t)(oc_now() * 1e6);
+  lb_mt_init_arr(m, e, 6);
 }
-static double lb_unif(void) {
-  uint64_t v;
-  do { v = lb_next() >> 11; } while (v == 0);
-  return (double)v * (1.0 / 9007199254740992.0);
+static void lb_mt_next_state(lb_mt *m) {
+  uint32_t *p = m->st;
+  int j;
+#define LB_MIX(u, v) (((u) & 0x80000000u) | ((v) & 0x7fffffffu))
+#define LB_TWIST(u, v) ((LB_MIX(u, v) >> 1) ^ (((v) & 1u) ? 0x9908b0dfu : 0u))
+  m->left = LB_MTN;
+  m->nxt = 0;
+  for (j = LB_MTN - LB_MTM + 1; --j; p++) *p = p[LB_MTM] ^ LB_TWIST(p[0], p[1]);
+  for (j = LB_MTM; --j; p++) *p = p[LB_MTM - LB_MTN] ^ LB_TWIST(p[0], p[1]);
+  *p = p[LB_MTM - LB_MTN] ^ LB_TWIST(p[0], m->st[0]);
+#undef LB_MIX
+#undef LB_TWIST
 }
-static double lb_normal(void) {
-  double u, v, s;
-  if (lb_have_spare) { lb_have_spare = 0; return lb_spare; }
+static uint32_t lb_randi32(void) {
+  lb_mt *m = &lb_mts[lb_dist];
+  uint32_t y;
+  if (!m->init) lb_mt_entropy(m);
+  if (--m->left == 0) lb_mt_next_state(m);
+  y = m->st[m->nxt++];
+  y ^= (y >> 11);
+  y ^= (y << 7) & 0x9d2c5680u;
+  y ^= (y << 15) & 0xefc60000u;
+  return y ^ (y >> 18);
+}
+static uint64_t lb_randi53(void) {
+  uint32_t lo = lb_randi32(), hi = lb_randi32() & 0x1FFFFFu;
+  return ((uint64_t)hi << 32) | lo;
+}
+static uint64_t lb_randi54(void) {
+  uint32_t lo = lb_randi32(), hi = lb_randi32() & 0x3FFFFFu;
+  return ((uint64_t)hi << 32) | lo;
+}
+static float lb_randu24(void) {
+  uint32_t i;
+  do i = lb_randi32() & 0xFFFFFFu; while (i == 0);
+  return (float)i * (1.0f / 16777216.0f);
+}
+static double lb_randu53(void) {
+  int32_t a, b;
   do {
-    u = 2 * lb_unif() - 1;
-    v = 2 * lb_unif() - 1;
-    s = u * u + v * v;
-  } while (s >= 1 || s == 0);
-  s = sqrt(-2 * log(s) / s);
-  lb_spare = v * s;
-  lb_have_spare = 1;
-  return u * s;
+    a = (int32_t)(lb_randi32() >> 5);
+    b = (int32_t)(lb_randi32() >> 6);
+  } while (a == 0 && b == 0);
+  return (a * 67108864.0 + b) * (1.0 / 9007199254740992.0);
 }
+
+/* ziggurat tables (randmtzig.cc create_ziggurat_tables / _float_tables) */
+#define LB_ZNOR_R 3.6541528853610088
+#define LB_ZNOR_INV_R 0.27366123732975828
+#define LB_NOR_AREA 0.00492867323399
+#define LB_ZEXP_R 7.69711747013104972
+#define LB_EXP_AREA 0.0039496598225815571993
+static uint64_t lb_ki[256], lb_ke[256];
+static double lb_wi[256], lb_fi[256], lb_we[256], lb_fe[256];
+static uint32_t lb_fki[256], lb_fke[256];
+static float lb_fwi[256], lb_ffi[256], lb_fwe[256], lb_ffe[256];
+static int lb_zig_ready = 0, lb_zigf_ready = 0;
+static void lb_zig_tables(void) {
+  int i;
+  double x, x1;
+  const double NM = 9007199254740992.0, EM = 9007199254740992.0;
+  x1 = LB_ZNOR_R;
+  lb_wi[255] = x1 / NM;
+  lb_fi[255] = exp(-0.5 * x1 * x1);
+  lb_ki[0] = (uint64_t)(x1 * lb_fi[255] / LB_NOR_AREA * NM);
+  lb_wi[0] = LB_NOR_AREA / lb_fi[255] / NM;
+  lb_fi[0] = 1.;
+  for (i = 254; i > 0; i--) {
+    x = sqrt(-2. * log(LB_NOR_AREA / x1 + lb_fi[i + 1]));
+    lb_ki[i + 1] = (uint64_t)(x / x1 * NM);
+    lb_wi[i] = x / NM;
+    lb_fi[i] = exp(-0.5 * x * x);
+    x1 = x;
+  }
+  lb_ki[1] = 0;
+  x1 = LB_ZEXP_R;
+  lb_we[255] = x1 / EM;
+  lb_fe[255] = exp(-x1);
+  lb_ke[0] = (uint64_t)(x1 * lb_fe[255] / LB_EXP_AREA * EM);
+  lb_we[0] = LB_EXP_AREA / lb_fe[255] / EM;
+  lb_fe[0] = 1.;
+  for (i = 254; i > 0; i--) {
+    x = -log(LB_EXP_AREA / x1 + lb_fe[i + 1]);
+    lb_ke[i + 1] = (uint64_t)(x / x1 * EM);
+    lb_we[i] = x / EM;
+    lb_fe[i] = exp(-x);
+    x1 = x;
+  }
+  lb_ke[1] = 0;
+  lb_zig_ready = 1;
+}
+static void lb_zig_ftables(void) {
+  int i;
+  float x, x1;
+  const double NM = 2147483648.0, EM = 4294967296.0;
+  x1 = (float)LB_ZNOR_R;
+  lb_fwi[255] = (float)(x1 / NM);
+  lb_ffi[255] = (float)exp(-0.5 * x1 * x1);
+  lb_fki[0] = (uint32_t)(x1 * lb_ffi[255] / LB_NOR_AREA * NM);
+  lb_fwi[0] = (float)(LB_NOR_AREA / lb_ffi[255] / NM);
+  lb_ffi[0] = 1.f;
+  for (i = 254; i > 0; i--) {
+    x = (float)sqrt(-2. * log(LB_NOR_AREA / x1 + lb_ffi[i + 1]));
+    lb_fki[i + 1] = (uint32_t)(x / x1 * NM);
+    lb_fwi[i] = (float)(x / NM);
+    lb_ffi[i] = (float)exp(-0.5 * x * x);
+    x1 = x;
+  }
+  lb_fki[1] = 0;
+  x1 = (float)LB_ZEXP_R;
+  lb_fwe[255] = (float)(x1 / EM);
+  lb_ffe[255] = (float)exp(-x1);
+  lb_fke[0] = (uint32_t)(x1 * lb_ffe[255] / LB_EXP_AREA * EM);
+  lb_fwe[0] = (float)(LB_EXP_AREA / lb_ffe[255] / EM);
+  lb_ffe[0] = 1.f;
+  for (i = 254; i > 0; i--) {
+    x = (float)(-log(LB_EXP_AREA / x1 + lb_ffe[i + 1]));
+    lb_fke[i + 1] = (uint32_t)(x / x1 * EM);
+    lb_fwe[i] = (float)(x / EM);
+    lb_ffe[i] = (float)exp(-x);
+    x1 = x;
+  }
+  lb_fke[1] = 0;
+  lb_zigf_ready = 1;
+}
+static double lb_mt_normal(void) {
+  if (!lb_zig_ready) lb_zig_tables();
+  for (;;) {
+    const uint64_t r = lb_randi54();
+    const int64_t rabs = (int64_t)(r >> 1);
+    const int idx = (int)(rabs & 0xFF);
+    const double x = (double)((r & 1) ? -rabs : rabs) * lb_wi[idx];
+    if (rabs < (int64_t)lb_ki[idx]) return x;
+    if (idx == 0) {
+      double xx, yy;
+      do {
+        xx = -LB_ZNOR_INV_R * log(lb_randu53());
+        yy = -log(lb_randu53());
+      } while (yy + yy <= xx * xx);
+      return (rabs & 0x100) ? -LB_ZNOR_R - xx : LB_ZNOR_R + xx;
+    }
+    if ((lb_fi[idx - 1] - lb_fi[idx]) * lb_randu53() + lb_fi[idx] < exp(-0.5 * x * x)) return x;
+  }
+}
+static float lb_mt_normalf(void) {
+  if (!lb_zigf_ready) lb_zig_ftables();
+  for (;;) {
+    const uint32_t r = lb_randi32();
+    const uint32_t rabs = r & 0x7fffffffu;
+    const int idx = (int)(r & 0xFF);
+    const float x = (float)(int32_t)r * lb_fwi[idx];
+    if (rabs < lb_fki[idx]) return x;
+    if (idx == 0) {
+      float xx, yy;
+      do {
+        xx = (float)(-LB_ZNOR_INV_R * logf(lb_randu24()));
+        yy = -logf(lb_randu24());
+      } while (yy + yy <= xx * xx);
+      return (float)((rabs & 0x100) ? -LB_ZNOR_R - xx : LB_ZNOR_R + xx);
+    }
+    if ((lb_ffi[idx - 1] - lb_ffi[idx]) * lb_randu24() + lb_ffi[idx] < exp(-0.5 * x * x)) return x;
+  }
+}
+static double lb_mt_expo(void) {
+  if (!lb_zig_ready) lb_zig_tables();
+  for (;;) {
+    const uint64_t ri = lb_randi53();
+    const int idx = (int)(ri & 0xFF);
+    const double x = (double)ri * lb_we[idx];
+    if (ri < lb_ke[idx]) return x;
+    if (idx == 0) return LB_ZEXP_R - log(lb_randu53());
+    if ((lb_fe[idx - 1] - lb_fe[idx]) * lb_randu53() + lb_fe[idx] < exp(-x)) return x;
+  }
+}
+static float lb_mt_expof(void) {
+  if (!lb_zigf_ready) lb_zig_ftables();
+  for (;;) {
+    const uint32_t ri = lb_randi32();
+    const int idx = (int)(ri & 0xFF);
+    const float x = (float)ri * lb_fwe[idx];
+    if (ri < lb_fke[idx]) return x;
+    if (idx == 0) return (float)(LB_ZEXP_R - logf(lb_randu24()));
+    if ((lb_ffe[idx - 1] - lb_ffe[idx]) * lb_randu24() + lb_ffe[idx] < exp(-x)) return x;
+  }
+}
+
+/* --- legacy RANLIB ('seed') --- */
+static int32_t lb_fit_range(int32_t i, int32_t lo, int32_t hi) {
+  if (i < 0 && i != INT32_MIN) i = -i;
+  if (i < lo) i = lo;
+  else if (i > hi) i = i % hi;
+  return i;
+}
+static void lb_rl_timeinit(void) {
+  /* Octave seeds RANLIB from the clock at startup (initialize_randlib_generators) */
+  time_t t = time(NULL);
+  struct tm *tm = localtime(&t);
+  int h = (tm ? tm->tm_hour : 0) + 1, mi = (tm ? tm->tm_min : 0) + 1, s = (tm ? tm->tm_sec : 0) + 1;
+  int32_t s0 = lb_fit_range((int32_t)((tm ? tm->tm_mday : 1) * h * mi * s), 1, 2147483563);
+  int32_t s1 = lb_fit_range((int32_t)(h * mi * s), 1, 2147483399);
+  int g;
+  for (g = 0; g < LB_NDIST; g++) {
+    /* distinct streams per generator; exact RANLIB setall spacing is not needed for a clock seed */
+    lb_cg1[g] = lb_fit_range(s0 + 7919 * g, 1, 2147483563);
+    lb_cg2[g] = lb_fit_range(s1 + 104729 * g, 1, 2147483399);
+  }
+  lb_rl_ready = 1;
+}
+static int32_t lb_ignlgi(void) {
+  int g = lb_dist;
+  int32_t s1, s2, k, z;
+  if (!lb_rl_ready) lb_rl_timeinit();
+  s1 = lb_cg1[g];
+  s2 = lb_cg2[g];
+  k = s1 / 53668;
+  s1 = 40014 * (s1 - k * 53668) - k * 12211;
+  if (s1 < 0) s1 += 2147483563;
+  k = s2 / 52774;
+  s2 = 40692 * (s2 - k * 52774) - k * 3791;
+  if (s2 < 0) s2 += 2147483399;
+  lb_cg1[g] = s1;
+  lb_cg2[g] = s2;
+  z = s1 - s2;
+  if (z < 1) z += 2147483563 - 1;
+  return z;
+}
+static float lb_ranf(void) {
+  float f = (float)lb_ignlgi();
+  return f * 4.656613057E-10f;
+}
+static float lb_snorm(void) {
+  static const float a[33] = {0, 0.0f, .3917609E-1f, .7841241E-1f, .1177699f, .1573107f, .1970991f, .2372021f,
+                              .2776904f, .3186394f, .3601299f, .4022501f, .4450965f, .4887764f, .5334097f,
+                              .5791322f, .6260990f, .6744898f, .7245144f, .7764218f, .8305109f, .8871466f,
+                              .9467818f, 1.009990f, 1.077516f, 1.150349f, 1.229859f, 1.318011f, 1.417797f,
+                              1.534121f, 1.675940f, 1.862732f, 2.153875f};
+  static const float d[32] = {0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, .2636843f, .2425085f, .2255674f, .2116342f, .1999243f,
+                              .1899108f, .1812252f, .1736014f, .1668419f, .1607967f, .1553497f, .1504094f,
+                              .1459026f, .1417700f, .1379632f, .1344418f, .1311722f, .1281260f, .1252791f,
+                              .1226109f, .1201036f, .1177417f, .1155119f, .1134023f, .1114027f, .1095039f};
+  static const float t[32] = {0, .7673828E-3f, .2306870E-2f, .3860618E-2f, .5438454E-2f, .7050699E-2f,
+                              .8708396E-2f, .1042357E-1f, .1220953E-1f, .1408125E-1f, .1605579E-1f,
+                              .1815290E-1f, .2039573E-1f, .2281177E-1f, .2543407E-1f, .2830296E-1f,
+                              .3146822E-1f, .3499233E-1f, .3895483E-1f, .4345878E-1f, .4864035E-1f,
+                              .5468334E-1f, .6184222E-1f, .7047983E-1f, .8113195E-1f, .9462444E-1f,
+                              .1123001f, .1364980f, .1716886f, .2276241f, .3304980f, .5847031f};
+  static const float h[32] = {0, .3920617E-1f, .3932705E-1f, .3950999E-1f, .3975703E-1f, .4007093E-1f,
+                              .4045533E-1f, .4091481E-1f, .4145507E-1f, .4208311E-1f, .4280748E-1f,
+                              .4363863E-1f, .4458932E-1f, .4567523E-1f, .4691571E-1f, .4833487E-1f,
+                              .4996298E-1f, .5183859E-1f, .5401138E-1f, .5654656E-1f, .5953130E-1f,
+                              .6308489E-1f, .6737503E-1f, .7264544E-1f, .7926471E-1f, .8781922E-1f,
+                              .9930398E-1f, .1155599f, .1404344f, .1836142f, .2790016f, .7010474f};
+  float aa, s, tt, u, ustar, w, y;
+  int i;
+  u = lb_ranf();
+  s = 0.0f;
+  if (u > 0.5f) s = 1.0f;
+  u = u + u - s;
+  u = 32.0f * u;
+  i = (int)u;
+  if (i == 32) i = 31;
+  if (i == 0) goto L100;
+  ustar = u - (float)i;
+  aa = a[i];
+L40:
+  if (ustar <= t[i]) goto L60;
+  w = (ustar - t[i]) * h[i];
+L50:
+  y = aa + w;
+  return s == 1.0f ? -y : y;
+L60:
+  u = lb_ranf();
+  w = u * (a[i + 1] - aa);
+  tt = (0.5f * w + aa) * w;
+  goto L80;
+L70:
+  tt = u;
+  ustar = lb_ranf();
+L80:
+  if (ustar > tt) goto L50;
+  u = lb_ranf();
+  if (ustar >= u) goto L70;
+  ustar = lb_ranf();
+  goto L40;
+L100:
+  i = 6;
+  aa = a[32];
+  goto L120;
+L110:
+  aa = aa + d[i];
+  i = i + 1;
+L120:
+  u = u + u;
+  if (u < 1.0f) goto L110;
+  u = u - 1.0f;
+L140:
+  w = u * d[i];
+  tt = (0.5f * w + aa) * w;
+  goto L160;
+L150:
+  tt = u;
+L160:
+  ustar = lb_ranf();
+  if (ustar > tt) goto L50;
+  u = lb_ranf();
+  if (ustar >= u) goto L150;
+  u = lb_ranf();
+  goto L140;
+}
+static float lb_sexpo(void) {
+  static const float q[9] = {0, .6931472f, .9333737f, .9888778f, .9984959f, .9998293f, .9999833f, .9999986f,
+                             .9999999f};
+  float a = 0.0f, u, umin, ustar;
+  int i;
+  u = lb_ranf();
+  goto L30;
+L20:
+  a = a + q[1];
+L30:
+  u = u + u;
+  if (u < 1.0f) goto L20;
+  u = u - 1.0f;
+  if (u > q[1]) goto L60;
+  return a + u;
+L60:
+  i = 1;
+  ustar = lb_ranf();
+  umin = ustar;
+L70:
+  ustar = lb_ranf();
+  if (ustar < umin) umin = ustar;
+  i = i + 1;
+  if (u > q[i]) goto L70;
+  return a + umin * q[1];
+}
+
+/* draws from the current distribution's stream (Octave rand::fill) */
+static double lb_unif(void) { return lb_old_gen ? (double)lb_ranf() : lb_randu53(); }
+static double lb_draw(int dist, int single) {
+  int save = lb_dist;
+  double v;
+  lb_dist = dist;
+  if (lb_old_gen) {
+    float f = dist == LB_DNORM ? lb_snorm() : dist == LB_DEXP ? lb_sexpo() : lb_ranf();
+    v = (double)f;
+  } else if (single) {
+    v = (double)(dist == LB_DNORM ? lb_mt_normalf() : dist == LB_DEXP ? lb_mt_expof() : lb_randu24());
+  } else {
+    v = dist == LB_DNORM ? lb_mt_normal() : dist == LB_DEXP ? lb_mt_expo() : lb_randu53();
+  }
+  lb_dist = save;
+  return v;
+}
+static double lb_normal(void) { return lb_draw(LB_DNORM, 0); }
 
 /* ------------------------------------------------------------------ */
 /* Constants                                                           */
@@ -437,66 +800,132 @@ OCB(eye) {
   out[0] = o;
 }
 
-/* rand family: handles 'seed'/'state'/'twister' forms; returns 1 if handled */
-static int lb_rand_state(int nin, OV **in, OV **out) {
-  if (nin >= 1 && in[0]->cls == OC_CHAR &&
-      (lb_isopt(in[0], "seed") || lb_isopt(in[0], "state") || lb_isopt(in[0], "twister"))) {
-    if (nin >= 2) {
-      if (lb_isopt(in[1], "reset")) lb_seed(42);
-      else {
-        double s = 0;
-        oc_idx k, n = oc_numel(in[1]);
-        for (k = 0; k < n; k++) s = s * 31 + in[1]->re[k];
-        lb_seed((uint64_t)(int64_t)s ^ 0xA5A5A5A5ULL);
-      }
+/* Octave's conversion of a state vector element to uint32 (octave_int) */
+static uint32_t lb_d2u32(double d) {
+  if (d != d || isinf(d) || d <= 0) return 0;
+  if (d >= 4294967295.0) return 4294967295u;
+  return (uint32_t)floor(d + 0.5);
+}
+/* rand family control forms: 'seed'/'state'/'twister' query/set/reset; returns 1 if handled */
+static int lb_rand_state(int dist, int nin, OV **in, OV **out) {
+  int isseed;
+  if (nin >= 1 && in[nin - 1]->cls == OC_CHAR && (lb_isopt(in[nin - 1], "double") || lb_isopt(in[nin - 1], "single")) &&
+      nin >= 2 && in[0]->cls == OC_CHAR)
+    nin--;
+  if (nin < 1 || in[0]->cls != OC_CHAR) return 0;
+  if (!(lb_isopt(in[0], "seed") || lb_isopt(in[0], "state") || lb_isopt(in[0], "twister"))) return 0;
+  isseed = lb_isopt(in[0], "seed");
+  if (nin == 1) {
+    if (isseed) {
+      union { double d; int32_t i[2]; } u;
+      if (!lb_rl_ready) lb_rl_timeinit();
+      u.i[0] = lb_cg1[dist];
+      u.i[1] = lb_cg2[dist];
+      out[0] = oc_scalar(u.d);
     } else {
-      out[0] = oc_scalar((double)(lb_rs[0] >> 11));
+      lb_mt *m = &lb_mts[dist];
+      OV *o;
+      int k;
+      if (!m->init) lb_mt_entropy(m);
+      o = oc_alloc(OC_UINT32, LB_MTN + 1, 1);
+      for (k = 0; k < LB_MTN; k++) o->re[k] = (double)m->st[k];
+      o->re[LB_MTN] = (double)m->left;
+      out[0] = o;
     }
     return 1;
   }
-  return 0;
+  if (nin > 2) oc_error("Invalid call to rand");
+  if (isseed) {
+    lb_old_gen = 1;
+    if (in[1]->cls == OC_CHAR && lb_isopt(in[1], "reset")) {
+      lb_rl_timeinit();
+    } else {
+      union { double d; int32_t i[2]; } u;
+      if (oc_numel(in[1]) != 1 || in[1]->im) oc_error("%s: seed must be a real scalar", dist == LB_DNORM ? "randn" : dist == LB_DEXP ? "rande" : "rand");
+      if (!lb_rl_ready) lb_rl_timeinit();
+      u.d = in[1]->re[0];
+      lb_cg1[dist] = lb_fit_range(u.i[0], 1, 2147483563);
+      lb_cg2[dist] = lb_fit_range(u.i[1], 1, 2147483399);
+    }
+  } else {
+    lb_mt *m = &lb_mts[dist];
+    lb_old_gen = 0;
+    if (in[1]->cls == OC_CHAR && lb_isopt(in[1], "reset")) {
+      lb_mt_entropy(m);
+    } else {
+      oc_idx k, n = oc_numel(in[1]);
+      uint32_t *key = (uint32_t *)oc_malloc((size_t)(n > 0 ? n : 1) * sizeof(uint32_t));
+      key[0] = 0;
+      for (k = 0; k < n; k++) key[k] = lb_d2u32(in[1]->re[k]);
+      if (n == LB_MTN + 1 && key[LB_MTN] <= LB_MTN && key[LB_MTN] > 0) {
+        memcpy(m->st, key, LB_MTN * sizeof(uint32_t));
+        m->left = (int)key[LB_MTN];
+        m->nxt = LB_MTN - m->left + 1;
+        m->init = 1;
+      } else {
+        lb_mt_init_arr(m, key, n > 0 ? (int)n : 1);
+      }
+      free(key);
+    }
+  }
+  return 1;
 }
 
-static OV *lb_randgen(const char *fn, int nin, OV **in, int normal) {
+static OV *lb_randgen(const char *fn, int nin, OV **in, int dist) {
   oc_idx d[OC_MAXDIMS] = {1, 1}, k, n;
-  int cls = OC_DOUBLE, nd = 2;
+  int cls = OC_DOUBLE, nd = 2, single;
   OV *o;
   if (nin > 0) cls = oc_parse_dims_nd(fn, nin, in, &nd, d, OC_DOUBLE);
   if (cls != OC_SINGLE) cls = OC_DOUBLE;
+  single = cls == OC_SINGLE;
   o = oc_alloc_nd((oc_class)cls, nd, d);
   n = oc_numel(o);
-  for (k = 0; k < n; k++) o->re[k] = oc_saturate(cls, normal ? lb_normal() : lb_unif());
+  for (k = 0; k < n; k++) o->re[k] = lb_draw(dist, single);
   return o;
 }
-OCB(rand) { OC_BI_PROLOGUE; if (lb_rand_state(nin, in, out)) return; out[0] = lb_randgen("rand", nin, in, 0); }
-OCB(randn) { OC_BI_PROLOGUE; if (lb_rand_state(nin, in, out)) return; out[0] = lb_randgen("randn", nin, in, 1); }
+OCB(rand) { OC_BI_PROLOGUE; if (lb_rand_state(LB_DUNIF, nin, in, out)) return; out[0] = lb_randgen("rand", nin, in, LB_DUNIF); }
+OCB(randn) { OC_BI_PROLOGUE; if (lb_rand_state(LB_DNORM, nin, in, out)) return; out[0] = lb_randgen("randn", nin, in, LB_DNORM); }
+OCB(rande) { OC_BI_PROLOGUE; if (lb_rand_state(LB_DEXP, nin, in, out)) return; out[0] = lb_randgen("rande", nin, in, LB_DEXP); }
 
+/* randi: Octave 11 rand.cc do_randi_array (rejection on floor(u*flintmax)) */
 OCB(randi) {
-  double lo = 1, hi;
-  oc_idx r = 1, c = 1, k, n;
+  const double FM = 9007199254740992.0;
+  double imin = 1, imax, rng, K, KR;
   int cls = OC_DOUBLE;
+  oc_idx k, n, nb;
   OV *o;
   OC_BI_PROLOGUE;
   if (nin < 1) oc_error("Invalid call to randi");
-  lb_req_num(in[0], "randi");
-  if (oc_numel(in[0]) >= 2) { lo = in[0]->re[0]; hi = in[0]->re[1]; }
-  else hi = lb_scal(in[0], "randi");
-  lo = ceil(lo);
-  hi = floor(hi);
-  if (lo > hi) oc_error("randi: require IMIN <= IMAX");
+  if (!oc_isnumeric_cls(in[0]->cls) && in[0]->cls != OC_LOGICAL) oc_error("randi: IMIN and IMAX must be integer bounds");
+  nb = oc_numel(in[0]);
+  if (nb < 1 || nb > 2) oc_error("randi: first argument must be scalar IMIN or 2-element vector [IMIN, IMAX]");
+  for (k = 0; k < nb; k++)
+    if (in[0]->re[k] != trunc(in[0]->re[k])) oc_error("randi: IMIN and IMAX must be integer bounds");
+  if (nb == 1) {
+    imax = in[0]->re[0];
+    if (imax < 1) oc_error("randi: IMAX must be >= 1");
+  } else {
+    imin = in[0]->re[0];
+    imax = in[0]->re[1];
+    if (imax < imin) oc_error("randi: IMIN must be <= IMAX");
+  }
+  if (fabs(imax) >= FM || fabs(imin) >= FM) oc_error("randi: IMIN and IMAX must be smaller than flintmax");
+  if (imax - imin >= FM - 1.0) oc_error("randi: integer range must be smaller than flintmax-1");
   {
     oc_idx d[OC_MAXDIMS] = {1, 1};
     int nd = 2;
     if (nin > 1) cls = oc_parse_dims_nd("randi", nin - 1, in + 1, &nd, d, OC_DOUBLE);
     o = oc_alloc_nd((oc_class)cls, nd, d);
-    (void)r;
-    (void)c;
   }
+  rng = (imax - imin) + 1.0;
+  K = floor(FM / rng);
+  KR = K * rng;
   n = oc_numel(o);
+  for (k = 0; k < n; k++) o->re[k] = lb_unif(); /* rand::nd_array first, as Octave */
   for (k = 0; k < n; k++) {
-    double v = lo + floor(lb_unif() * (hi - lo + 1));
-    if (v > hi) v = hi;
-    o->re[k] = oc_saturate(cls, v);
+    double r = floor(o->re[k] * FM);
+    while (r >= KR) r = floor(lb_unif() * FM);
+    o->re[k] = oc_saturate(cls, imin + floor(r / K));
   }
   out[0] = o;
 }
