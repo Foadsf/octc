@@ -759,6 +759,19 @@ static void gb_screen_size(int *w, int *h) {
   if (h) *h = oh;
 }
 
+static void gb_screen_mm(double *w, double *h) {
+  typedef struct { double w, h; } cg_size;
+  *w = *h = 0;
+  if (gb_init()) {
+    uint32_t (*mainid)(void) = (uint32_t(*)(void))gbc_sym("CGMainDisplayID");
+    cg_size (*sz)(uint32_t) = (cg_size(*)(uint32_t))gbc_sym("CGDisplayScreenSize");
+    if (mainid && sz) {
+      cg_size s = sz(mainid());
+      if (s.w > 0 && s.h > 0) { *w = s.w; *h = s.h; }
+    }
+  }
+}
+
 static double gb_screen_scale(void) {
   double sc = 1.0;
   if (gb_init()) {

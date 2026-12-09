@@ -633,8 +633,32 @@ static int gr_tex_parse(const char *s, gr_run *runs, int maxr) {
 static double gr_tex(gcv *cv, gf_face *f, double px, const char *s, double x, double y, int halign, int valign,
                      uint32_t c, int rot90, int measure_only) {
   gr_run runs[24];
-  int n = gr_tex_parse(s, runs, 24), k;
+  int n, k;
   double total = 0, asc = gf_ascent(f, px), desc = gf_descent(f, px), base, pos, off;
+  if (strchr(s, '\n')) {
+    /* multi-line text (cellstr or char-matrix strings): stack the lines around the anchor */
+    int nl = 1, i = 0;
+    const char *p, *q;
+    double lh = (asc + desc) * 1.15, w = 0, first;
+    for (p = s; *p; p++) nl += *p == '\n';
+    first = valign == 0 ? 0 : valign == 1 ? -(nl - 1) * lh / 2 : -(nl - 1) * lh;
+    for (p = s;; p = q + 1, i++) {
+      char line[1024];
+      size_t len;
+      double d = first + i * lh, lw;
+      q = strchr(p, '\n');
+      len = q ? (size_t)(q - p) : strlen(p);
+      if (len >= sizeof line) len = sizeof line - 1;
+      memcpy(line, p, len);
+      line[len] = 0;
+      lw = rot90 ? gr_tex(cv, f, px, line, x + d, y, halign, valign, c, rot90, measure_only)
+                 : gr_tex(cv, f, px, line, x, y + d, halign, valign, c, rot90, measure_only);
+      if (lw > w) w = lw;
+      if (!q) break;
+    }
+    return w;
+  }
+  n = gr_tex_parse(s, runs, 24);
   for (k = 0; k < n; k++) {
     double sz = runs[k].lvl ? px * 0.72 : px;
     total += gf_text_width(f, sz, runs[k].txt, -1);
@@ -1983,7 +2007,10 @@ labels:
       gf_face *lf = gf_get(gui_strp(lbl, "FontName", (char[64]){0}, 64), gui_is(lbl, "FontWeight", "bold"));
       if (!gui_color(lbl, "Color", c)) memcpy(c, ayc, sizeof c);
       if (gui_get(lbl, "FontSize") && gui_is(lbl, "__fontsizeset__", "on")) lfpx = gui_pt(gui_num(lbl, "FontSize", 10), s);
-      if (t[0])
+      if (t[0] && gui_is(ax, "YAxisLocation", "right")) /* beyond the right-hand tick labels, still reading upwards */
+        gr_tex(cv, lf, lfpx, t, x1 + (visible ? maxytw + 9 * s + gf_descent(lf, lfpx) : 4 * s), (y0 + y1) / 2, 1, 0,
+               gr_rgb(c, 1), 1, 0);
+      else if (t[0])
         gr_tex(cv, lf, lfpx, t, x0 - (visible ? maxytw + 9 * s + gf_descent(lf, lfpx) : 4 * s), (y0 + y1) / 2, 1, 2,
                gr_rgb(c, 1), 1, 0);
       free(t);

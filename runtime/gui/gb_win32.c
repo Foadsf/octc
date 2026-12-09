@@ -39,6 +39,7 @@ struct gb_win {
 static int gbw_state = -1; /* -1 uninit, 0 headless, 1 ok */
 static int gbw_nevents;
 static double gbw_sys_scale = 1.0;
+static double gbw_mm_w = 0, gbw_mm_h = 0; /* physical screen size, from GetDeviceCaps */
 static const wchar_t gbw_class[] = L"OctcGuiWindow";
 static UINT(WINAPI *gbw_GetDpiForWindow)(HWND);
 static BOOL(WINAPI *gbw_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
@@ -368,6 +369,8 @@ static int gb_init(void) {
     HDC dc = GetDC(NULL);
     if (dc) {
       gbw_sys_scale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0;
+      gbw_mm_w = GetDeviceCaps(dc, HORZSIZE);
+      gbw_mm_h = GetDeviceCaps(dc, VERTSIZE);
       ReleaseDC(NULL, dc);
     }
     if (gbw_sys_scale < 1) gbw_sys_scale = 1;
@@ -396,6 +399,11 @@ static void gb_screen_size(int *w, int *h) {
 }
 
 static double gb_screen_scale(void) { return gbw_state == 1 ? gbw_sys_scale : 1.0; }
+
+static void gb_screen_mm(double *w, double *h) {
+  *w = gbw_state == 1 ? gbw_mm_w : 0;
+  *h = gbw_state == 1 ? gbw_mm_h : 0;
+}
 
 static DWORD gbw_style(int resizable) {
   return resizable ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX);

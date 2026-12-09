@@ -78,6 +78,7 @@ static void gui_on_event(void *user, const gb_event *e);
 static int gb_init(void);                           /* 1 = a display is usable, 0 = headless (no
                                                        display, or OCTC_GUI=headless). Idempotent. */
 static void gb_screen_size(int *w, int *h);          /* primary screen, logical px (1920x1080 if headless) */
+static void gb_screen_mm(double *w, double *h);      /* physical size of the primary screen in mm (0 if unknown) */
 static double gb_screen_scale(void);                 /* device px per logical px of the primary screen */
 static gb_win *gb_create(void *user, const char *title_utf8, int x, int y, int cw, int ch,
                          int resizable, int min_w, int min_h);

@@ -1,0 +1,28 @@
+% Paper properties and print output size (runs in GNU Octave and in octc)
+f = figure('Visible', 'off', 'Position', [100 100 600 400]);
+plot(1:10);
+assert(strcmp(get(f, 'PaperPositionMode'), 'auto'));
+assert(strcmp(get(f, 'PaperUnits'), 'inches'));
+assert(isequal(get(f, 'PaperSize'), [8.5 11]));
+assert(strcmp(get(f, 'PaperType'), 'usletter'));
+assert(strcmp(get(f, 'PaperOrientation'), 'portrait'));
+sppi = get(0, 'ScreenPixelsPerInch');
+pp = get(f, 'PaperPosition');
+assert(numel(pp) == 4);
+assert(abs(pp(3) - 600 / sppi) < 1e-9 && abs(pp(4) - 400 / sppi) < 1e-9);
+assert(abs(pp(1) - (8.5 - pp(3)) / 2) < 1e-9 && abs(pp(2) - (11 - pp(4)) / 2) < 1e-9);
+set(f, 'PaperPosition', [1 1 4 3]);
+assert(strcmp(get(f, 'PaperPositionMode'), 'manual'));
+assert(isequal(get(f, 'PaperPosition'), [1 1 4 3]));
+fn = [tempname() '.png'];
+print(f, fn, '-dpng', '-r100');
+info = imfinfo(fn);
+assert(abs(info.Width - 400) <= 1 && abs(info.Height - 300) <= 1);
+delete(fn);
+set(f, 'PaperPositionMode', 'auto');
+print(f, fn, '-dpng', '-r150');
+info = imfinfo(fn);
+assert(abs(info.Width - round(600 / sppi * 150)) <= 2);
+delete(fn);
+close(f);
+disp('PASS: gui_print');

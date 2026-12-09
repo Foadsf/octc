@@ -83,6 +83,7 @@ static struct {
   uint32_t rmask, gmask, bmask;
   int fast;                    /* straight memcpy of 0xAARRGGBB */
   int sw_px, sh_px;            /* screen size in device px */
+  int sw_mm, sh_mm;            /* and in millimetres */
   double scale;
   /* atoms */
   uint32_t a_protocols, a_delete, a_netname, a_utf8, a_active;
@@ -780,6 +781,8 @@ static int gbx_setup(int fd, const uint8_t *cookie, size_t clen, int screen_no) 
         G.root_depth = sc[38];
         G.sw_px = (int)gbx_u16(sc + 20);
         G.sh_px = (int)gbx_u16(sc + 22);
+        G.sw_mm = (int)gbx_u16(sc + 24);
+        G.sh_mm = (int)gbx_u16(sc + 26);
       }
       for (d = 0; d < nd; d++) {
         int depth = dp[0];
@@ -942,6 +945,12 @@ static void gb_screen_size(int *w, int *h) {
   if (!G.ok) { *w = 1920; *h = 1080; return; }
   *w = (int)(G.sw_px / G.scale + 0.5);
   *h = (int)(G.sh_px / G.scale + 0.5);
+}
+
+static void gb_screen_mm(double *w, double *h) {
+  gb_init();
+  *w = G.ok ? G.sw_mm : 0;
+  *h = G.ok ? G.sh_mm : 0;
 }
 
 static double gb_screen_scale(void) {

@@ -69,6 +69,14 @@ jobs:
             grep -q "PASS: gui_smoke" "gui_$cc.txt"
             echo "::endgroup::"
           done
+          # every self-checking GUI test (each prints "PASS: <name>")
+          for t in gui_3d gui_contour gui_print gui_table gui_table_events; do
+            echo "::group::$t"
+            "$OCTC" build "tests/gui/$t.m" -o "$t" --cc zig
+            "./$t" | tee "$t.txt"
+            grep -q "PASS: $t" "$t.txt"
+            echo "::endgroup::"
+          done
       - name: Install Xvfb
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb

@@ -770,7 +770,25 @@ static void gui_defs(gui_obj *o, const char *const *spec) {
       }
       v = gui_vecv(m, num);
     }
-    gui_put(o, n, v);
+    {
+      /* define by exact name: a default must never land on a longer property it abbreviates
+         (PaperPosition vs PaperPositionMode, ColorOrder vs ColorOrderIndex) */
+      int i;
+      for (i = 0; i < o->npr; i++)
+        if (gui_ieq(o->pr[i].name, n)) break;
+      if (i < o->npr) {
+        oc_unref(o->pr[i].v);
+        o->pr[i].v = v;
+      } else {
+        if (o->npr == o->cpr) {
+          o->cpr = o->cpr ? o->cpr * 2 : 32;
+          o->pr = (gui_prop *)oc_realloc(o->pr, sizeof(gui_prop) * (size_t)o->cpr);
+        }
+        o->pr[o->npr].name = oc_strdup(n);
+        o->pr[o->npr].v = v;
+        o->npr++;
+      }
+    }
   }
 }
 
@@ -791,8 +809,9 @@ static const char *const gui_def_figure[] = {
     "e:", "WindowButtonDownFcn", "e:", "WindowButtonUpFcn", "e:", "WindowButtonMotionFcn", "e:",
     "WindowScrollWheelFcn", "e:", "WindowKeyPressFcn", "e:", "WindowKeyReleaseFcn", "e:", "CurrentAxes", "e:",
     "CurrentObject", "e:", "CurrentPoint", "v:0 0", "CurrentCharacter", "s:", "SelectionType", "s:normal", "Pointer",
-    "s:arrow", "IntegerHandle", "s:on", "NextPlot", "s:add", "FileName", "s:", "PaperPositionMode", "s:auto",
-    "PaperUnits", "s:inches", "InvertHardcopy", "s:on", "Renderer", "s:opengl", "RendererMode", "s:auto",
+    "s:arrow", "IntegerHandle", "s:on", "NextPlot", "s:add", "FileName", "s:", "PaperPosition", "v:0.25 2.5 8 6",
+    "PaperPositionMode", "s:auto", "PaperSize", "v:8.5 11", "PaperType", "s:usletter", "PaperOrientation",
+    "s:portrait", "PaperUnits", "s:inches", "InvertHardcopy", "s:on", "Renderer", "s:opengl", "RendererMode", "s:auto",
     "DockControls", "s:on", "GraphicsSmoothing", "s:on", "DefaultUicontrolBackgroundColor", "v:0.94 0.94 0.94", NULL};
 
 static const char *const gui_def_panel[] = {
@@ -1026,6 +1045,45 @@ static void gui_reparent(gui_obj *o, gui_obj *np) {
   gui_dirty(o);
 }
 
+/* Screen resolution in octc pixels (logical px) per physical inch, x/y averaged as
+   Octave does; 96 without a display or when the screen size is unknown. */
+static double gui_sppi(void) {
+  int w = 1920, h = 1080;
+  double mw = 0, mh = 0;
+  gui_init();
+  if (gui_display == 1) {
+    gb_screen_size(&w, &h);
+    gb_screen_mm(&mw, &mh);
+  }
+  if (mw > 0 && mh > 0 && w > 0 && h > 0) return (w / mw + h / mh) / 2 * 25.4;
+  return 96;
+}
+
+static double gui_paper_per_inch(gui_obj *fig) {
+  if (gui_is(fig, "PaperUnits", "centimeters")) return 2.54;
+  if (gui_is(fig, "PaperUnits", "points")) return 72;
+  return 1;
+}
+
+/* PaperPositionMode "auto": the figure's on-screen size, centred on the paper */
+static void gui_paper_auto(gui_obj *fig, double *pp) {
+  double x, y, w, h, ps[2], k = gui_paper_per_inch(fig), sppi = gui_sppi();
+  int norm = gui_is(fig, "PaperUnits", "normalized");
+  gui_rect(fig, &x, &y, &w, &h);
+  if (norm || gui_vec(fig, "PaperSize", ps, 2) < 2) {
+    ps[0] = 8.5 * k;
+    ps[1] = 11 * k;
+  }
+  pp[2] = w / sppi * k;
+  pp[3] = h / sppi * k;
+  pp[0] = (ps[0] - pp[2]) / 2;
+  pp[1] = (ps[1] - pp[3]) / 2;
+  if (norm) {
+    pp[0] /= ps[0]; pp[2] /= ps[0];
+    pp[1] /= ps[1]; pp[3] /= ps[1];
+  }
+}
+
 static void gui_set(gui_obj *o, const char *name, OV *v) {
   double rgb[3];
   OV *nv = NULL;
@@ -1042,6 +1100,7 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     gui_reparent(o, np);
     return;
   }
+  if (o->type == GT_FIGURE && gui_ieq(canon, "PaperPosition")) gui_put(o, "PaperPositionMode", oc_str("manual"));
   /* normalise */
   if (gui_ends_with(canon, "Color") && v->cls != OC_CHAR && oc_hasdata_cls(v->cls) && oc_numel(v) == 3) {
     gui_parse_color(v, rgb);
@@ -1229,6 +1288,12 @@ static OV *gui_get_value(gui_obj *o, const char *name) {
     return r;
   }
   if (o->type == GT_FIGURE && gui_ieq(name, "Number")) return oc_scalar(o->h);
+  if (o->type == GT_ROOT && gui_ieq(name, "ScreenPixelsPerInch")) return oc_scalar(gui_sppi());
+  if (o->type == GT_FIGURE && gui_ieq(name, "PaperPosition") && !gui_is(o, "PaperPositionMode", "manual")) {
+    double pp[4];
+    gui_paper_auto(o, pp);
+    return gui_vecv(4, pp);
+  }
   if (o->type == GT_ROOT && gui_ieq(name, "ScreenSize")) {
     int w = 1920, h = 1080;
     double v[4];
@@ -3515,12 +3580,57 @@ static void gui_render_offscreen(gui_obj *fig, double scale, uint32_t **pix, int
 static void gui_print_fig(gui_obj *fig, const char *file, const char *fmt, double dpi) {
   uint32_t *pix;
   int w, h, rc;
-  double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+  double scale = dpi > 0 ? dpi / 96.0 : 1.0, sppi = gui_sppi();
+  OV *saved_pos = NULL;
   if (fmt && fmt[0] && !gui_ieq(fmt, "png")) {
     oc_error("print: format '%s' is not supported in compiled programs (use -dpng)", fmt);
   }
+  {
+    /* Output size is PaperPosition (inches) x resolution, as Octave's print. In manual mode the
+       figure is laid out at the paper size: give a pixel-unit figure that size while rendering. */
+    double pp[4], k = gui_paper_per_inch(fig);
+    if (dpi > 0) scale = dpi / sppi;
+    if (gui_is(fig, "PaperPositionMode", "manual") && !gui_is(fig, "PaperUnits", "normalized") &&
+        gui_vec(fig, "PaperPosition", pp, 4) == 4 && pp[2] > 0 && pp[3] > 0) {
+      double pos[4];
+      if (gui_is(fig, "Units", "pixels") && gui_vec(fig, "Position", pos, 4) == 4) {
+        OV *p = gui_get(fig, "Position");
+        saved_pos = p ? oc_ref(p) : NULL;
+        pos[2] = pp[2] / k * sppi;
+        pos[3] = pp[3] / k * sppi;
+        gui_put(fig, "Position", gui_vecv(4, pos));
+      } else {
+        double x, y, fw, fh;
+        gui_rect(fig, &x, &y, &fw, &fh);
+        if (fw > 0) scale = pp[2] / k * dpi / fw;
+      }
+    }
+  }
   if (scale > 8) scale = 8;
-  gui_render_offscreen(fig, scale, &pix, &w, &h);
+  {
+    /* InvertHardcopy "on" (print.m): white figure and top-level axes backgrounds while printing */
+    int inv = !gui_is(fig, "InvertHardcopy", "off"), k, nsaved = 0;
+    gui_obj *sobj[65];
+    OV *scol[65];
+    if (inv) {
+      OV *c = gui_get(fig, "Color");
+      sobj[nsaved] = fig;
+      scol[nsaved++] = c ? oc_ref(c) : NULL;
+      gui_put(fig, "Color", gui_rgbv(1, 1, 1));
+      for (k = 0; k < fig->nkids && nsaved < 65; k++) {
+        gui_obj *a = fig->kids[k];
+        if (!a->alive || a->type != GT_AXES || gui_is(a, "Tag", "legend") || gui_is(a, "Color", "none")) continue;
+        c = gui_get(a, "Color");
+        sobj[nsaved] = a;
+        scol[nsaved++] = c ? oc_ref(c) : NULL;
+        gui_put(a, "Color", gui_rgbv(1, 1, 1));
+      }
+    }
+    gui_render_offscreen(fig, scale, &pix, &w, &h);
+    for (k = 0; k < nsaved; k++)
+      if (scol[k]) gui_put(sobj[k], "Color", scol[k]);
+  }
+  if (saved_pos) gui_put(fig, "Position", saved_pos);
   rc = gp_write_png(file, pix, w, h, 0);
   free(pix);
   if (rc != 0) oc_error("print: could not write '%s'", file);
@@ -3560,7 +3670,7 @@ OCB(print) {
   }
   if (!fig) fig = gui_current_figure(1);
   if (!file) oc_error("print: no output file name given (printing to a printer is not supported)");
-  if (dpi <= 0) dpi = 96;
+  if (dpi <= 0) dpi = gui_sppi(); /* -r0: screen resolution */
   if (!fmt[0]) {
     const char *dot = strrchr(file, '.');
     snprintf(fmt, sizeof fmt, "%s", dot && gui_has_ext(file) ? dot + 1 : "png");
