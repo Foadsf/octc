@@ -3305,36 +3305,7 @@ OCB(cross) {
   out[0] = o;
 }
 
-OCB(trapz) {
-  OV *x = NULL, *y, *o;
-  oc_idx n, m, stride, s, k;
-  int dim;
-  OC_BI_PROLOGUE;
-  oc_nargchk("trapz", nin, 1, 3);
-  if (nin == 1) y = in[0];
-  else { x = in[0]; y = in[1]; }
-  lb_req_num(y, "trapz");
-  dim = nin == 3 ? lb_getdim(in[2], "trapz") : lb_defdim(y);
-  if (dim == 1) { n = y->r; m = y->c; stride = 1; o = lb_dmat(1, y->c); }
-  else { n = y->c; m = y->r; stride = y->r; o = lb_dmat(y->r, 1); }
-  if (x) {
-    lb_req_num(x, "trapz");
-    if (oc_numel(x) != n && !(x->r == y->r && x->c == y->c)) oc_error("trapz: length of X and length of Y along DIM must match");
-  }
-  for (s = 0; s < m; s++) {
-    oc_idx base = dim == 1 ? s * y->r : s;
-    double acc = 0;
-    for (k = 1; k < n; k++) {
-      double dx;
-      if (!x) dx = 1;
-      else if (oc_numel(x) == n) dx = x->re[k] - x->re[k - 1];
-      else dx = x->re[base + k * stride] - x->re[base + (k - 1) * stride];
-      acc += dx * (y->re[base + k * stride] + y->re[base + (k - 1) * stride]) / 2;
-    }
-    o->re[s] = acc;
-  }
-  out[0] = o;
-}
+/* trapz: implemented in octrt_num.c (shares argument handling with cumtrapz) */
 
 /* ------------------------------------------------------------------ */
 /* Dense linear algebra kernels (real, column-major)                    */
@@ -6462,10 +6433,14 @@ static void lb_fft_pow2(double *re, double *im, oc_idx n, int inv) {
     }
   }
   for (len = 2; len <= n; len <<= 1) {
-    double ang = 2 * LB_PI / (double)len * (inv ? 1 : -1);
+    double *twr = (double *)oc_malloc(sizeof(double) * (size_t)(len / 2)), *twi = (double *)oc_malloc(sizeof(double) * (size_t)(len / 2));
+    for (k = 0; k < len / 2; k++) {
+      oc_twiddle(k, len, &twr[k], &twi[k]);
+      if (!inv) twi[k] = -twi[k];
+    }
     for (i = 0; i < n; i += len) {
       for (k = 0; k < len / 2; k++) {
-        double wr = cos(ang * (double)k), wi = sin(ang * (double)k);
+        double wr = twr[k], wi = twi[k];
         oc_idx p = i + k, q = i + k + len / 2;
         double xr = re[q] * wr - im[q] * wi, xi = re[q] * wi + im[q] * wr;
         re[q] = re[p] - xr;
@@ -6474,6 +6449,8 @@ static void lb_fft_pow2(double *re, double *im, oc_idx n, int inv) {
         im[p] += xi;
       }
     }
+    free(twr);
+    free(twi);
   }
 }
 
@@ -6485,12 +6462,18 @@ static void lb_fft_any(double *re, double *im, oc_idx n, int inv) {
     double *or_ = (double *)oc_malloc((size_t)n * sizeof(double)), *oi = (double *)oc_malloc((size_t)n * sizeof(double));
     double sg = inv ? 1 : -1;
     for (k = 0; k < n; k++) {
-      double sr = 0, si = 0;
-      for (j = 0; j < n; j++) {
-        oc_idx e = (k * j) % n;
-        double ang = sg * 2 * LB_PI * (double)e / (double)n, c = cos(ang), s = sin(ang);
-        sr += re[j] * c - im[j] * s;
-        si += re[j] * s + im[j] * c;
+      /* pair x[j] with x[n-j]: exact cancellations for symmetric data, as in FFTW's small codelets */
+      double sr = re[0], si = im[0];
+      for (j = 1; j <= (n - 1) / 2; j++) {
+        double c, s, ar = re[j] + re[n - j], ai = im[j] + im[n - j], br = re[j] - re[n - j], bi = im[j] - im[n - j];
+        oc_twiddle((k * j) % n, n, &c, &s);
+        sr += ar * c - sg * s * bi;
+        si += ai * c + sg * s * br;
+      }
+      if ((n & 1) == 0) {
+        double sgn = (k & 1) ? -1.0 : 1.0;
+        sr += re[n / 2] * sgn;
+        si += im[n / 2] * sgn;
       }
       or_[k] = sr;
       oi[k] = si;
@@ -6511,9 +6494,8 @@ static void lb_fft_any(double *re, double *im, oc_idx n, int inv) {
     double sg = inv ? 1 : -1;
     for (k = 0; k < n; k++) {
       oc_idx kk = (oc_idx)(((uint64_t)k * (uint64_t)k) % (uint64_t)(2 * n));
-      double ang = sg * LB_PI * (double)kk / (double)n;
-      wr[k] = cos(ang);
-      wi[k] = sin(ang);
+      oc_twiddle(kk, 2 * n, &wr[k], &wi[k]);
+      wi[k] *= sg;
     }
     for (k = 0; k < n; k++) {
       ar[k] = re[k] * wr[k] - im[k] * wi[k];
@@ -6546,6 +6528,8 @@ static void lb_fft_any(double *re, double *im, oc_idx n, int inv) {
     free(wi);
   }
 }
+
+void oc_fft1d(double *re, double *im, oc_idx n, int inv) { lb_fft_any(re, im, n, inv); } /* used by octrt_num.c */
 
 static void lb_fftbi(int inv, int nin, OV **in, OV **out) {
   const char *fn = inv ? "ifft" : "fft";

@@ -368,6 +368,9 @@ const char *oc_dims_str(const OV *v);          /* "2x3" (static rotating buffer)
 double oc_now(void);                           /* wall-clock seconds */
 
 
+void oc_twiddle(oc_idx k, oc_idx n, double *c, double *s);   /* cos and sin of 2*pi*k/n, exact at the special angles (octrt_num.c) */
+void oc_fft1d(double *re, double *im, oc_idx n, int inv); /* unnormalised 1-D DFT in place (octrt_lib.c) */
+
 /* Sparse matrix API (octrt_num.c). Hooks in the core call these when an operand has sp != NULL. */
 OV *oc_sp_full(const OV *s);                          /* dense copy */
 OV *oc_sp_from_dense(const OV *d);                    /* sparse copy of a real 2-D array */

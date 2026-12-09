@@ -2498,3 +2498,3928 @@ void oc_sp_call(const char *name, oc_fn impl, OV *const *caps, int nin, OV **in,
   free(cv);
 }
 
+#define NM_PI 3.14159265358979323846
+
+static int nm_orient2d(const double *a, const double *b, const double *c);
+/* ================================================================== */
+/* Array utilities, searching, FFT family, convolution                 */
+/* ================================================================== */
+
+/* current shape of a value padded to at least `want` dimensions */
+static int nm_shape(const OV *v, oc_idx *d, int want) {
+  int nd = oc_get_dims(v, d), k;
+  if (nd < want) {
+    for (k = nd; k < want; k++) d[k] = 1;
+    nd = want;
+  }
+  return nd;
+}
+
+static OV *nm_alloc_dims(oc_class cls, int nd, const oc_idx *dims) {
+  if (nd <= 2) return oc_alloc(cls, nd >= 1 ? dims[0] : 1, nd >= 2 ? dims[1] : 1);
+  return oc_alloc_nd(cls, nd, dims);
+}
+
+static OV *nm_dmat(oc_idx r, oc_idx c) { return oc_alloc(OC_DOUBLE, r, c); }
+
+/* Index-gather: out(i0,i1,...) = x(idx0[i0], idx1[i1], ...), idx are 0-based; nidx >= ndims(x). */
+static OV *nm_gather(const OV *x, int nidx, oc_idx *const *idx, const oc_idx *cnt) {
+  oc_idx xd[OC_MAXDIMS], stride[OC_MAXDIMS], total = 1, k, off, pos[OC_MAXDIMS];
+  int d, nd = nm_shape(x, xd, nidx);
+  OV *o;
+  (void)nd;
+  stride[0] = 1;
+  for (d = 1; d < nidx; d++) stride[d] = stride[d - 1] * xd[d - 1];
+  for (d = 0; d < nidx; d++) total *= cnt[d];
+  if (x->cls == OC_CELL) {
+    oc_idx cc = 1;
+    for (d = 1; d < nidx; d++) cc *= cnt[d];
+    o = oc_cell_new(cnt[0], cc);
+    if (nidx > 2) oc_set_dims(o, nidx, cnt);
+  } else {
+    oc_idx c0 = cnt[0] ? total / cnt[0] : 0;
+    (void)c0;
+    o = nm_alloc_dims((oc_class)x->cls, nidx, cnt);
+    if (x->im) oc_make_complex(o);
+    if (x->cls == OC_CHAR) o->dq = x->dq;
+  }
+  for (d = 0; d < nidx; d++) pos[d] = 0;
+  for (k = 0; k < total; k++) {
+    off = 0;
+    for (d = 0; d < nidx; d++) off += idx[d][pos[d]] * stride[d];
+    if (x->cls == OC_CELL) {
+      oc_unref(o->cell[k]);
+      o->cell[k] = oc_ref(x->cell[off]);
+    } else {
+      o->re[k] = x->re[off];
+      if (x->im) o->im[k] = x->im[off];
+    }
+    for (d = 0; d < nidx; d++) {
+      if (++pos[d] < cnt[d]) break;
+      pos[d] = 0;
+    }
+  }
+  if (x->cls != OC_CELL && nidx > 2 && o->r * o->c == total) {
+    /* nm_alloc_dims already set the N-D shape */
+  }
+  return o;
+}
+
+static oc_idx *nm_iota(oc_idx n) {
+  oc_idx i, *v = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n ? n : 1));
+  for (i = 0; i < n; i++) v[i] = i;
+  return v;
+}
+
+static int nm_isvec(const OV *v) { return oc_ndims(v) == 2 && (v->r == 1 || v->c == 1) && oc_numel(v) >= 1; }
+
+static void nm_req_real_num(const OV *v, const char *fn) {
+  if (v->cls > OC_UINT64 || v->im) oc_error("%s: argument must be a real numeric array", fn);
+}
+
+/* ---------------- lookup ---------------- */
+
+static int nm_is_cellstr(const OV *v) {
+  oc_idx i;
+  if (v->cls != OC_CELL) return 0;
+  for (i = 0; i < oc_numel(v); i++)
+    if (v->cell[i]->cls != OC_CHAR) return 0;
+  return 1;
+}
+
+OCB(lookup) {
+  OV *tab, *y, *o;
+  oc_idx n, i, ny, xd[OC_MAXDIMS];
+  int opt_m = 0, opt_b = 0, opt_l = 0, opt_r = 0, desc = 0, ndy;
+  OC_BI_PROLOGUE;
+  oc_nargchk("lookup", nin, 2, 3);
+  tab = in[0];
+  y = in[1];
+  if (nin == 3) {
+    char *s;
+    const char *p;
+    if (in[2]->cls != OC_CHAR) oc_error("lookup: OPT must be a string");
+    s = oc_to_cstr(in[2]);
+    for (p = s; *p; p++) {
+      if (*p == 'm') opt_m = 1;
+      else if (*p == 'b') opt_b = 1;
+      else if (*p == 'l') opt_l = 1;
+      else if (*p == 'r') opt_r = 1;
+      else {
+        free(s);
+        oc_error("lookup: unrecognized option: %c", *p);
+      }
+    }
+    free(s);
+    if (opt_b && (opt_m || opt_l || opt_r)) oc_error("lookup: only one of 'm' or 'b' can be specified");
+    if (opt_m && (opt_l || opt_r)) oc_error("lookup: only one of 'm' or 'b' can be specified");
+  }
+  if (tab->cls == OC_CELL) {
+    /* cellstr table */
+    char **ts;
+    oc_idx nt = oc_numel(tab);
+    if (!nm_is_cellstr(tab)) oc_error("lookup: TABLE must be a numeric vector or cellstr");
+    ts = (char **)oc_malloc(sizeof(char *) * (size_t)(nt ? nt : 1));
+    for (i = 0; i < nt; i++) ts[i] = oc_to_cstr(tab->cell[i]);
+    if (y->cls == OC_CHAR || y->cls == OC_CELL) {
+      oc_idx m = y->cls == OC_CELL ? oc_numel(y) : 1;
+      o = oc_alloc(opt_b ? OC_LOGICAL : OC_DOUBLE, y->cls == OC_CELL ? y->r : 1, y->cls == OC_CELL ? y->c : 1);
+      for (i = 0; i < m; i++) {
+        char *q = oc_to_cstr(y->cls == OC_CELL ? y->cell[i] : y);
+        oc_idx lo = 0, hi = nt;
+        while (lo < hi) {
+          oc_idx mid = (lo + hi) / 2;
+          if (strcmp(q, ts[mid]) < 0) hi = mid;
+          else lo = mid + 1;
+        }
+        {
+          double idxv = (double)lo;
+          int match = lo > 0 && !strcmp(ts[lo - 1], q);
+          if (opt_b) idxv = match;
+          else if (opt_m) idxv = match ? (double)lo : 0;
+          else {
+            if (opt_l && idxv == 0) idxv = 1;
+            if (opt_r && idxv == (double)nt && nt > 1) idxv = (double)(nt - 1);
+          }
+          o->re[i] = idxv;
+        }
+        free(q);
+      }
+      for (i = 0; i < nt; i++) free(ts[i]);
+      free(ts);
+      out[0] = o;
+      return;
+    }
+    for (i = 0; i < nt; i++) free(ts[i]);
+    free(ts);
+    oc_error("lookup: Y must be a string or cellstr when TABLE is a cellstr");
+  }
+  nm_req_real_num(tab, "lookup");
+  nm_req_real_num(y, "lookup");
+  n = oc_numel(tab);
+  if (n > 0 && !(tab->r == 1 || tab->c == 1)) oc_warning("lookup: table is not a vector");
+  if (n > 1 && tab->re[0] > tab->re[n - 1]) desc = 1;
+  ny = oc_numel(y);
+  ndy = nm_shape(y, xd, 2);
+  o = nm_alloc_dims(opt_b ? OC_LOGICAL : OC_DOUBLE, ndy, xd);
+  for (i = 0; i < ny; i++) {
+    double v = y->re[i];
+    oc_idx lo = 0, hi = n, idx;
+    while (lo < hi) {
+      oc_idx mid = (lo + hi) / 2;
+      double e = tab->re[mid];
+      int less = desc ? (v > e) : (v < e);
+      if (less) hi = mid;
+      else lo = mid + 1;
+    }
+    idx = lo;
+    if (opt_b) o->re[i] = (idx > 0 && tab->re[idx - 1] == v) ? 1 : 0;
+    else if (opt_m) o->re[i] = (idx > 0 && tab->re[idx - 1] == v) ? (double)idx : 0;
+    else {
+      if (opt_l && idx == 0) idx = 1;
+      if (opt_r && idx == n && n > 1) idx = n - 1;
+      o->re[i] = (double)idx;
+    }
+  }
+  out[0] = o;
+}
+
+/* ---------------- sub2ind / ind2sub ---------------- */
+
+static void nm_badsub(int pos, int npos, double v) {
+  char vs[64], ps[96];
+  if (v == floor(v)) snprintf(vs, sizeof vs, "%lld", (long long)v);
+  else snprintf(vs, sizeof vs, "%g", v);
+  nm_posstr(ps, sizeof ps, pos, npos, vs);
+  oc_error_id("Octave:invalid-index", "index (%s): subscripts must be either integers 1 to (2^63)-1 or logicals", ps);
+}
+
+OCB(sub2ind) {
+  OV *dv;
+  oc_idx nd, k, n, total = 1, j;
+  int a, nsub = nin - 1;
+  oc_idx *dims;
+  OV *o;
+  OC_BI_PROLOGUE;
+  if (nin < 2) oc_error("Invalid call to sub2ind");
+  dv = in[0];
+  nm_req_real_num(dv, "sub2ind");
+  nd = oc_numel(dv);
+  dims = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nd ? nd : 1));
+  for (k = 0; k < nd; k++) {
+    if (dv->re[k] != floor(dv->re[k]) || dv->re[k] < 0) {
+      free(dims);
+      oc_error("sub2ind: DIMS must contain integers");
+    }
+    dims[k] = (oc_idx)dv->re[k];
+  }
+  for (a = 1; a < nin; a++) {
+    nm_req_real_num(in[a], "sub2ind");
+    if (!oc_dims_match(in[a], in[1])) {
+      free(dims);
+      oc_error("sub2ind: all subscripts must be of the same size");
+    }
+  }
+  n = oc_numel(in[1]);
+  {
+    oc_idx od[OC_MAXDIMS];
+    int ond = nm_shape(in[1], od, 2);
+    o = nm_alloc_dims(OC_DOUBLE, ond, od);
+  }
+  for (k = 0; k < n; k++) {
+    oc_idx mult = 1, lin = 0;
+    for (a = 0; a < nsub; a++) {
+      double sv = in[a + 1]->re[k];
+      oc_idx ext;
+      if (sv != floor(sv) || sv < 1) {
+        free(dims);
+        oc_unref(o);
+        nm_badsub(a, nsub, sv);
+      }
+      /* extent of this subscript: dims[a], with the last subscript folding the remaining dims */
+      if (a < nsub - 1) ext = a < nd ? dims[a] : 1;
+      else {
+        ext = 1;
+        for (j = a; j < nd; j++) ext *= dims[j];
+        if (a >= nd) ext = 1;
+      }
+      if ((oc_idx)sv > ext) {
+        char ps[96], vs[32];
+        free(dims);
+        oc_unref(o);
+        snprintf(vs, sizeof vs, "%lld", (long long)sv);
+        nm_posstr(ps, sizeof ps, a, nsub, vs);
+        {
+          char dd[160] = "";
+          oc_idx q;
+          size_t len = 0;
+          dv = in[0];
+          for (q = 0; q < nd; q++) len += (size_t)snprintf(dd + len, sizeof dd - len, "%s%lld", q ? "x" : "", (long long)(oc_idx)dv->re[q]);
+          oc_error_id("Octave:index-out-of-bounds", "index (%s): out of bound %lld (dimensions are %s)", ps, (long long)ext, dd);
+        }
+      }
+      lin += ((oc_idx)sv - 1) * mult;
+      mult *= (a < nd) ? dims[a] : 1;
+    }
+    o->re[k] = (double)(lin + 1);
+  }
+  total = 0;
+  (void)total;
+  free(dims);
+  out[0] = o;
+}
+
+OCB(ind2sub) {
+  OV *dv, *ind;
+  oc_idx nd, k, n, j;
+  int no = nout < 1 ? 1 : nout, a;
+  oc_idx *dims, maxlin = 1;
+  OV **o;
+  OC_BI_PROLOGUE;
+  oc_nargchk("ind2sub", nin, 2, 2);
+  dv = in[0];
+  ind = in[1];
+  nm_req_real_num(dv, "ind2sub");
+  nm_req_real_num(ind, "ind2sub");
+  nd = oc_numel(dv);
+  dims = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nd ? nd : 1));
+  for (k = 0; k < nd; k++) {
+    dims[k] = (oc_idx)dv->re[k];
+    maxlin *= dims[k];
+  }
+  n = oc_numel(ind);
+  o = (OV **)oc_malloc(sizeof(OV *) * (size_t)no);
+  {
+    oc_idx od[OC_MAXDIMS];
+    int ond = nm_shape(ind, od, 2);
+    for (a = 0; a < no; a++) o[a] = nm_alloc_dims(OC_DOUBLE, ond, od);
+  }
+  /* effective dims for `no` outputs: fold the tail into the last output */
+  for (k = 0; k < n; k++) {
+    double v = ind->re[k];
+    oc_idx rem;
+    if (v != floor(v) || v < 1) {
+      char vs[64];
+      if (v == floor(v)) snprintf(vs, sizeof vs, "%lld", (long long)v);
+      else snprintf(vs, sizeof vs, "%g", v);
+      free(dims);
+      for (a = 0; a < no; a++) oc_unref(o[a]);
+      free(o);
+      oc_error("ind2sub: invalid index index %s: subscripts must be either integers 1 to (2^63)-1 or logicals", vs);
+    }
+    if ((oc_idx)v > maxlin) {
+      free(dims);
+      for (a = 0; a < no; a++) oc_unref(o[a]);
+      free(o);
+      oc_error_id("Octave:index-out-of-bounds", "ind2sub: index out of range");
+    }
+    rem = (oc_idx)v - 1;
+    for (a = 0; a < no; a++) {
+      if (a == no - 1) {
+        o[a]->re[k] = (double)(rem + 1);
+      } else {
+        oc_idx dd = a < nd ? dims[a] : 1;
+        o[a]->re[k] = (double)(rem % dd + 1);
+        rem /= dd;
+      }
+    }
+  }
+  (void)j;
+  free(dims);
+  for (a = 0; a < no; a++) out[a] = o[a];
+  free(o);
+}
+
+/* ---------------- isequaln ---------------- */
+
+static int nm_eqn(const OV *a, const OV *b) {
+  oc_idx i, n;
+  if (a->sp || b->sp) {
+    OV *fa = oc_sp_full(a), *fb = oc_sp_full(b);
+    int r = nm_eqn(fa, fb);
+    oc_unref(fa);
+    oc_unref(fb);
+    return r;
+  }
+  if (a->cls == OC_CELL || b->cls == OC_CELL) {
+    if (a->cls != b->cls || !oc_dims_match(a, b)) return 0;
+    n = oc_numel(a);
+    for (i = 0; i < n; i++)
+      if (!nm_eqn(a->cell[i], b->cell[i])) return 0;
+    return 1;
+  }
+  if (a->cls == OC_STRUCT || b->cls == OC_STRUCT) {
+    int f;
+    if (a->cls != b->cls || !oc_dims_match(a, b) || a->nf != b->nf) return 0;
+    n = oc_numel(a);
+    for (f = 0; f < a->nf; f++) {
+      int g = oc_struct_findfield(b, a->fn[f]);
+      if (g < 0) return 0;
+      for (i = 0; i < n; i++)
+        if (!nm_eqn(a->sv[(oc_idx)f * n + i], b->sv[(oc_idx)g * n + i])) return 0;
+    }
+    return 1;
+  }
+  if (a->cls == OC_FUNC || b->cls == OC_FUNC) return a->cls == b->cls && oc_isequal(a, b);
+  {
+    oc_idx da[OC_MAXDIMS], db[OC_MAXDIMS];
+    int na = oc_get_dims(a, da), nb = oc_get_dims(b, db), k;
+    if (na != nb) return 0;
+    for (k = 0; k < na; k++)
+      if (da[k] != db[k]) return 0;
+  }
+  n = oc_numel(a);
+  for (i = 0; i < n; i++) {
+    double x = a->re[i], y = b->re[i];
+    double xi = a->im ? a->im[i] : 0, yi = b->im ? b->im[i] : 0;
+    if (!(x == y || (x != x && y != y))) return 0;
+    if (!(xi == yi || (xi != xi && yi != yi))) return 0;
+  }
+  return 1;
+}
+
+OCB(isequaln) {
+  int i, ok = 1;
+  OC_BI_PROLOGUE;
+  if (nin < 2) oc_error("Invalid call to isequaln");
+  for (i = 1; i < nin && ok; i++) ok = nm_eqn(in[0], in[i]);
+  out[0] = oc_logical(ok);
+}
+
+/* ---------------- nth_element ---------------- */
+
+static int nm_nth_cmp(const void *a, const void *b) {
+  double x = *(const double *)a, y = *(const double *)b;
+  int xn = x != x, yn = y != y;
+  if (xn || yn) return xn - yn;
+  return x < y ? -1 : x > y;
+}
+
+static double nm_quickselect(double *a, oc_idx n, oc_idx k) {
+  oc_idx lo = 0, hi = n - 1;
+  while (lo < hi) {
+    double pivot = a[(lo + hi) / 2];
+    oc_idx i = lo, j = hi;
+    while (i <= j) {
+      while (a[i] < pivot) i++;
+      while (a[j] > pivot) j--;
+      if (i <= j) {
+        double t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+        i++;
+        j--;
+      }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return a[k];
+  }
+  return a[k];
+}
+
+OCB(nth_element) {
+  OV *x, *nv, *o;
+  oc_idx xd[OC_MAXDIMS], od[OC_MAXDIMS], len, stride, outer, nn, i, j, k, m;
+  int nd, dim = -1;
+  double *buf;
+  OC_BI_PROLOGUE;
+  oc_nargchk("nth_element", nin, 2, 3);
+  x = in[0];
+  nv = in[1];
+  nm_req_real_num(x, "nth_element");
+  nd = nm_shape(x, xd, 2);
+  if (nin == 3) {
+    double dd = oc_to_double(in[2], "nth_element");
+    if (dd < 1 || dd != floor(dd)) oc_error("nth_element: DIM must be a valid dimension");
+    dim = (int)dd - 1;
+    if (dim >= nd) {
+      for (k = nd; k <= dim; k++) xd[k] = 1;
+      nd = dim + 1;
+    }
+  } else {
+    for (k = 0; k < nd; k++)
+      if (xd[k] != 1) {
+        dim = (int)k;
+        break;
+      }
+    if (dim < 0) dim = 0;
+  }
+  len = xd[dim];
+  nn = oc_numel(nv);
+  if (nn == 0) oc_error("nth_element: n must be valid index");
+  for (i = 0; i < nn; i++) {
+    double q = nv->re[i];
+    if (q != floor(q) || q < 1) oc_error("nth_element: invalid index index %g: subscripts must be either integers 1 to (2^63)-1 or logicals", q);
+    if (q > (double)len) oc_error("nth_element: invalid element index");
+  }
+  for (k = 0; k < nd; k++) od[k] = xd[k];
+  od[dim] = nn;
+  o = nm_alloc_dims((oc_class)x->cls, nd, od);
+  stride = 1;
+  for (k = 0; k < dim; k++) stride *= xd[k];
+  outer = 1;
+  for (k = dim + 1; k < nd; k++) outer *= xd[k];
+  buf = (double *)oc_malloc(sizeof(double) * (size_t)(len ? len : 1));
+  for (j = 0; j < outer; j++)
+    for (i = 0; i < stride; i++) {
+      oc_idx base = i + j * stride * len, obase = i + j * stride * nn, nonnan = 0;
+      for (k = 0; k < len; k++) {
+        double v = x->re[base + k * stride];
+        if (v == v) buf[nonnan++] = v;
+      }
+      if (nn == 1) {
+        oc_idx q = (oc_idx)nv->re[0] - 1;
+        o->re[obase] = q < nonnan ? nm_quickselect(buf, nonnan, q) : NAN;
+      } else {
+        qsort(buf, (size_t)nonnan, sizeof(double), nm_nth_cmp);
+        for (m = 0; m < nn; m++) {
+          oc_idx q = (oc_idx)nv->re[m] - 1;
+          o->re[obase + m * stride] = q < nonnan ? buf[q] : NAN;
+        }
+      }
+    }
+  free(buf);
+  out[0] = o;
+}
+
+/* ---------------- repelem ---------------- */
+
+static oc_idx *nm_prepare_idx(const OV *v, oc_idx n, oc_idx *cnt) {
+  oc_idx i, j, tot = 0, k = 0, *r;
+  if (oc_numel(v) == 1) {
+    double c = v->re[0];
+    if (c < 0 || c != floor(c)) oc_error("repelem: R must be a non-negative integer");
+    tot = (oc_idx)c * n;
+    r = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(tot ? tot : 1));
+    for (i = 0; i < n; i++)
+      for (j = 0; j < (oc_idx)c; j++) r[k++] = i;
+  } else {
+    for (i = 0; i < oc_numel(v); i++) {
+      if (v->re[i] < 0 || v->re[i] != floor(v->re[i])) oc_error("repelem: R must be a non-negative integer");
+      tot += (oc_idx)v->re[i];
+    }
+    r = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(tot ? tot : 1));
+    for (i = 0; i < oc_numel(v); i++)
+      for (j = 0; j < (oc_idx)v->re[i]; j++) r[k++] = i;
+  }
+  *cnt = tot;
+  return r;
+}
+
+OCB(repelem) {
+  OV *x, *o;
+  OC_BI_PROLOGUE;
+  if (nin < 2) oc_error("Invalid call to repelem");
+  x = in[0];
+  if (nin == 2) {
+    OV *R = in[1];
+    oc_idx n = oc_numel(x), cnt, *idx;
+    int isvec = nm_isvec(x) || (x->r == 1 && x->c == 1);
+    if (oc_numel(R) == 1) {
+      if (!isvec) oc_error("repelem: %dD Array requires %d or more input arguments, but only %d given", oc_ndims(x), oc_ndims(x) + 1, nin);
+      idx = nm_prepare_idx(R, n, &cnt);
+      {
+        oc_idx *ix[2], cc[2];
+        if (x->r == 1 && x->c != 1) { ix[0] = nm_iota(1); ix[1] = idx; cc[0] = 1; cc[1] = cnt; }
+        else if (x->c == 1 && x->r != 1) { ix[0] = idx; ix[1] = nm_iota(1); cc[0] = cnt; cc[1] = 1; }
+        else { ix[0] = nm_iota(1); ix[1] = idx; cc[0] = 1; cc[1] = cnt; }
+        o = nm_gather(x, 2, ix, cc);
+        free(ix[0]);
+        free(ix[1]);
+      }
+      out[0] = o;
+      return;
+    }
+    if (isvec && nm_isvec(R)) {
+      if (oc_numel(R) != n) oc_error("repelem: R1 must either be scalar or have the same number of elements as the vector to be replicated");
+      idx = nm_prepare_idx(R, n, &cnt);
+      {
+        oc_idx *ix[2], cc[2];
+        if (x->c == 1 && x->r != 1) { ix[0] = idx; ix[1] = nm_iota(1); cc[0] = cnt; cc[1] = 1; }
+        else { ix[0] = nm_iota(1); ix[1] = idx; cc[0] = 1; cc[1] = cnt; }
+        o = nm_gather(x, 2, ix, cc);
+        free(ix[0]);
+        free(ix[1]);
+      }
+      out[0] = o;
+      return;
+    }
+    oc_error("repelem: when called with only two inputs they must be either scalars or vectors, not %s and %s.", "matrix", "matrix");
+  }
+  {
+    oc_idx xd[OC_MAXDIMS], cnt[OC_MAXDIMS];
+    oc_idx *ix[OC_MAXDIMS];
+    int nrep = nin - 1, nd = nm_shape(x, xd, 2), d, nt;
+    int ndx = oc_ndims(x);
+    nt = nrep > nd ? nrep : nd;
+    for (d = 0; d < nrep; d++) {
+      if (!(oc_numel(in[d + 1]) == 1 || nm_isvec(in[d + 1]))) oc_error("repelem: R_j must all be scalars or vectors");
+      if (oc_numel(in[d + 1]) != 1 && d >= ndx) oc_error("repelem: R_j for trailing singleton dimensions must be scalar");
+      if (oc_numel(in[d + 1]) != 1 && oc_numel(in[d + 1]) != (d < nd ? xd[d] : 1))
+        oc_error("repelem: R_j vectors must have the same number of elements as the size of dimension j of X");
+    }
+    for (d = 0; d < nt; d++) {
+      oc_idx ext = d < nd ? xd[d] : 1;
+      if (d < nrep) ix[d] = nm_prepare_idx(in[d + 1], ext, &cnt[d]);
+      else {
+        ix[d] = nm_iota(ext);
+        cnt[d] = ext;
+      }
+    }
+    o = nm_gather(x, nt, ix, cnt);
+    for (d = 0; d < nt; d++) free(ix[d]);
+    out[0] = o;
+  }
+}
+
+/* ---------------- fftshift / ifftshift ---------------- */
+
+static void nm_shift_common(const char *fn, int inverse, int nin, OV **in, OV **out) {
+  OV *x = in[0];
+  oc_idx xd[OC_MAXDIMS], cnt[OC_MAXDIMS];
+  oc_idx *ix[OC_MAXDIMS];
+  int nd, d, dimsel = -1;
+  if (nin < 1 || nin > 2) oc_error("Invalid call to %s", fn);
+  if (!(x->cls <= OC_UINT64)) oc_error("%s: %s must be a vector or matrix", fn, inverse ? "Y" : "X");
+  if (nin == 2) {
+    double dd = oc_to_double(in[1], fn);
+    if (!(dd > 0 && dd == floor(dd))) oc_error("%s: dimension DIM must be a positive integer", fn);
+    dimsel = (int)dd - 1;
+  }
+  nd = nm_shape(x, xd, dimsel + 1 > 2 ? dimsel + 1 : 2);
+  for (d = 0; d < nd; d++) {
+    oc_idx n = xd[d], s, i, k = 0;
+    int doit = nin == 2 ? d == dimsel : (nm_isvec(x) && oc_ndims(x) == 2 ? (n == oc_numel(x)) : 1);
+    ix[d] = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n ? n : 1));
+    cnt[d] = n;
+    s = doit ? (inverse ? n / 2 : (n + 1) / 2) : 0;
+    if (doit)
+      for (i = s; i < n; i++) ix[d][k++] = i;
+    if (doit)
+      for (i = 0; i < s; i++) ix[d][k++] = i;
+    else
+      for (i = 0; i < n; i++) ix[d][k++] = i;
+  }
+  /* a vector without DIM shifts along its own dimension only */
+  out[0] = nm_gather(x, nd, ix, cnt);
+  for (d = 0; d < nd; d++) free(ix[d]);
+}
+OCB(fftshift) { OC_BI_PROLOGUE; nm_shift_common("fftshift", 0, nin, in, out); }
+OCB(ifftshift) { OC_BI_PROLOGUE; nm_shift_common("ifftshift", 1, nin, in, out); }
+
+/* ---------------- FFT family ---------------- */
+
+static int nm_herm_nd(const double *re, const double *im, int nd, const oc_idx *d) {
+  oc_idx total = 1, i, pos[OC_MAXDIMS];
+  int k;
+  for (k = 0; k < nd; k++) total *= d[k];
+  for (k = 0; k < nd; k++) pos[k] = 0;
+  for (i = 0; i < total; i++) {
+    oc_idx j = 0, mult = 1;
+    for (k = 0; k < nd; k++) {
+      oc_idx pk = pos[k] == 0 ? 0 : d[k] - pos[k];
+      j += pk * mult;
+      mult *= d[k];
+    }
+    if (re[i] != re[j] || im[i] != -im[j]) return 0;
+    for (k = 0; k < nd; k++) {
+      if (++pos[k] < d[k]) break;
+      pos[k] = 0;
+    }
+  }
+  return 1;
+}
+
+static void nm_hermitize(double *re, double *im, int nd, const oc_idx *d) {
+  oc_idx total = 1, i, pos[OC_MAXDIMS];
+  int k;
+  for (k = 0; k < nd; k++) total *= d[k];
+  for (k = 0; k < nd; k++) pos[k] = 0;
+  for (i = 0; i < total; i++) {
+    oc_idx j = 0, mult = 1;
+    for (k = 0; k < nd; k++) {
+      oc_idx pk = pos[k] == 0 ? 0 : d[k] - pos[k];
+      j += pk * mult;
+      mult *= d[k];
+    }
+    if (j == i) im[i] = 0;
+    else if (j > i) {
+      re[j] = re[i];
+      im[j] = -im[i];
+    }
+    for (k = 0; k < nd; k++) {
+      if (++pos[k] < d[k]) break;
+      pos[k] = 0;
+    }
+  }
+}
+
+/* Transform dims 0..ntrans-1 of x; len[d] >= 0 resizes dim d (zero pad / truncate). */
+static OV *nm_fftn_core(const OV *x, int ntrans, const oc_idx *len, int inv) {
+  oc_idx d[OC_MAXDIMS], total, k, i, j;
+  int nd = nm_shape(x, d, ntrans), dim, herm = 0, realin = !x->im;
+  double *re, *im;
+  OV *o;
+  total = 1;
+  for (k = 0; k < nd; k++) total *= d[k];
+  re = (double *)oc_malloc(sizeof(double) * (size_t)(total ? total : 1));
+  im = (double *)oc_calloc((size_t)(total ? total : 1), sizeof(double));
+  memcpy(re, x->re, sizeof(double) * (size_t)total);
+  if (x->im) memcpy(im, x->im, sizeof(double) * (size_t)total);
+  if (inv && total > 0) herm = nm_herm_nd(re, im, nd, d);
+  for (dim = 0; dim < ntrans; dim++) {
+    oc_idx L = d[dim], M = len && len[dim] >= 0 ? len[dim] : L, stride = 1, outer = 1, ntot;
+    double *nre, *nim, *br, *bi;
+    for (k = 0; k < dim; k++) stride *= d[k];
+    for (k = dim + 1; k < nd; k++) outer *= d[k];
+    ntot = stride * M * outer;
+    nre = (double *)oc_calloc((size_t)(ntot ? ntot : 1), sizeof(double));
+    nim = (double *)oc_calloc((size_t)(ntot ? ntot : 1), sizeof(double));
+    br = (double *)oc_malloc(sizeof(double) * (size_t)(M ? M : 1));
+    bi = (double *)oc_malloc(sizeof(double) * (size_t)(M ? M : 1));
+    for (j = 0; j < outer; j++)
+      for (i = 0; i < stride; i++) {
+        oc_idx sb = i + j * stride * L, ob = i + j * stride * M;
+        for (k = 0; k < M; k++) {
+          if (k < L) {
+            br[k] = re[sb + k * stride];
+            bi[k] = im[sb + k * stride];
+          } else br[k] = bi[k] = 0;
+        }
+        oc_fft1d(br, bi, M, inv);
+        for (k = 0; k < M; k++) {
+          nre[ob + k * stride] = inv ? br[k] / (double)M : br[k];
+          nim[ob + k * stride] = inv ? bi[k] / (double)M : bi[k];
+        }
+      }
+    free(br);
+    free(bi);
+    free(re);
+    free(im);
+    re = nre;
+    im = nim;
+    d[dim] = M;
+    total = ntot;
+  }
+  if (inv && herm) {
+    for (k = 0; k < total; k++) im[k] = 0;
+  } else if (!inv && realin && total > 0) nm_hermitize(re, im, nd, d);
+  o = nm_alloc_dims(x->cls == OC_SINGLE ? OC_SINGLE : OC_DOUBLE, nd, d);
+  oc_make_complex(o);
+  memcpy(o->re, re, sizeof(double) * (size_t)total);
+  memcpy(o->im, im, sizeof(double) * (size_t)total);
+  if (x->cls == OC_SINGLE)
+    for (k = 0; k < total; k++) {
+      o->re[k] = (double)(float)o->re[k];
+      o->im[k] = (double)(float)o->im[k];
+    }
+  free(re);
+  free(im);
+  oc_narrow(o);
+  return o;
+}
+
+static void nm_fft_req(const OV *x, const char *fn) {
+  if (x->cls > OC_UINT64) oc_error("%s: invalid argument", fn);
+}
+
+static void nm_fft2_common(const char *fn, int inv, int nin, OV **in, OV **out) {
+  oc_idx len[2] = {-1, -1};
+  OV *x;
+  if (nin != 1 && nin != 3) oc_error("Invalid call to %s", fn);
+  x = in[0];
+  nm_fft_req(x, fn);
+  if (nin == 3) {
+    double m = oc_to_double(in[1], fn), n = oc_to_double(in[2], fn);
+    if (m < 0 || n < 0 || m != floor(m) || n != floor(n)) oc_error("%s: M and N must be non-negative integers", fn);
+    len[0] = (oc_idx)m;
+    len[1] = (oc_idx)n;
+  }
+  if (oc_numel(x) == 0 && nin == 1) {
+    out[0] = oc_alloc(OC_DOUBLE, x->r, x->c);
+    return;
+  }
+  out[0] = nm_fftn_core(x, 2, len, inv);
+}
+OCB(fft2) { OC_BI_PROLOGUE; nm_fft2_common("fft2", 0, nin, in, out); }
+OCB(ifft2) { OC_BI_PROLOGUE; nm_fft2_common("ifft2", 1, nin, in, out); }
+
+static void nm_fftn_common(const char *fn, int inv, int nin, OV **in, OV **out) {
+  oc_idx len[OC_MAXDIMS], d[OC_MAXDIMS];
+  OV *x;
+  int nd, k;
+  if (nin != 1 && nin != 2) oc_error("Invalid call to %s", fn);
+  x = in[0];
+  nm_fft_req(x, fn);
+  nd = nm_shape(x, d, 2);
+  for (k = 0; k < OC_MAXDIMS; k++) len[k] = -1;
+  if (nin == 2) {
+    OV *sz = in[1];
+    if (!nm_isvec(sz) && oc_numel(sz) != 1) oc_error("%s: SIZE must be a vector of length dim", fn);
+    if (oc_numel(sz) != nd) oc_error("%s: SIZE must be a vector of length dim", fn);
+    for (k = 0; k < nd; k++) {
+      double v = sz->re[k];
+      if (v < 0 || v != floor(v)) oc_error("%s: all dimensions in SIZE must be greater than zero", fn);
+      len[k] = (oc_idx)v;
+    }
+  }
+  if (oc_numel(x) == 0 && nin == 1) {
+    out[0] = oc_ref(x);
+    return;
+  }
+  out[0] = nm_fftn_core(x, nd, len, inv);
+}
+OCB(fftn) { OC_BI_PROLOGUE; nm_fftn_common("fftn", 0, nin, in, out); }
+OCB(ifftn) { OC_BI_PROLOGUE; nm_fftn_common("ifftn", 1, nin, in, out); }
+
+/* ---------------- conv2 / filter2 ---------------- */
+
+typedef struct {
+  double *re, *im;
+  oc_idx r, c;
+} NmMat;
+
+static void nm_conv_full(const OV *a, const OV *b, NmMat *z) {
+  oc_idx ar = a->r, ac = a->c, br = b->r, bc = b->c, R = ar + br - 1, C = ac + bc - 1, i, j, k, l;
+  int cplx = a->im || b->im;
+  if (ar == 0 || ac == 0 || br == 0 || bc == 0) {
+    R = ar + br - 1 < 0 ? 0 : (ar && br ? R : 0);
+    C = ac && bc ? C : 0;
+  }
+  z->r = R;
+  z->c = C;
+  z->re = (double *)oc_calloc((size_t)(R * C ? R * C : 1), sizeof(double));
+  z->im = cplx ? (double *)oc_calloc((size_t)(R * C ? R * C : 1), sizeof(double)) : NULL;
+  if (R == 0 || C == 0) return;
+  for (l = 0; l < bc; l++)
+    for (k = 0; k < br; k++) {
+      double wr = b->re[k + l * br], wi = b->im ? b->im[k + l * br] : 0;
+      for (j = 0; j < ac; j++) {
+        double *zr = z->re + (k) + (j + l) * R;
+        double *zi = cplx ? z->im + (k) + (j + l) * R : NULL;
+        const double *xr = a->re + j * ar, *xi = a->im ? a->im + j * ar : NULL;
+        if (!cplx) {
+          for (i = 0; i < ar; i++) zr[i] += xr[i] * wr;
+        } else {
+          for (i = 0; i < ar; i++) {
+            double ur = xr[i], ui = xi ? xi[i] : 0;
+            zr[i] += ur * wr - ui * wi;
+            zi[i] += ur * wi + ui * wr;
+          }
+        }
+      }
+    }
+}
+
+static OV *nm_conv_crop(NmMat *z, oc_idx ar, oc_idx ac, oc_idx br, oc_idx bc, int shape) {
+  oc_idx r0 = 0, c0 = 0, R, C, i, j;
+  OV *o;
+  if (shape == 0) {
+    R = z->r;
+    C = z->c;
+  } else if (shape == 1) { /* same */
+    r0 = (br - 1 + 1) / 2;
+    c0 = (bc - 1 + 1) / 2;
+    R = ar;
+    C = ac;
+    if (br == 0 || bc == 0) {
+      R = ar;
+      C = ac;
+    }
+  } else { /* valid */
+    r0 = br - 1;
+    c0 = bc - 1;
+    R = ar - br + 1;
+    C = ac - bc + 1;
+    if (R < 0) R = 0;
+    if (C < 0) C = 0;
+    if (ar == 0 || ac == 0 || br == 0 || bc == 0) R = C = 0;
+  }
+  o = oc_alloc(OC_DOUBLE, R, C);
+  if (z->im) oc_make_complex(o);
+  for (j = 0; j < C; j++)
+    for (i = 0; i < R; i++) {
+      o->re[i + j * R] = z->re[(i + r0) + (j + c0) * z->r];
+      if (z->im) o->im[i + j * R] = z->im[(i + r0) + (j + c0) * z->r];
+    }
+  free(z->re);
+  free(z->im);
+  if (z->im) oc_narrow(o);
+  return o;
+}
+
+static int nm_shape_arg(const OV *v, const char *fn) {
+  char *s;
+  int r;
+  if (v->cls != OC_CHAR) oc_error("%s: SHAPE type not valid", fn);
+  s = oc_to_cstr(v);
+  if (oc_str_ieq(v, "full")) r = 0;
+  else if (oc_str_ieq(v, "same")) r = 1;
+  else if (oc_str_ieq(v, "valid")) r = 2;
+  else {
+    free(s);
+    oc_error("%s: invalid SHAPE type", fn);
+  }
+  free(s);
+  return r;
+}
+
+OCB(conv2) {
+  OV *a, *b, *o;
+  int shape = 0;
+  NmMat z;
+  OC_BI_PROLOGUE;
+  if (nin < 2 || nin > 4) oc_error("Invalid call to conv2");
+  if (in[nin - 1]->cls == OC_CHAR) {
+    shape = nm_shape_arg(in[nin - 1], "conv2");
+    nin--;
+  }
+  if (nin == 3) {
+    /* separable: conv2(v1, v2, M) */
+    OV *v1 = in[0], *v2 = in[1], *M = in[2], *c1, *c2;
+    NmMat z1;
+    OV *t;
+    if (!nm_isvec(v1) || !nm_isvec(v2)) oc_error("conv2: arguments must be vectors");
+    if (M->cls > OC_UINT64 || oc_ndims(M) > 2) oc_error("conv2: A and B must be 1-D vectors or 2-D matrices");
+    c1 = oc_reshape(v1, oc_numel(v1), 1);
+    c2 = oc_reshape(v2, 1, oc_numel(v2));
+    nm_conv_full(M, c1, &z1);
+    t = oc_alloc(OC_DOUBLE, z1.r, z1.c);
+    if (z1.im) oc_make_complex(t);
+    memcpy(t->re, z1.re, sizeof(double) * (size_t)(z1.r * z1.c));
+    if (z1.im) memcpy(t->im, z1.im, sizeof(double) * (size_t)(z1.r * z1.c));
+    free(z1.re);
+    free(z1.im);
+    nm_conv_full(t, c2, &z);
+    o = nm_conv_crop(&z, M->r, M->c, oc_numel(v1), oc_numel(v2), shape);
+    oc_unref(t);
+    oc_unref(c1);
+    oc_unref(c2);
+    out[0] = o;
+    return;
+  }
+  if (nin != 2) oc_error("Invalid call to conv2");
+  a = in[0];
+  b = in[1];
+  if (a->cls > OC_UINT64 || b->cls > OC_UINT64) oc_error("conv2: A and B must be numeric");
+  if (oc_ndims(a) > 2 || oc_ndims(b) > 2) oc_error("conv2: A and B must be 1-D vectors or 2-D matrices");
+  nm_conv_full(a, b, &z);
+  o = nm_conv_crop(&z, a->r, a->c, b->r, b->c, shape);
+  if (a->cls == OC_SINGLE || b->cls == OC_SINGLE) {
+    oc_idx k;
+    OV *s = oc_convert(o, OC_SINGLE);
+    (void)k;
+    oc_unref(o);
+    o = s;
+  }
+  out[0] = o;
+}
+
+OCB(filter2) {
+  OV *b, *x, *rb, *args[3], *r;
+  oc_idx i, j, R, C;
+  OC_BI_PROLOGUE;
+  oc_nargchk("filter2", nin, 2, 3);
+  b = in[0];
+  x = in[1];
+  R = b->r;
+  C = b->c;
+  rb = oc_alloc(OC_DOUBLE, R, C);
+  if (b->im) oc_make_complex(rb);
+  for (j = 0; j < C; j++)
+    for (i = 0; i < R; i++) {
+      rb->re[i + j * R] = b->re[(R - 1 - i) + (C - 1 - j) * R];
+      if (b->im) rb->im[i + j * R] = b->im[(R - 1 - i) + (C - 1 - j) * R];
+    }
+  args[0] = x;
+  args[1] = rb;
+  args[2] = nin == 3 ? in[2] : oc_str("same");
+  r = oc_call_named("conv2", 3, args);
+  if (nin < 3) oc_unref(args[2]);
+  oc_unref(rb);
+  out[0] = r;
+}
+
+/* ---------------- bsxfun ---------------- */
+
+OCB(bsxfun) {
+  OV *f, *a, *b, *ea, *eb, *res, *args[2], *fh = NULL;
+  oc_idx da[OC_MAXDIMS], db[OC_MAXDIMS], dd[OC_MAXDIMS], *ia[OC_MAXDIMS], *ib[OC_MAXDIMS];
+  int nd, d;
+  OC_BI_PROLOGUE;
+  oc_nargchk("bsxfun", nin, 3, 3);
+  f = in[0];
+  a = in[1];
+  b = in[2];
+  if (f->cls == OC_CHAR) {
+    char *nm = oc_to_cstr(f);
+    oc_fn p = oc_lookup_fn(nm);
+    if (!p) {
+      free(nm);
+      oc_error("bsxfun: invalid function name: %s", "?");
+    }
+    fh = oc_fhandle(p, nm);
+    free(nm);
+    f = fh;
+  } else if (f->cls != OC_FUNC) oc_error("bsxfun: F must be a string or function handle");
+  {
+    int na = oc_ndims(a), nb = oc_ndims(b);
+    nd = na > nb ? na : nb;
+    nm_shape(a, da, nd);
+    nm_shape(b, db, nd);
+  }
+  for (d = 0; d < nd; d++) {
+    if (da[d] != db[d] && da[d] != 1 && db[d] != 1) {
+      char s1[128], s2[128];
+      oc_idx t[OC_MAXDIMS];
+      int q, n1 = oc_get_dims(a, t);
+      size_t l = 0;
+      for (q = 0; q < n1; q++) l += (size_t)snprintf(s1 + l, sizeof s1 - l, "%s%lld", q ? "x" : "", (long long)t[q]);
+      n1 = oc_get_dims(b, t);
+      l = 0;
+      for (q = 0; q < n1; q++) l += (size_t)snprintf(s2 + l, sizeof s2 - l, "%s%lld", q ? "x" : "", (long long)t[q]);
+      oc_unref(fh);
+      oc_error("bsxfun: nonconformant dimensions: %s and %s", s1, s2);
+    }
+    dd[d] = da[d] == 1 ? db[d] : da[d];
+    if (da[d] == 0 || db[d] == 0) dd[d] = 0;
+  }
+  for (d = 0; d < nd; d++) {
+    oc_idx k;
+    ia[d] = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(dd[d] ? dd[d] : 1));
+    ib[d] = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(dd[d] ? dd[d] : 1));
+    for (k = 0; k < dd[d]; k++) {
+      ia[d][k] = da[d] == 1 ? 0 : k;
+      ib[d][k] = db[d] == 1 ? 0 : k;
+    }
+  }
+  ea = nm_gather(a, nd, ia, dd);
+  eb = nm_gather(b, nd, ib, dd);
+  for (d = 0; d < nd; d++) {
+    free(ia[d]);
+    free(ib[d]);
+  }
+  args[0] = ea;
+  args[1] = eb;
+  res = NULL;
+  oc_call(f, 2, args, 1, &res);
+  oc_unref(ea);
+  oc_unref(eb);
+  oc_unref(fh);
+  if (!res) oc_error("bsxfun: function returned no value");
+  out[0] = res;
+}
+
+/* ---------------- degree-valued inverse trig ---------------- */
+
+static OV *nm_call1(const char *name, OV *x) {
+  OV *a[1];
+  a[0] = x;
+  return oc_call_named(name, 1, a);
+}
+
+OCB(asind) {
+  OV *t, *u, *v, *k180, *kpi;
+  OC_BI_PROLOGUE;
+  oc_nargchk("asind", nin, 1, 1);
+  t = nm_call1("asin", in[0]);
+  k180 = oc_scalar(180);
+  kpi = oc_scalar(NM_PI);
+  u = oc_binary(OC_OP_EMUL, t, k180);
+  v = oc_binary(OC_OP_EDIV, u, kpi);
+  oc_unref(t); oc_unref(u); oc_unref(k180); oc_unref(kpi);
+  out[0] = v;
+}
+OCB(acosd) {
+  OV *t, *u, *v, *k180, *kpi;
+  OC_BI_PROLOGUE;
+  oc_nargchk("acosd", nin, 1, 1);
+  t = nm_call1("acos", in[0]);
+  k180 = oc_scalar(180);
+  kpi = oc_scalar(NM_PI);
+  u = oc_binary(OC_OP_EMUL, t, k180);
+  v = oc_binary(OC_OP_EDIV, u, kpi);
+  oc_unref(t); oc_unref(u); oc_unref(k180); oc_unref(kpi);
+  out[0] = v;
+}
+OCB(atand) {
+  OV *t, *u, *v, *k180, *kpi;
+  OC_BI_PROLOGUE;
+  oc_nargchk("atand", nin, 1, 1);
+  t = nm_call1("atan", in[0]);
+  k180 = oc_scalar(180);
+  kpi = oc_scalar(NM_PI);
+  u = oc_binary(OC_OP_EDIV, k180, kpi);
+  v = oc_binary(OC_OP_EMUL, u, t);
+  oc_unref(t); oc_unref(u); oc_unref(k180); oc_unref(kpi);
+  out[0] = v;
+}
+
+/* ================================================================== */
+/* Piecewise polynomials, spline, pchip, interp2                       */
+/* ================================================================== */
+
+
+static double nm_na(void) {
+  static double na_val;
+  static int have = 0;
+  if (!have) {
+    OV *r = oc_call_named("NA", 0, NULL);
+    na_val = r->re[0];
+    oc_unref(r);
+    have = 1;
+  }
+  return na_val;
+}
+
+/* interval index 0..n-2 of v in the ascending breaks x[0..n-1], leftmost/rightmost intervals extended */
+static oc_idx nm_interval(const double *x, oc_idx n, double v) {
+  oc_idx lo = 0, hi = n;
+  if (n < 2) return 0;
+  while (lo < hi) {
+    oc_idx mid = (lo + hi) / 2;
+    if (v < x[mid]) hi = mid;
+    else lo = mid + 1;
+  }
+  /* lo = count of breaks <= v */
+  if (lo < 1) lo = 1;
+  if (lo > n - 1) lo = n - 1;
+  return lo - 1;
+}
+
+static OV *nm_mkpp_struct(const double *breaks, oc_idx nb, const double *coefs, oc_idx pieces_times_D, oc_idx order, int dnd, const oc_idx *dvec) {
+  OV *s = oc_struct_new(1, 1), *c, *b;
+  oc_idx i, D = 1, pieces;
+  for (i = 0; i < dnd; i++) D *= dvec[i];
+  pieces = nb - 1;
+  b = oc_alloc(OC_DOUBLE, 1, nb);
+  memcpy(b->re, breaks, sizeof(double) * (size_t)nb);
+  c = oc_alloc(OC_DOUBLE, pieces_times_D, order);
+  memcpy(c->re, coefs, sizeof(double) * (size_t)(pieces_times_D * order));
+  oc_struct_set(s, 0, "form", oc_str("pp"));
+  oc_struct_set(s, 0, "breaks", b);
+  oc_struct_set(s, 0, "coefs", c);
+  oc_struct_set(s, 0, "pieces", oc_scalar((double)pieces));
+  oc_struct_set(s, 0, "order", oc_scalar((double)order));
+  if (dnd <= 1) oc_struct_set(s, 0, "dim", oc_scalar(dnd == 1 ? (double)dvec[0] : 1.0));
+  else {
+    OV *d = oc_alloc(OC_DOUBLE, 1, dnd);
+    for (i = 0; i < dnd; i++) d->re[i] = (double)dvec[i];
+    oc_struct_set(s, 0, "dim", d);
+  }
+  return s;
+}
+
+OCB(mkpp) {
+  OV *br, *cf, *s, *dimv = NULL;
+  oc_idx len, order_total, order, D = 1, i;
+  OC_BI_PROLOGUE;
+  oc_nargchk("mkpp", nin, 2, 3);
+  br = in[0];
+  cf = in[1];
+  if (!(nm_isvec(br) || (br->r == 1 && br->c == 1))) oc_error("mkpp: BREAKS must be a vector");
+  if (oc_numel(br) < 2) oc_error("mkpp: BREAKS must have at least one interval");
+  nm_req_real_num(br, "mkpp");
+  len = oc_numel(br) - 1;
+  order_total = oc_numel(cf);
+  if (nin == 3) {
+    dimv = in[2];
+    for (i = 0; i < oc_numel(dimv); i++) D *= (oc_idx)dimv->re[i];
+  }
+  if (order_total % len != 0 || (D && (order_total / len) % D != 0)) {
+    oc_error("reshape: can't reshape %s array to %lldx%lld array", oc_dims_str(cf), (long long)(len * D),
+             (long long)(D ? order_total / len / D : 0));
+  }
+  order = order_total / len / (D ? D : 1);
+  {
+    OV *fc = oc_sp_full(cf);
+    oc_idx dv[OC_MAXDIMS];
+    int dn = 0;
+    if (dimv)
+      for (i = 0; i < oc_numel(dimv) && i < OC_MAXDIMS; i++) dv[dn++] = (oc_idx)dimv->re[i];
+    else dv[dn++] = 1;
+    if (!dimv) {
+      s = nm_mkpp_struct(br->re, len + 1, fc->re, len, order, 0, dv);
+    } else s = nm_mkpp_struct(br->re, len + 1, fc->re, len * D, order, dn, dv);
+    oc_unref(fc);
+  }
+  out[0] = s;
+}
+
+static int nm_is_pp(const OV *pp) {
+  return pp->cls == OC_STRUCT && oc_numel(pp) == 1 && oc_struct_findfield(pp, "form") >= 0 && oc_str_eq(oc_struct_get(pp, 0, "form"), "pp");
+}
+
+OCB(unmkpp) {
+  OV *pp;
+  OC_BI_PROLOGUE;
+  oc_nargchk("unmkpp", nin, 1, 1);
+  pp = in[0];
+  if (!nm_is_pp(pp)) oc_error("unmkpp: PP must be a piecewise polynomial structure");
+  out[0] = oc_ref(oc_struct_get(pp, 0, "breaks"));
+  if (nout > 1) out[1] = oc_ref(oc_struct_get(pp, 0, "coefs"));
+  if (nout > 2) out[2] = oc_ref(oc_struct_get(pp, 0, "pieces"));
+  if (nout > 3) out[3] = oc_ref(oc_struct_get(pp, 0, "order"));
+  if (nout > 4) out[4] = oc_ref(oc_struct_get(pp, 0, "dim"));
+}
+
+/* evaluate pp-form (breaks x[0..n], D series, coefficient matrix P (n*D) x k) at m points */
+static void nm_pp_eval(const double *x, oc_idx n, const double *P, oc_idx k, oc_idx D, const double *xi, oc_idx m, double *yi /* D x m */) {
+  oc_idx q, s, c;
+  oc_idx rows = n * D;
+  for (q = 0; q < m; q++) {
+    oc_idx idx = nm_interval(x, n + 1, xi[q]);
+    double dx = xi[q] - x[idx];
+    for (s = 0; s < D; s++) {
+      double y = P[(s + idx * D)];
+      for (c = 1; c < k; c++) y = y * dx + P[(s + idx * D) + c * rows];
+      yi[s + q * D] = y;
+    }
+  }
+}
+
+static OV *nm_ppval(const OV *pp, const OV *xi) {
+  const OV *bv = oc_struct_get(pp, 0, "breaks"), *cv = oc_struct_get(pp, 0, "coefs"), *dv = oc_struct_get(pp, 0, "dim");
+  oc_idx n = (oc_idx)oc_struct_get(pp, 0, "pieces")->re[0], k = (oc_idx)oc_struct_get(pp, 0, "order")->re[0], D = 1, m = oc_numel(xi), i;
+  oc_idx od[OC_MAXDIMS];
+  int ond = 0, nd = (int)oc_numel(dv), isv = nm_isvec(xi) || (xi->r == 1 && xi->c == 1);
+  OV *o;
+  nm_req_real_num(xi, "ppval");
+  for (i = 0; i < nd; i++) D *= (oc_idx)dv->re[i];
+  if (D != 1 || nd > 1 || (oc_idx)dv->re[0] != 1) {
+    for (i = 0; i < nd; i++) od[ond++] = (oc_idx)dv->re[i];
+    if (isv) od[ond++] = m;
+    else {
+      oc_idx sd[OC_MAXDIMS];
+      int sn = nm_shape(xi, sd, 2), q;
+      for (q = 0; q < sn; q++) od[ond++] = sd[q];
+    }
+  } else {
+    ond = nm_shape(xi, od, 2);
+  }
+  o = nm_alloc_dims(OC_DOUBLE, ond, od);
+  nm_pp_eval(bv->re, n, cv->re, k, D, xi->re, m, o->re);
+  return o;
+}
+
+OCB(ppval) {
+  OC_BI_PROLOGUE;
+  oc_nargchk("ppval", nin, 2, 2);
+  if (!nm_is_pp(in[0])) oc_error("ppval: first argument must be a pp-form structure");
+  out[0] = nm_ppval(in[0], in[1]);
+}
+
+/* ---------------- tridiagonal solver (LAPACK dgtsv algorithm) ---------------- */
+static void nm_gtsv(oc_idx n, double *dl, double *d, double *du, double *b, oc_idx nrhs) {
+  oc_idx i, j;
+  if (n == 0) return;
+  for (i = 0; i < n - 1; i++) {
+    if (fabs(d[i]) >= fabs(dl[i])) {
+      if (d[i] != 0) {
+        double fact = dl[i] / d[i];
+        d[i + 1] -= fact * du[i];
+        for (j = 0; j < nrhs; j++) b[i + 1 + j * n] -= fact * b[i + j * n];
+      }
+      if (i < n - 2) dl[i] = 0;
+    } else {
+      double fact = d[i] / dl[i], temp;
+      d[i] = dl[i];
+      temp = d[i + 1];
+      d[i + 1] = du[i] - fact * temp;
+      if (i < n - 2) {
+        dl[i] = du[i + 1];
+        du[i + 1] = -fact * dl[i];
+      }
+      du[i] = temp;
+      for (j = 0; j < nrhs; j++) {
+        double t = b[i + j * n];
+        b[i + j * n] = b[i + 1 + j * n];
+        b[i + 1 + j * n] = t - fact * b[i + 1 + j * n];
+      }
+    }
+  }
+  for (j = 0; j < nrhs; j++) {
+    double *bj = b + j * n;
+    bj[n - 1] /= d[n - 1];
+    if (n > 1) bj[n - 2] = (bj[n - 2] - du[n - 2] * bj[n - 1]) / d[n - 2];
+    for (i = n - 3; i >= 0; i--) bj[i] = (bj[i] - du[i] * bj[i + 1] - dl[i] * bj[i + 2]) / d[i];
+  }
+}
+
+/* ---------------- spline ---------------- */
+
+/* Cubic spline coefficients for m series stored in a (n x m, column-major). x has n sorted points.
+ * complete: dfs/dfe (m each) end slopes. Output: breaks (nb), coefs (pieces*m rows, order cols). */
+static void nm_spline_coefs(const double *x, oc_idx n, const double *a, oc_idx m, int complete, const double *dfs, const double *dfe,
+                            double **breaks, oc_idx *nb, double **coefs, oc_idx *order) {
+  oc_idx i, s, np = n - 1;
+  double *h = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+  double *b, *c, *d, *A = (double *)oc_malloc(sizeof(double) * (size_t)(n * m ? n * m : 1));
+  for (i = 0; i < n - 1; i++) h[i] = x[i + 1] - x[i];
+  memcpy(A, a, sizeof(double) * (size_t)(n * m));
+#define AA(i, s) A[(i) + (s) * n]
+  if (complete && n == 2) {
+    double *cf = (double *)oc_malloc(sizeof(double) * (size_t)(m * 4));
+    double hh = x[1] - x[0];
+    for (s = 0; s < m; s++) {
+      double dd = (dfs[s] + dfe[s]) / (hh * hh) + 2 * (AA(0, s) - AA(1, s)) / (hh * hh * hh);
+      double cc = (-2 * dfs[s] - dfe[s]) / hh - 3 * (AA(0, s) - AA(1, s)) / (hh * hh);
+      cf[s] = dd;
+      cf[s + m] = cc;
+      cf[s + 2 * m] = dfs[s];
+      cf[s + 3 * m] = AA(0, s);
+    }
+    *breaks = (double *)oc_malloc(sizeof(double) * 2);
+    (*breaks)[0] = x[0];
+    (*breaks)[1] = x[1];
+    *nb = 2;
+    *coefs = cf;
+    *order = 4;
+    free(h); free(A);
+    return;
+  }
+  if (!complete && n == 2) {
+    double *cf = (double *)oc_malloc(sizeof(double) * (size_t)(m * 2));
+    for (s = 0; s < m; s++) {
+      cf[s] = (AA(1, s) - AA(0, s)) / (x[1] - x[0]);
+      cf[s + m] = AA(0, s);
+    }
+    *breaks = (double *)oc_malloc(sizeof(double) * 2);
+    (*breaks)[0] = x[0];
+    (*breaks)[1] = x[1];
+    *nb = 2;
+    *coefs = cf;
+    *order = 2;
+    free(h); free(A);
+    return;
+  }
+  if (!complete && n == 3) {
+    double *cf = (double *)oc_malloc(sizeof(double) * (size_t)(m * 3));
+    for (s = 0; s < m; s++) {
+      double cc = (AA(0, s) - AA(2, s)) / ((x[2] - x[0]) * (x[1] - x[2])) + (AA(1, s) - AA(0, s)) / ((x[1] - x[0]) * (x[1] - x[2]));
+      double bb = (AA(1, s) - AA(0, s)) * (x[2] - x[0]) / ((x[1] - x[0]) * (x[2] - x[1])) +
+                  (AA(0, s) - AA(2, s)) * (x[1] - x[0]) / ((x[2] - x[0]) * (x[2] - x[1]));
+      cf[s] = cc;
+      cf[s + m] = bb;
+      cf[s + 2 * m] = AA(0, s);
+    }
+    *breaks = (double *)oc_malloc(sizeof(double) * 2);
+    (*breaks)[0] = x[0] < x[2] ? x[0] : x[2];
+    (*breaks)[1] = x[0] > x[2] ? x[0] : x[2];
+    /* min/max of x as in the reference (x is sorted so these are the end points) */
+    (*breaks)[0] = x[0];
+    (*breaks)[1] = x[2];
+    *nb = 2;
+    *coefs = cf;
+    *order = 3;
+    free(h); free(A);
+    return;
+  }
+  b = (double *)oc_calloc((size_t)(n * m), sizeof(double));
+  c = (double *)oc_calloc((size_t)(n * m), sizeof(double));
+  d = (double *)oc_calloc((size_t)(n * m), sizeof(double));
+  if (complete) {
+    double *dl = (double *)oc_malloc(sizeof(double) * (size_t)n), *dg = (double *)oc_malloc(sizeof(double) * (size_t)n),
+           *du = (double *)oc_malloc(sizeof(double) * (size_t)n), *g = (double *)oc_malloc(sizeof(double) * (size_t)(n * m));
+    for (s = 0; s < m; s++) {
+      g[0 + s * n] = (AA(1, s) - AA(0, s)) / h[0] - dfs[s];
+      for (i = 1; i < n - 1; i++) g[i + s * n] = (AA(i + 1, s) - AA(i, s)) / h[i] - (AA(i, s) - AA(i - 1, s)) / h[i - 1];
+      g[(n - 1) + s * n] = dfe[s] - (AA(n - 1, s) - AA(n - 2, s)) / h[n - 2];
+      for (i = 0; i < n; i++) g[i + s * n] /= 2;
+    }
+    for (i = 0; i < n - 1; i++) dl[i] = h[i] / 6;
+    dg[0] = h[0] / 3;
+    for (i = 1; i < n - 1; i++) dg[i] = (h[i - 1] + h[i]) / 3;
+    dg[n - 1] = h[n - 2] / 3;
+    for (i = 0; i < n - 1; i++) du[i] = h[i] / 6;
+    nm_gtsv(n, dl, dg, du, g, m);
+    for (s = 0; s < m; s++)
+      for (i = 0; i < n; i++) c[i + s * n] = g[i + s * n];
+    free(dl); free(dg); free(du); free(g);
+    for (s = 0; s < m; s++)
+      for (i = 0; i < n - 1; i++) {
+        b[i + s * n] = (AA(i + 1, s) - AA(i, s)) / h[i] - h[i] / 3 * (c[(i + 1) + s * n] + 2 * c[i + s * n]);
+        d[i + s * n] = (c[(i + 1) + s * n] - c[i + s * n]) / (3 * h[i]);
+      }
+  } else {
+    oc_idx nn = n - 2;
+    double *g = (double *)oc_calloc((size_t)(nn * m), sizeof(double)), *dl = (double *)oc_malloc(sizeof(double) * (size_t)(nn + 1)),
+           *dg = (double *)oc_malloc(sizeof(double) * (size_t)(nn + 1)), *du = (double *)oc_malloc(sizeof(double) * (size_t)(nn + 1));
+    for (s = 0; s < m; s++) {
+      g[0 + s * nn] = 3 / (h[0] + h[1]) * (AA(2, s) - AA(1, s) - h[1] / h[0] * (AA(1, s) - AA(0, s)));
+      g[(nn - 1) + s * nn] = 3 / (h[n - 2] + h[n - 3]) * (h[n - 3] / h[n - 2] * (AA(n - 1, s) - AA(n - 2, s)) - (AA(n - 2, s) - AA(n - 3, s)));
+      if (n > 4)
+        for (i = 1; i <= n - 4; i++)
+          /* g(2:n-3) = 3*diff(a(3:n-1))./h(3:n-2) - 3*diff(a(2:n-2))./h(2:n-3) (1-based) */
+          g[i + s * nn] = 3 * (AA(i + 2, s) - AA(i + 1, s)) / h[i + 1] - 3 * (AA(i + 1, s) - AA(i, s)) / h[i];
+    }
+    if (n > 4) {
+      for (i = 0; i < nn; i++) dg[i] = 2 * (h[i] + h[i + 1]);
+      dg[0] -= h[0];
+      dg[nn - 1] -= h[n - 2];
+      for (i = 0; i < nn - 1; i++) {
+        dl[i] = h[i + 1];
+        du[i] = h[i + 1];
+      }
+      du[0] -= h[0];
+      dl[nn - 2] -= h[n - 2];
+    } else { /* n == 4 */
+      dg[0] = h[0] + 2 * h[1];
+      dg[1] = 2 * h[1] + h[2];
+      dl[0] = h[1] - h[2];
+      du[0] = h[1] - h[0];
+    }
+    nm_gtsv(nn, dl, dg, du, g, m);
+    for (s = 0; s < m; s++) {
+      for (i = 0; i < nn; i++) c[(i + 1) + s * n] = g[i + s * nn];
+      c[0 + s * n] = c[1 + s * n] + h[0] / h[1] * (c[1 + s * n] - c[2 + s * n]);
+      c[(n - 1) + s * n] = c[(n - 2) + s * n] + h[n - 2] / h[n - 3] * (c[(n - 2) + s * n] - c[(n - 3) + s * n]);
+      for (i = 0; i < n - 1; i++) {
+        b[i + s * n] = (AA(i + 1, s) - AA(i, s)) / h[i] - h[i] / 3 * (c[(i + 1) + s * n] + 2 * c[i + s * n]);
+        d[i + s * n] = (c[(i + 1) + s * n] - c[i + s * n]) / (3 * h[i]);
+      }
+    }
+    free(g); free(dl); free(dg); free(du);
+  }
+  {
+    double *cf = (double *)oc_malloc(sizeof(double) * (size_t)(np * m * 4));
+    for (s = 0; s < m; s++)
+      for (i = 0; i < np; i++) {
+        oc_idx row = s + i * m;
+        cf[row] = d[i + s * n];
+        cf[row + np * m] = c[i + s * n];
+        cf[row + 2 * np * m] = b[i + s * n];
+        cf[row + 3 * np * m] = AA(i, s);
+      }
+    *breaks = (double *)oc_malloc(sizeof(double) * (size_t)n);
+    memcpy(*breaks, x, sizeof(double) * (size_t)n);
+    *nb = n;
+    *coefs = cf;
+    *order = 4;
+  }
+#undef AA
+  free(h); free(A); free(b); free(c); free(d);
+}
+
+typedef struct {
+  double a;
+  oc_idx i;
+} NmSortX;
+static int nm_cmp_sx(const void *p, const void *q) {
+  const NmSortX *a = (const NmSortX *)p, *b = (const NmSortX *)q;
+  if (a->a < b->a) return -1;
+  if (a->a > b->a) return 1;
+  return a->i < b->i ? -1 : a->i > b->i;
+}
+
+/* spline of one series (valid points only) evaluated at points: used to fill NaN data */
+static void nm_spline_fill(const double *x, const double *y, oc_idx n, const double *xq, oc_idx nq, double *res) {
+  double *br, *cf;
+  oc_idx nb, ord;
+  if (n < 2) {
+    oc_idx q;
+    for (q = 0; q < nq; q++) res[q] = NAN;
+    return;
+  }
+  nm_spline_coefs(x, n, y, 1, 0, NULL, NULL, &br, &nb, &cf, &ord);
+  nm_pp_eval(br, nb - 1, cf, ord, 1, xq, nq, res);
+  free(br);
+  free(cf);
+}
+
+OCB(spline) {
+  OV *xv, *yv, *res;
+  oc_idx n, m, szy[OC_MAXDIMS], i, s, ordv;
+  int ndy, nbpts = 0, complete = 0, dnd = 0;
+  oc_idx dvec[OC_MAXDIMS];
+  double *x, *a, *dfs = NULL, *dfe = NULL, *br, *cf;
+  oc_idx nb;
+  OC_BI_PROLOGUE;
+  oc_nargchk("spline", nin, 2, 3);
+  xv = in[0];
+  yv = in[1];
+  nm_req_real_num(xv, "spline");
+  nm_req_real_num(yv, "spline");
+  n = oc_numel(xv);
+  if (n < 2) oc_error("spline: requires at least 2 points");
+  ndy = nm_shape(yv, szy, 2);
+  /* orient so that a is n x m (points down the columns) */
+  {
+    oc_idx pts;
+    int ptsdim = -1;
+    if (ndy == 2 && (szy[0] == n || szy[1] == n || szy[0] == n + 2 || szy[1] == n + 2)) {
+      if (szy[1] == n || szy[1] == n + 2) {
+        ptsdim = 1; /* rows are series */
+        pts = szy[1];
+        m = szy[0];
+        dvec[0] = szy[0];
+        dnd = 1;
+      } else {
+        ptsdim = 0;
+        pts = szy[0];
+        m = szy[1];
+        dvec[0] = szy[1];
+        dnd = 1;
+      }
+    } else {
+      pts = szy[ndy - 1];
+      m = 1;
+      for (i = 0; i < ndy - 1; i++) {
+        m *= szy[i];
+        dvec[dnd++] = szy[i];
+      }
+      ptsdim = 2;
+    }
+    nbpts = (int)pts;
+    a = (double *)oc_malloc(sizeof(double) * (size_t)(pts * m ? pts * m : 1));
+    for (s = 0; s < m; s++)
+      for (i = 0; i < pts; i++) {
+        if (ptsdim == 1) a[i + s * pts] = yv->re[s + i * m];
+        else a[i + s * pts] = yv->re[i + s * pts];
+      }
+    if (dnd == 1 && ptsdim != 2 && m == 1) dvec[0] = 1;
+  }
+  if (nbpts == n + 2) complete = 1;
+  else if (nbpts != n) {
+    free(a);
+    oc_error("spline: first dimension of Y must match the number of X points");
+  }
+  x = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  for (i = 0; i < n; i++) x[i] = xv->re[i];
+  /* NaN data: refill from a spline through the valid points */
+  for (s = 0; s < m; s++) {
+    oc_idx pts = nbpts, nv = 0, q;
+    int anynan = 0;
+    if (complete) continue;
+    for (i = 0; i < pts; i++)
+      if (a[i + s * pts] != a[i + s * pts]) anynan = 1;
+    if (!anynan) continue;
+    {
+      double *vx = (double *)oc_malloc(sizeof(double) * (size_t)pts), *vy = (double *)oc_malloc(sizeof(double) * (size_t)pts),
+             *qx = (double *)oc_malloc(sizeof(double) * (size_t)pts), *qr = (double *)oc_malloc(sizeof(double) * (size_t)pts);
+      oc_idx nq = 0;
+      for (i = 0; i < pts; i++) {
+        if (a[i + s * pts] == a[i + s * pts]) {
+          vx[nv] = x[i];
+          vy[nv++] = a[i + s * pts];
+        } else qx[nq++] = x[i];
+      }
+      /* sort valid points */
+      {
+        NmSortX *sx = (NmSortX *)oc_malloc(sizeof(NmSortX) * (size_t)(nv ? nv : 1));
+        double *tx = (double *)oc_malloc(sizeof(double) * (size_t)(nv ? nv : 1)), *ty = (double *)oc_malloc(sizeof(double) * (size_t)(nv ? nv : 1));
+        for (q = 0; q < nv; q++) {
+          sx[q].a = vx[q];
+          sx[q].i = q;
+        }
+        qsort(sx, (size_t)nv, sizeof(NmSortX), nm_cmp_sx);
+        for (q = 0; q < nv; q++) {
+          tx[q] = vx[sx[q].i];
+          ty[q] = vy[sx[q].i];
+        }
+        nm_spline_fill(tx, ty, nv, qx, nq, qr);
+        free(sx); free(tx); free(ty);
+      }
+      nq = 0;
+      for (i = 0; i < pts; i++)
+        if (a[i + s * pts] != a[i + s * pts]) a[i + s * pts] = qr[nq++];
+      free(vx); free(vy); free(qx); free(qr);
+    }
+  }
+  if (complete) {
+    oc_idx pts = nbpts;
+    double *a2 = (double *)oc_malloc(sizeof(double) * (size_t)(n * m));
+    dfs = (double *)oc_malloc(sizeof(double) * (size_t)m);
+    dfe = (double *)oc_malloc(sizeof(double) * (size_t)m);
+    for (s = 0; s < m; s++) {
+      dfs[s] = a[0 + s * pts];
+      dfe[s] = a[(pts - 1) + s * pts];
+      for (i = 0; i < n; i++) a2[i + s * n] = a[(i + 1) + s * pts];
+    }
+    free(a);
+    a = a2;
+  }
+  /* sort x */
+  {
+    int sorted = 1;
+    for (i = 1; i < n; i++)
+      if (x[i] < x[i - 1]) sorted = 0;
+    if (!sorted) {
+      NmSortX *sx = (NmSortX *)oc_malloc(sizeof(NmSortX) * (size_t)n);
+      double *tx = (double *)oc_malloc(sizeof(double) * (size_t)n), *ta = (double *)oc_malloc(sizeof(double) * (size_t)(n * m));
+      for (i = 0; i < n; i++) {
+        sx[i].a = x[i];
+        sx[i].i = i;
+      }
+      qsort(sx, (size_t)n, sizeof(NmSortX), nm_cmp_sx);
+      for (i = 0; i < n; i++) {
+        tx[i] = x[sx[i].i];
+        for (s = 0; s < m; s++) ta[i + s * n] = a[sx[i].i + s * n];
+      }
+      free(x); free(a); free(sx);
+      x = tx;
+      a = ta;
+    }
+  }
+  nm_spline_coefs(x, n, a, m, complete, dfs, dfe, &br, &nb, &cf, &ordv);
+  {
+    oc_idx np = nb - 1;
+    OV *pp = nm_mkpp_struct(br, nb, cf, np * m, ordv, dnd, dvec);
+    if (nin == 3) {
+      res = nm_ppval(pp, in[2]);
+      oc_unref(pp);
+    } else res = pp;
+  }
+  free(br); free(cf); free(x); free(a); free(dfs); free(dfe);
+  out[0] = res;
+}
+
+/* ---------------- pchip ---------------- */
+
+static double nm_pchst(double a, double b) { return (a == 0 || b == 0) ? 0 : ((a < 0) == (b < 0) ? 1 : -1); }
+
+/* derivative estimates (Fritsch-Carlson as in SLATEC PCHIM) for one series f[0..n-1] */
+static void nm_pchim(const double *x, const double *f, oc_idx n, double *d) {
+  oc_idx i;
+  double h1, h2, del1, del2, hsum, w1, w2, dmax, dmin, drat1, drat2, hsumt3;
+  if (n < 2) return;
+  h1 = x[1] - x[0];
+  del1 = (f[1] - f[0]) / h1;
+  if (n == 2) {
+    d[0] = d[1] = del1;
+    return;
+  }
+  h2 = x[2] - x[1];
+  del2 = (f[2] - f[1]) / h2;
+  hsum = h1 + h2;
+  w1 = (h1 + hsum) / hsum;
+  w2 = -h1 / hsum;
+  d[0] = w1 * del1 + w2 * del2;
+  if (nm_pchst(d[0], del1) <= 0) d[0] = 0;
+  else if (nm_pchst(del1, del2) < 0) {
+    dmax = 3 * del1;
+    if (fabs(d[0]) > fabs(dmax)) d[0] = dmax;
+  }
+  for (i = 1; i < n - 1; i++) {
+    if (i > 1) {
+      h1 = h2;
+      h2 = x[i + 1] - x[i];
+      hsum = h1 + h2;
+      del1 = del2;
+      del2 = (f[i + 1] - f[i]) / h2;
+    }
+    d[i] = 0;
+    if (nm_pchst(del1, del2) > 0) {
+      hsumt3 = hsum + hsum + hsum;
+      w1 = (hsum + h1) / hsumt3;
+      w2 = (hsum + h2) / hsumt3;
+      dmax = fmax(fabs(del1), fabs(del2));
+      dmin = fmin(fabs(del1), fabs(del2));
+      drat1 = del1 / dmax;
+      drat2 = del2 / dmax;
+      d[i] = dmin / (w1 * drat1 + w2 * drat2);
+    }
+  }
+  w1 = -h2 / hsum;
+  w2 = (h2 + hsum) / hsum;
+  d[n - 1] = w1 * del1 + w2 * del2;
+  if (nm_pchst(d[n - 1], del2) <= 0) d[n - 1] = 0;
+  else if (nm_pchst(del1, del2) < 0) {
+    dmax = 3 * del2;
+    if (fabs(d[n - 1]) > fabs(dmax)) d[n - 1] = dmax;
+  }
+}
+
+OCB(pchip) {
+  OV *xv, *yv, *res;
+  oc_idx n, m, szy[OC_MAXDIMS], i, s, nd2;
+  int ndy, dnd = 0, rev = 0;
+  oc_idx dvec[OC_MAXDIMS];
+  double *x, *Y, *d, *cf;
+  OC_BI_PROLOGUE;
+  oc_nargchk("pchip", nin, 2, 3);
+  xv = in[0];
+  yv = in[1];
+  nm_req_real_num(xv, "pchip");
+  nm_req_real_num(yv, "pchip");
+  n = oc_numel(xv);
+  ndy = nm_shape(yv, szy, 2);
+  if (nm_isvec(yv) || oc_numel(yv) == 1) {
+    if (oc_numel(yv) != n) oc_error("pchip: length of X and Y must match");
+    m = 1;
+    dvec[0] = 1;
+    dnd = 1;
+  } else {
+    if (szy[ndy - 1] != n) oc_error("pchip: length of X and last dimension of Y must match");
+    m = 1;
+    for (i = 0; i < ndy - 1; i++) {
+      m *= szy[i];
+      dvec[dnd++] = szy[i];
+    }
+  }
+  x = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+  for (i = 0; i < n; i++) x[i] = xv->re[i];
+  Y = (double *)oc_malloc(sizeof(double) * (size_t)(n * m ? n * m : 1));
+  /* Y as m rows x n cols (series in rows), as in the reference */
+  for (s = 0; s < m; s++)
+    for (i = 0; i < n; i++) Y[s + i * m] = (nm_isvec(yv) || oc_numel(yv) == 1) ? yv->re[i] : yv->re[s + i * m];
+  {
+    int alln = 1, anyle = 0;
+    for (i = 0; i + 1 < n; i++) {
+      double h = x[i + 1] - x[i];
+      if (!(h < 0)) alln = 0;
+      if (h <= 0) anyle = 1;
+    }
+    if (n > 1 && alln) {
+      double *tx = (double *)oc_malloc(sizeof(double) * (size_t)n), *tY = (double *)oc_malloc(sizeof(double) * (size_t)(n * m));
+      for (i = 0; i < n; i++) {
+        tx[i] = x[n - 1 - i];
+        for (s = 0; s < m; s++) tY[s + i * m] = Y[s + (n - 1 - i) * m];
+      }
+      free(x); free(Y);
+      x = tx;
+      Y = tY;
+      rev = 1;
+    } else if (anyle) {
+      free(x); free(Y);
+      oc_error("pchip: X must be strictly monotonic");
+    }
+  }
+  (void)rev;
+  if (n < 2) {
+    free(x); free(Y);
+    oc_error("pchip: requires at least 2 points");
+  }
+  d = (double *)oc_malloc(sizeof(double) * (size_t)(n * m));
+  nd2 = n - 1;
+  cf = (double *)oc_malloc(sizeof(double) * (size_t)(nd2 * m * 4));
+  {
+    double *f = (double *)oc_malloc(sizeof(double) * (size_t)n), *dd = (double *)oc_malloc(sizeof(double) * (size_t)n);
+    for (s = 0; s < m; s++) {
+      for (i = 0; i < n; i++) f[i] = Y[s + i * m];
+      nm_pchim(x, f, n, dd);
+      for (i = 0; i < n; i++) d[s + i * m] = dd[i];
+      for (i = 0; i < nd2; i++) {
+        double h = x[i + 1] - x[i], delta = (f[i + 1] - f[i]) / h;
+        double del1 = (dd[i] - delta) / h, del2 = (dd[i + 1] - delta) / h;
+        double c3 = del1 + del2, c2 = -c3 - del1;
+        c3 /= h;
+        cf[(s + i * m)] = c3;
+        cf[(s + i * m) + nd2 * m] = c2;
+        cf[(s + i * m) + 2 * nd2 * m] = dd[i];
+        cf[(s + i * m) + 3 * nd2 * m] = f[i];
+      }
+    }
+    free(f); free(dd);
+  }
+  {
+    OV *pp = nm_mkpp_struct(x, n, cf, nd2 * m, 4, dnd, dvec);
+    if (nin == 3) {
+      res = nm_ppval(pp, in[2]);
+      oc_unref(pp);
+    } else res = pp;
+  }
+  free(x); free(Y); free(d); free(cf);
+  out[0] = res;
+}
+
+/* ---------------- interp2 ---------------- */
+
+static oc_idx nm_lookup_l(const double *x, oc_idx n, double v) {
+  oc_idx lo = 0, hi = n;
+  while (lo < hi) {
+    oc_idx mid = (lo + hi) / 2;
+    if (v < x[mid]) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo < 1 ? 1 : lo; /* 1-based */
+}
+
+static double nm_cubic_k(double h) {
+  double a = fabs(h), a2 = a * a, a3 = a2 * a;
+  int a01 = a <= 1, a12 = a <= 2 && !a01;
+  return (1.5 * a3 - 2.5 * a2 + 1) * a01 + (-0.5 * a3 + 2.5 * a2 - 4 * a + 2) * a12;
+}
+
+/* pchip derivatives of every row (dim == 2) or column (dim == 1) of a zr x zc matrix */
+static double *nm_pchip_deriv_mat(const double *x, const double *Z, oc_idx zr, oc_idx zc, int dim) {
+  double *D = (double *)oc_malloc(sizeof(double) * (size_t)(zr * zc ? zr * zc : 1));
+  oc_idx i, j;
+  if (dim == 2) {
+    double *f = (double *)oc_malloc(sizeof(double) * (size_t)zc), *d = (double *)oc_malloc(sizeof(double) * (size_t)zc);
+    for (i = 0; i < zr; i++) {
+      for (j = 0; j < zc; j++) f[j] = Z[i + j * zr];
+      nm_pchim(x, f, zc, d);
+      for (j = 0; j < zc; j++) D[i + j * zr] = d[j];
+    }
+    free(f); free(d);
+  } else {
+    for (j = 0; j < zc; j++) nm_pchim(x, Z + j * zr, zr, D + j * zr);
+  }
+  return D;
+}
+
+static int nm_match_method(const OV *v, const char *const *names, int nnames) {
+  char *s = oc_to_cstr(v);
+  size_t l = strlen(s);
+  int k, hit = -1;
+  for (k = 0; k < nnames; k++) {
+    if (strlen(names[k]) >= l && !strncmp(names[k], s, l)) {
+      if (!strcmp(names[k], s)) {
+        hit = k;
+        break;
+      }
+      if (hit < 0) hit = k;
+    }
+  }
+  free(s);
+  return hit;
+}
+
+static int nm_issorted_strict_desc(const double *x, oc_idx n, int *anyle) {
+  oc_idx i;
+  int alld = n > 1;
+  *anyle = 0;
+  for (i = 0; i + 1 < n; i++) {
+    double d = x[i + 1] - x[i];
+    if (!(d < 0)) alld = 0;
+    if (d <= 0) *anyle = 1;
+  }
+  return alld;
+}
+
+OCB(interp2) {
+  static const char *const methods[] = {"nearest", "linear", "pchip", "cubic", "spline"};
+  OV *Z = NULL, *X = NULL, *Y = NULL, *XI = NULL, *YI = NULL, *Zf, *o = NULL;
+  int nargs = nin, method = 1, have_extrap = 0, i;
+  double extrap = 0, *xs, *ys, *Zd;
+  oc_idx zr, zc, n, k, j;
+  OV *tmpXI = NULL, *tmpYI = NULL;
+  OC_BI_PROLOGUE;
+  if (nin < 1 || nin > 7) oc_error("Invalid call to interp2");
+  if (nargs > 1 && in[nargs - 2]->cls == OC_CHAR) {
+    if (in[nargs - 1]->cls > OC_UINT64 || oc_numel(in[nargs - 1]) != 1) oc_error("interp2: EXTRAP must be a numeric scalar");
+    extrap = in[nargs - 1]->re[0];
+    have_extrap = 1;
+    {
+      OV *mv = in[nargs - 2];
+      char *ms = oc_to_cstr(mv);
+      OV *m2 = oc_str(ms[0] == '*' ? ms + 1 : ms);
+      method = nm_match_method(m2, methods, 5);
+      free(ms);
+      if (method < 0) {
+        oc_unref(m2);
+        oc_error("validatestring: '%s' does not match any valid string:\nnearest\nlinear\npchip\ncubic\nspline", "?");
+      }
+      oc_unref(m2);
+    }
+    nargs -= 2;
+  } else if (in[nargs - 1]->cls == OC_CHAR) {
+    char *ms = oc_to_cstr(in[nargs - 1]);
+    OV *m2 = oc_str(ms[0] == '*' ? ms + 1 : ms);
+    method = nm_match_method(m2, methods, 5);
+    if (method < 0) {
+      char *q = oc_strdup(ms);
+      free(ms);
+      oc_unref(m2);
+      oc_error("validatestring: '%s' does not match any valid string:\nnearest\nlinear\npchip\ncubic\nspline", q);
+    }
+    free(ms);
+    oc_unref(m2);
+    nargs -= 1;
+  }
+  switch (nargs) {
+  case 1: Z = in[0]; break;
+  case 2: Z = in[0]; break;
+  case 3: Z = in[0]; XI = in[1]; YI = in[2]; break;
+  case 5: X = in[0]; Y = in[1]; Z = in[2]; XI = in[3]; YI = in[4]; break;
+  default: oc_error("Invalid call to interp2");
+  }
+  if (Z->cls > OC_UINT64 || nm_isvec(Z) || oc_ndims(Z) > 2) oc_error("interp2: Z must be a numeric 2-D matrix");
+  Zf = oc_sp_full(Z);
+  zr = Zf->r;
+  zc = Zf->c;
+  if (nargs <= 2) {
+    double p = 1;
+    if (nargs == 2) {
+      double nv = oc_to_double(in[1], "interp2");
+      if (!(nv >= 0 && nv == floor(nv))) oc_error("interp2: N must be an integer >= 0");
+      p = pow(2, nv);
+    } else p = 2;
+    if (nargs == 1) p = 2; /* n = 1 */
+    tmpXI = nm_dmat(1, (oc_idx)(p * (double)zc - p + 1));
+    for (k = 0; k < oc_numel(tmpXI); k++) tmpXI->re[k] = (p + (double)k) / p;
+    tmpYI = nm_dmat((oc_idx)(p * (double)zr - p + 1), 1);
+    for (k = 0; k < oc_numel(tmpYI); k++) tmpYI->re[k] = (p + (double)k) / p;
+    XI = tmpXI;
+    YI = tmpYI;
+  }
+  if (XI->cls > OC_UINT64 || YI->cls > OC_UINT64) oc_error("interp2: XI, YI must be numeric");
+  /* axes */
+  xs = (double *)oc_malloc(sizeof(double) * (size_t)(zc ? zc : 1));
+  ys = (double *)oc_malloc(sizeof(double) * (size_t)(zr ? zr : 1));
+  if (!X) {
+    for (k = 0; k < zc; k++) xs[k] = (double)(k + 1);
+    for (k = 0; k < zr; k++) ys[k] = (double)(k + 1);
+  } else {
+    if (X->cls > OC_UINT64 || Y->cls > OC_UINT64) oc_error("interp2: X, Y must be numeric matrices");
+    if (nm_isvec(X) && nm_isvec(Y)) {
+      if (oc_numel(X) != zc || oc_numel(Y) != zr) oc_error("interp2: X and Y size must match the dimensions of Z");
+      for (k = 0; k < zc; k++) xs[k] = X->re[k];
+      for (k = 0; k < zr; k++) ys[k] = Y->re[k];
+    } else if (oc_dims_match(X, Y)) {
+      if (X->c != zc || Y->r != zr) oc_error("interp2: X and Y size must match the dimensions of Z");
+      for (k = 0; k < zc; k++) xs[k] = X->re[k * X->r];
+      for (k = 0; k < zr; k++) ys[k] = Y->re[k];
+    } else oc_error("interp2: X and Y must be matrices of equal size");
+  }
+  Zd = (double *)oc_malloc(sizeof(double) * (size_t)(zr * zc ? zr * zc : 1));
+  memcpy(Zd, Zf->re, sizeof(double) * (size_t)(zr * zc));
+  oc_unref(Zf);
+  {
+    int anyle;
+    if (nm_issorted_strict_desc(xs, zc, &anyle)) {
+      double *t = (double *)oc_malloc(sizeof(double) * (size_t)zc), *tz = (double *)oc_malloc(sizeof(double) * (size_t)(zr * zc));
+      for (k = 0; k < zc; k++) t[k] = xs[zc - 1 - k];
+      for (j = 0; j < zc; j++) memcpy(tz + j * zr, Zd + (zc - 1 - j) * zr, sizeof(double) * (size_t)zr);
+      free(xs); free(Zd);
+      xs = t;
+      Zd = tz;
+    } else if (anyle) oc_error("interp2: X must be strictly monotonic");
+    if (nm_issorted_strict_desc(ys, zr, &anyle)) {
+      double *t = (double *)oc_malloc(sizeof(double) * (size_t)zr), *tz = (double *)oc_malloc(sizeof(double) * (size_t)(zr * zc));
+      for (k = 0; k < zr; k++) t[k] = ys[zr - 1 - k];
+      for (j = 0; j < zc; j++)
+        for (i = 0; i < zr; i++) tz[i + j * zr] = Zd[(zr - 1 - i) + j * zr];
+      free(ys); free(Zd);
+      ys = t;
+      Zd = tz;
+    } else if (anyle) oc_error("interp2: Y must be strictly monotonic");
+  }
+  if (method == 3 && (zr < 3 || zc < 3)) {
+    oc_warning("interp2: cubic requires at least 3 points in each dimension.  Falling back to linear interpolation.");
+    method = 1;
+  }
+  {
+    OV *xi = oc_sp_full(XI), *yi = oc_sp_full(YI);
+    oc_idx ni, nq;
+    double *xd, *yd, *zi;
+    oc_idx ro, co;
+    int grid_x = 0;
+    (void)grid_x;
+    if (method <= 2) {
+      int rowx = xi->r == 1, colx = xi->c == 1, rowy = yi->r == 1, coly = yi->c == 1;
+      if ((rowx && coly) || (colx && rowy)) {
+        /* meshgrid(XI, YI) */
+        oc_idx nx = oc_numel(xi), ny = oc_numel(yi);
+        OV *gx = nm_dmat(ny, nx), *gy = nm_dmat(ny, nx);
+        for (j = 0; j < nx; j++)
+          for (i = 0; i < ny; i++) {
+            gx->re[i + j * ny] = xi->re[j];
+            gy->re[i + j * ny] = yi->re[i];
+          }
+        oc_unref(xi);
+        oc_unref(yi);
+        xi = gx;
+        yi = gy;
+      } else if (!oc_dims_match(xi, yi)) oc_error("interp2: XI and YI must be matrices of equal size");
+      ni = oc_numel(xi);
+      ro = xi->r;
+      co = xi->c;
+      o = oc_alloc(OC_DOUBLE, ro, co);
+      if (xi->nd >= 3 || oc_ndims(xi) > 2) oc_copy_dims(o, xi);
+      zi = o->re;
+      xd = xi->re;
+      yd = yi->re;
+      if (method == 1) { /* linear */
+        for (k = 0; k < ni; k++) {
+          oc_idx xj = nm_interval(xs, zc, xd[k]), yj = nm_interval(ys, zr, yd[k]);
+          double a, b, c, d, xsc, ysc;
+          a = Zd[yj + xj * zr];
+          b = Zd[yj + (xj + 1) * zr] - a;
+          c = Zd[(yj + 1) + xj * zr] - a;
+          d = Zd[(yj + 1) + (xj + 1) * zr] - a - b - c;
+          xsc = (xd[k] - xs[xj]) / (xs[xj + 1] - xs[xj]);
+          ysc = (yd[k] - ys[yj]) / (ys[yj + 1] - ys[yj]);
+          zi[k] = a + b * xsc + c * ysc + d * xsc * ysc;
+        }
+      } else if (method == 0) { /* nearest */
+        for (k = 0; k < ni; k++) {
+          oc_idx xj = nm_interval(xs, zc, xd[k]), yj = nm_interval(ys, zr, yd[k]);
+          int ii = (xd[k] - xs[xj] >= xs[xj + 1] - xd[k]), jj = (yd[k] - ys[yj] >= ys[yj + 1] - yd[k]);
+          zi[k] = Zd[(yj + jj) + (xj + ii) * zr];
+        }
+      } else { /* pchip */
+        double *DX, *DY, *DXY, *t1, *t2;
+        if (zc < 2 || zr < 2) oc_error("interp2: pchip requires at least 2 points in each dimension");
+        DX = nm_pchip_deriv_mat(xs, Zd, zr, zc, 2);
+        DY = nm_pchip_deriv_mat(ys, Zd, zr, zc, 1);
+        t1 = nm_pchip_deriv_mat(xs, DY, zr, zc, 2);
+        t2 = nm_pchip_deriv_mat(ys, DX, zr, zc, 1);
+        DXY = (double *)oc_malloc(sizeof(double) * (size_t)(zr * zc));
+        for (k = 0; k < zr * zc; k++) DXY[k] = (t1[k] + t2[k]) / 2;
+        free(t1); free(t2);
+        for (k = 0; k < ni; k++) {
+          oc_idx xj = nm_interval(xs, zc, xd[k]), yj = nm_interval(ys, zr, yd[k]);
+          double hx = xs[xj + 1] - xs[xj], hy = ys[yj + 1] - ys[yj];
+          double tx = (xd[k] - xs[xj]) / hx, ty = (yd[k] - ys[yj]) / hy;
+          double xb[2][2], yb[2][2], t1v, t2v, acc = 0;
+          int ix, iy;
+          t1v = tx * tx;
+          t2v = tx * t1v - t1v;
+          xb[1][1] = hx * t2v;
+          t1v = t2v - t1v;
+          xb[1][0] = hx * (t1v + tx);
+          t2v += t1v;
+          xb[0][1] = -t2v;
+          xb[0][0] = t2v + 1;
+          t1v = ty * ty;
+          t2v = ty * t1v - t1v;
+          yb[1][1] = hy * t2v;
+          t1v = t2v - t1v;
+          yb[1][0] = hy * (t1v + ty);
+          t2v += t1v;
+          yb[0][1] = -t2v;
+          yb[0][0] = t2v + 1;
+          for (ix = 0; ix < 2; ix++)
+            for (iy = 0; iy < 2; iy++) {
+              oc_idx zidx = (yj + iy) + (xj + ix) * zr;
+              acc += xb[0][ix] * yb[0][iy] * Zd[zidx];
+              acc += xb[1][ix] * yb[0][iy] * DX[zidx];
+              acc += xb[0][ix] * yb[1][iy] * DY[zidx];
+              acc += xb[1][ix] * yb[1][iy] * DXY[zidx];
+            }
+          zi[k] = acc;
+        }
+        free(DX); free(DY); free(DXY);
+      }
+    } else {
+      /* cubic and spline: grid-style (meshgrid) query points */
+      int isgrid = 1;
+      oc_idx nxq, nyq;
+      if (nm_isvec(xi) && nm_isvec(yi) && !oc_dims_match(xi, yi)) {
+        nxq = oc_numel(xi);
+        nyq = oc_numel(yi);
+      } else if (!oc_dims_match(xi, yi)) {
+        oc_error("interp2: XI and YI must be matrices of equal size");
+      } else {
+        nxq = xi->c;
+        nyq = xi->r;
+        isgrid = 0;
+      }
+      if (method == 4) { /* spline */
+        double *qx = (double *)oc_malloc(sizeof(double) * (size_t)(nxq ? nxq : 1)), *qy = (double *)oc_malloc(sizeof(double) * (size_t)(nyq ? nyq : 1));
+        if (!isgrid) {
+          for (j = 0; j < nxq; j++) qx[j] = xi->re[j * xi->r];
+          for (i = 0; i < nyq; i++) qy[i] = yi->re[i];
+          for (j = 0; j < xi->c; j++)
+            for (i = 0; i < xi->r; i++)
+              if (xi->re[i + j * xi->r] != qx[j]) oc_error("interp2: XI, YI must have uniform spacing ('meshgrid' format)");
+          for (j = 0; j < yi->c; j++)
+            for (i = 0; i < yi->r; i++)
+              if (yi->re[i + j * yi->r] != qy[i]) oc_error("interp2: XI, YI must have uniform spacing ('meshgrid' format)");
+        } else {
+          for (j = 0; j < nxq; j++) qx[j] = xi->re[j];
+          for (i = 0; i < nyq; i++) qy[i] = yi->re[i];
+        }
+        {
+          double *br, *cf, *t1, *t2, *r2;
+          oc_idx nb, ord;
+          /* along Y for every column of Z */
+          nm_spline_coefs(ys, zr, Zd, zc, 0, NULL, NULL, &br, &nb, &cf, &ord);
+          t1 = (double *)oc_malloc(sizeof(double) * (size_t)(zc * nyq ? zc * nyq : 1));
+          nm_pp_eval(br, nb - 1, cf, ord, zc, qy, nyq, t1); /* zc x nyq */
+          free(br); free(cf);
+          /* along X for every row: series = nyq rows, points = zc */
+          nm_spline_coefs(xs, zc, t1, nyq, 0, NULL, NULL, &br, &nb, &cf, &ord);
+          free(t1);
+          /* t1 above is zc x nyq with points down the columns: exactly the n x m layout needed */
+          r2 = (double *)oc_malloc(sizeof(double) * (size_t)(nyq * nxq ? nyq * nxq : 1));
+          nm_pp_eval(br, nb - 1, cf, ord, nyq, qx, nxq, r2); /* nyq x nxq */
+          free(br); free(cf);
+          o = oc_alloc(OC_DOUBLE, nyq, nxq);
+          memcpy(o->re, r2, sizeof(double) * (size_t)(nyq * nxq));
+          free(r2);
+        }
+        free(qx); free(qy);
+        oc_unref(xi); oc_unref(yi);
+        free(xs); free(ys); free(Zd);
+        oc_unref(tmpXI); oc_unref(tmpYI);
+        out[0] = o;
+        return;
+      }
+      /* cubic convolution */
+      {
+        oc_idx pr = zr + 3, pc = zc + 3;
+        double *P = (double *)oc_calloc((size_t)(pr * pc), sizeof(double));
+        double *r1 = (double *)oc_malloc(sizeof(double) * (size_t)zc), *re_ = (double *)oc_malloc(sizeof(double) * (size_t)zc);
+        double spx = fabs(xs[0] - xs[1]), spy = fabs(ys[0] - ys[1]);
+        int pairs = 0;
+        if (!isgrid) {
+          /* all rows of XI equal and all columns of YI equal -> grid */
+          int uni = 1;
+          for (j = 0; j < xi->c && uni; j++)
+            for (i = 0; i < xi->r; i++)
+              if (xi->re[i + j * xi->r] != xi->re[j * xi->r] || yi->re[i + j * yi->r] != yi->re[i]) {
+                uni = 0;
+                break;
+              }
+          if (uni) isgrid = 1;
+          else pairs = 1;
+        }
+        /* build padded matrix */
+        for (j = 0; j < zc; j++) {
+          r1[j] = 3 * Zd[0 + j * zr] - 3 * Zd[1 + j * zr] + Zd[2 + j * zr];
+          re_[j] = 3 * Zd[(zr - 1) + j * zr] - 3 * Zd[(zr - 2) + j * zr] + Zd[(zr - 3) + j * zr];
+        }
+#define PP(i, j) P[(i) + (j) * pr]
+        for (j = 0; j < zc; j++) {
+          PP(0, j + 1) = r1[j];
+          PP(zr + 1, j + 1) = re_[j];
+          for (i = 0; i < zr; i++) PP(i + 1, j + 1) = Zd[i + j * zr];
+        }
+        for (i = 0; i < zr; i++) {
+          PP(i + 1, 0) = 3 * Zd[i] - 3 * Zd[i + zr] + Zd[i + 2 * zr];
+          PP(i + 1, zc + 1) = 3 * Zd[i + (zc - 1) * zr] - 3 * Zd[i + (zc - 2) * zr] + Zd[i + (zc - 3) * zr];
+        }
+        PP(0, 0) = 3 * r1[0] - 3 * r1[1] + r1[2];
+        PP(0, zc + 1) = 3 * r1[zc - 1] - 3 * r1[zc - 2] + r1[zc - 3];
+        PP(zr + 1, 0) = 3 * re_[0] - 3 * re_[1] + re_[2];
+        PP(zr + 1, zc + 1) = 3 * re_[zc - 1] - 3 * re_[zc - 2] + re_[zc - 3];
+        free(r1); free(re_);
+        if (!pairs) {
+          double *qx = (double *)oc_malloc(sizeof(double) * (size_t)(nxq ? nxq : 1)), *qy = (double *)oc_malloc(sizeof(double) * (size_t)(nyq ? nyq : 1));
+          double *T = (double *)oc_calloc((size_t)(nyq * pc ? nyq * pc : 1), sizeof(double));
+          oc_idx q;
+          int shift;
+          if (xi->r == 1 || xi->c == 1 || nm_isvec(xi)) {
+            for (j = 0; j < nxq; j++) qx[j] = xi->re[j];
+          } else for (j = 0; j < nxq; j++) qx[j] = xi->re[j * xi->r];
+          if (yi->r == 1 || yi->c == 1 || nm_isvec(yi)) {
+            for (i = 0; i < nyq; i++) qy[i] = yi->re[i];
+          } else for (i = 0; i < nyq; i++) qy[i] = yi->re[i];
+          /* axis 1 */
+          for (q = 0; q < nyq; q++) {
+            oc_idx idx = nm_lookup_l(ys, zr, qy[q]);
+            double h = (qy[q] - ys[idx - 1]) / spy;
+            oc_idx base = idx + 1;
+            for (shift = -1; shift <= 2; shift++) {
+              double kv = nm_cubic_k((double)shift - h);
+              for (j = 0; j < pc; j++) T[q + j * nyq] += PP(base + shift - 1, j) * kv;
+            }
+          }
+          o = oc_alloc(OC_DOUBLE, nyq, nxq);
+          for (q = 0; q < nxq; q++) {
+            oc_idx idx = nm_lookup_l(xs, zc, qx[q]);
+            double h = (qx[q] - xs[idx - 1]) / spx;
+            oc_idx base = idx + 1;
+            for (shift = -1; shift <= 2; shift++) {
+              double kv = nm_cubic_k((double)shift - h);
+              for (i = 0; i < nyq; i++) o->re[i + q * nyq] += T[i + (base + shift - 1) * nyq] * kv;
+            }
+          }
+          /* NaN query points propagate through the kernel */
+          free(T); free(qx); free(qy);
+          /* output shape: if XI/YI were full matrices of grid points keep their shape */
+          if (xi->r == nyq && xi->c == nxq && !nm_isvec(xi)) { /* same */ }
+        } else {
+          oc_idx q, total = oc_numel(xi);
+          o = oc_alloc(OC_DOUBLE, xi->r, xi->c);
+          for (q = 0; q < total; q++) {
+            oc_idx ix = nm_lookup_l(xs, zc, xi->re[q]), iy = nm_lookup_l(ys, zr, yi->re[q]);
+            double hx = (xi->re[q] - xs[ix - 1]) / spx, hy = (yi->re[q] - ys[iy - 1]) / spy, acc = 0;
+            int sy, sx;
+            for (sy = -1; sy <= 2; sy++) {
+              double ox = 0;
+              for (sx = -1; sx <= 2; sx++) ox += PP(iy + sy, ix + sx) * nm_cubic_k((double)sx - hx);
+              acc += ox * nm_cubic_k((double)sy - hy);
+            }
+            o->re[q] = acc;
+          }
+        }
+#undef PP
+        free(P);
+        /* the masks below need grid-shaped XI/YI */
+        if (isgrid && !pairs) {
+          OV *gx = nm_dmat(nyq, nxq), *gy = nm_dmat(nyq, nxq);
+          for (j = 0; j < nxq; j++)
+            for (i = 0; i < nyq; i++) {
+              gx->re[i + j * nyq] = nm_isvec(xi) ? xi->re[j] : xi->re[j * xi->r];
+              gy->re[i + j * nyq] = nm_isvec(yi) ? yi->re[i] : yi->re[i];
+            }
+          oc_unref(xi);
+          oc_unref(yi);
+          xi = gx;
+          yi = gy;
+        }
+      }
+      zi = o->re;
+      ni = oc_numel(o);
+      xd = xi->re;
+      yd = yi->re;
+    }
+    /* extrapolation mask */
+    {
+      double ev = have_extrap ? extrap : nm_na();
+      for (k = 0; k < ni; k++) {
+        double xv = xd[k], yv = yd[k];
+        if (xv < xs[0] || xv > xs[zc - 1] || yv < ys[0] || yv > ys[zr - 1]) zi[k] = ev;
+      }
+    }
+    (void)nq;
+    oc_unref(xi);
+    oc_unref(yi);
+  }
+  free(xs); free(ys); free(Zd);
+  oc_unref(tmpXI);
+  oc_unref(tmpYI);
+  out[0] = o;
+}
+
+/* ================================================================== */
+/* Geometry: exact predicates, Delaunay triangulation, point location  */
+/* ================================================================== */
+
+/* ---- Shewchuk-style expansion arithmetic (exact fallback for the predicates) ---- */
+#define NM_TWO_SUM(a, b, x, y) do { double bv_ = (b), av_ = (a); (x) = av_ + bv_; { double bvirt_ = (x) - av_; double avirt_ = (x) - bvirt_; double bround_ = bv_ - bvirt_; double around_ = av_ - avirt_; (y) = around_ + bround_; } } while (0)
+#define NM_FAST_TWO_SUM(a, b, x, y) do { double av_ = (a), bv_ = (b); (x) = av_ + bv_; (y) = bv_ - ((x) - av_); } while (0)
+#define NM_TWO_DIFF(a, b, x, y) do { double av_ = (a), bv_ = (b); (x) = av_ - bv_; { double bvirt_ = av_ - (x); double avirt_ = (x) + bvirt_; double bround_ = bvirt_ - bv_; double around_ = av_ - avirt_; (y) = around_ + bround_; } } while (0)
+#define NM_TWO_PROD(a, b, x, y) do { double av_ = (a), bv_ = (b); (x) = av_ * bv_; (y) = fma(av_, bv_, -(x)); } while (0)
+
+static int nm_exp_sum(int en, const double *e, int fn, const double *f, double *h) {
+  double Q, Qnew, hh, enow = e[0], fnow = f[0];
+  int ei = 0, fi = 0, hi = 0;
+  if ((fnow > enow) == (fnow > -enow)) {
+    Q = enow;
+    enow = (++ei < en) ? e[ei] : 0;
+  } else {
+    Q = fnow;
+    fnow = (++fi < fn) ? f[fi] : 0;
+  }
+  if (ei < en && fi < fn) {
+    if ((fnow > enow) == (fnow > -enow)) {
+      NM_FAST_TWO_SUM(enow, Q, Qnew, hh);
+      enow = (++ei < en) ? e[ei] : 0;
+    } else {
+      NM_FAST_TWO_SUM(fnow, Q, Qnew, hh);
+      fnow = (++fi < fn) ? f[fi] : 0;
+    }
+    Q = Qnew;
+    if (hh != 0.0) h[hi++] = hh;
+    while (ei < en && fi < fn) {
+      if ((fnow > enow) == (fnow > -enow)) {
+        NM_TWO_SUM(Q, enow, Qnew, hh);
+        enow = (++ei < en) ? e[ei] : 0;
+      } else {
+        NM_TWO_SUM(Q, fnow, Qnew, hh);
+        fnow = (++fi < fn) ? f[fi] : 0;
+      }
+      Q = Qnew;
+      if (hh != 0.0) h[hi++] = hh;
+    }
+  }
+  while (ei < en) {
+    NM_TWO_SUM(Q, enow, Qnew, hh);
+    enow = (++ei < en) ? e[ei] : 0;
+    Q = Qnew;
+    if (hh != 0.0) h[hi++] = hh;
+  }
+  while (fi < fn) {
+    NM_TWO_SUM(Q, fnow, Qnew, hh);
+    fnow = (++fi < fn) ? f[fi] : 0;
+    Q = Qnew;
+    if (hh != 0.0) h[hi++] = hh;
+  }
+  if (Q != 0.0 || hi == 0) h[hi++] = Q;
+  return hi;
+}
+
+static int nm_exp_scale(int en, const double *e, double b, double *h) {
+  double Q, sum, hh, p1, p0;
+  int hi = 0, i;
+  NM_TWO_PROD(e[0], b, Q, hh);
+  if (hh != 0) h[hi++] = hh;
+  for (i = 1; i < en; i++) {
+    NM_TWO_PROD(e[i], b, p1, p0);
+    NM_TWO_SUM(Q, p0, sum, hh);
+    if (hh != 0) h[hi++] = hh;
+    NM_FAST_TWO_SUM(p1, sum, Q, hh);
+    if (hh != 0) h[hi++] = hh;
+  }
+  if (Q != 0 || hi == 0) h[hi++] = Q;
+  return hi;
+}
+
+#define NM_EXPMAX 4096
+/* h = a * b for expansions */
+static int nm_exp_mul(int an, const double *a, int bn, const double *b, double *h) {
+  static double *acc, *t, *s; /* single-threaded runtime: scratch space is allocated once */
+  int accn = 0, i, tn, sn;
+  if (!acc) {
+    acc = (double *)oc_malloc(sizeof(double) * NM_EXPMAX);
+    t = (double *)oc_malloc(sizeof(double) * NM_EXPMAX);
+    s = (double *)oc_malloc(sizeof(double) * NM_EXPMAX);
+  }
+  for (i = 0; i < bn; i++) {
+    tn = nm_exp_scale(an, a, b[i], t);
+    if (accn == 0) {
+      memcpy(acc, t, sizeof(double) * (size_t)tn);
+      accn = tn;
+    } else {
+      sn = nm_exp_sum(accn, acc, tn, t, s);
+      memcpy(acc, s, sizeof(double) * (size_t)sn);
+      accn = sn;
+    }
+  }
+  memcpy(h, acc, sizeof(double) * (size_t)accn);
+  return accn;
+}
+static int nm_exp_neg(int n, const double *e, double *h) {
+  int i;
+  for (i = 0; i < n; i++) h[i] = -e[i];
+  return n;
+}
+static int nm_exp_addp(int an, const double *a, int bn, const double *b, double *h) {
+  static double *tmp;
+  int n;
+  if (!tmp) tmp = (double *)oc_malloc(sizeof(double) * NM_EXPMAX);
+  n = nm_exp_sum(an, a, bn, b, tmp);
+  memcpy(h, tmp, sizeof(double) * (size_t)n);
+  return n;
+}
+static int nm_exp_sign(int n, const double *e) {
+  double top = e[n - 1];
+  return top > 0 ? 1 : top < 0 ? -1 : 0;
+}
+
+/* sign of (b - a) x (c - a), exact */
+static int nm_orient2d(const double *a, const double *b, const double *c) {
+  double detleft = (a[0] - c[0]) * (b[1] - c[1]), detright = (a[1] - c[1]) * (b[0] - c[0]), det = detleft - detright, detsum, errbound;
+  if (detleft > 0) {
+    if (detright <= 0) return det > 0 ? 1 : det < 0 ? -1 : 0;
+    detsum = detleft + detright;
+  } else if (detleft < 0) {
+    if (detright >= 0) return det > 0 ? 1 : det < 0 ? -1 : 0;
+    detsum = -detleft - detright;
+  } else return det > 0 ? 1 : det < 0 ? -1 : 0;
+  errbound = 3.3306690738754716e-16 * detsum; /* ccwerrboundA = (3 + 16 eps) eps */
+  if (det >= errbound || -det >= errbound) return det > 0 ? 1 : -1;
+  {
+    double ax, axt, ay, ayt, bx, bxt, by, byt;
+    double ea[2], eb[2], ec[2], ed[2];
+    double p1[16], p2[16], r[40];
+    int n1, n2, n;
+    NM_TWO_DIFF(a[0], c[0], ax, axt);
+    NM_TWO_DIFF(a[1], c[1], ay, ayt);
+    NM_TWO_DIFF(b[0], c[0], bx, bxt);
+    NM_TWO_DIFF(b[1], c[1], by, byt);
+    ea[0] = axt; ea[1] = ax;
+    eb[0] = ayt; eb[1] = ay;
+    ec[0] = bxt; ec[1] = bx;
+    ed[0] = byt; ed[1] = by;
+    n1 = nm_exp_mul(2, ea, 2, ed, p1);
+    n2 = nm_exp_mul(2, eb, 2, ec, p2);
+    n2 = nm_exp_neg(n2, p2, p2);
+    n = nm_exp_addp(n1, p1, n2, p2, r);
+    return nm_exp_sign(n, r);
+  }
+}
+
+/* > 0 when d is strictly inside the circle through a, b, c (a, b, c counter-clockwise) */
+static int nm_incircle(const double *a, const double *b, const double *c, const double *d) {
+  double adx = a[0] - d[0], bdx = b[0] - d[0], cdx = c[0] - d[0], ady = a[1] - d[1], bdy = b[1] - d[1], cdy = c[1] - d[1];
+  double bdxcdy = bdx * cdy, cdxbdy = cdx * bdy, alift = adx * adx + ady * ady;
+  double cdxady = cdx * ady, adxcdy = adx * cdy, blift = bdx * bdx + bdy * bdy;
+  double adxbdy = adx * bdy, bdxady = bdx * ady, clift = cdx * cdx + cdy * cdy;
+  double det = alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy) + clift * (adxbdy - bdxady);
+  double permanent = (fabs(bdxcdy) + fabs(cdxbdy)) * alift + (fabs(cdxady) + fabs(adxcdy)) * blift + (fabs(adxbdy) + fabs(bdxady)) * clift;
+  double errbound = 1.1102230246251565e-15 * permanent; /* iccerrboundA = (10 + 96 eps) eps */
+  if (det > errbound || -det > errbound) return det > 0 ? 1 : -1;
+  {
+    /* exact evaluation with expansions */
+    double ax[2], ay[2], bx[2], by[2], cx[2], cy[2];
+    static double *B;
+    double *al, *bl, *cl, *t1, *t2, *t3, *s1, *s2, *s3, *s4, *s5;
+    int nal, nbl, ncl, n1, n2, n3, m1, m2, m3, k1, k2, r;
+    if (!B) B = (double *)oc_malloc(sizeof(double) * NM_EXPMAX * 12);
+    al = B; bl = B + NM_EXPMAX; cl = B + 2 * NM_EXPMAX; t1 = B + 3 * NM_EXPMAX; t2 = B + 4 * NM_EXPMAX; t3 = B + 5 * NM_EXPMAX;
+    s1 = B + 6 * NM_EXPMAX; s2 = B + 7 * NM_EXPMAX; s3 = B + 8 * NM_EXPMAX; s4 = B + 9 * NM_EXPMAX; s5 = B + 10 * NM_EXPMAX;
+    NM_TWO_DIFF(a[0], d[0], ax[1], ax[0]);
+    NM_TWO_DIFF(a[1], d[1], ay[1], ay[0]);
+    NM_TWO_DIFF(b[0], d[0], bx[1], bx[0]);
+    NM_TWO_DIFF(b[1], d[1], by[1], by[0]);
+    NM_TWO_DIFF(c[0], d[0], cx[1], cx[0]);
+    NM_TWO_DIFF(c[1], d[1], cy[1], cy[0]);
+    n1 = nm_exp_mul(2, ax, 2, ax, t1);
+    n2 = nm_exp_mul(2, ay, 2, ay, t2);
+    nal = nm_exp_addp(n1, t1, n2, t2, al);
+    n1 = nm_exp_mul(2, bx, 2, bx, t1);
+    n2 = nm_exp_mul(2, by, 2, by, t2);
+    nbl = nm_exp_addp(n1, t1, n2, t2, bl);
+    n1 = nm_exp_mul(2, cx, 2, cx, t1);
+    n2 = nm_exp_mul(2, cy, 2, cy, t2);
+    ncl = nm_exp_addp(n1, t1, n2, t2, cl);
+    /* alift * (bdx*cdy - cdx*bdy) */
+    m1 = nm_exp_mul(2, bx, 2, cy, t1);
+    m2 = nm_exp_mul(2, cx, 2, by, t2);
+    m2 = nm_exp_neg(m2, t2, t2);
+    m3 = nm_exp_addp(m1, t1, m2, t2, t3);
+    n1 = nm_exp_mul(nal, al, m3, t3, s1);
+    /* blift * (cdx*ady - adx*cdy) */
+    m1 = nm_exp_mul(2, cx, 2, ay, t1);
+    m2 = nm_exp_mul(2, ax, 2, cy, t2);
+    m2 = nm_exp_neg(m2, t2, t2);
+    m3 = nm_exp_addp(m1, t1, m2, t2, t3);
+    n2 = nm_exp_mul(nbl, bl, m3, t3, s2);
+    /* clift * (adx*bdy - bdx*ady) */
+    m1 = nm_exp_mul(2, ax, 2, by, t1);
+    m2 = nm_exp_mul(2, bx, 2, ay, t2);
+    m2 = nm_exp_neg(m2, t2, t2);
+    m3 = nm_exp_addp(m1, t1, m2, t2, t3);
+    n3 = nm_exp_mul(ncl, cl, m3, t3, s3);
+    k1 = nm_exp_addp(n1, s1, n2, s2, s4);
+    k2 = nm_exp_addp(k1, s4, n3, s3, s5);
+    r = nm_exp_sign(k2, s5);
+    return r;
+  }
+}
+/* ---- Bowyer-Watson with a symbolic vertex at infinity ---- */
+typedef struct {
+  unsigned long long k;
+  int i;
+} NmKP;
+static int nm_cmp_kp(const void *p, const void *q) {
+  const NmKP *a = (const NmKP *)p, *b = (const NmKP *)q;
+  if (a->k != b->k) return a->k < b->k ? -1 : 1;
+  return a->i < b->i ? -1 : a->i > b->i;
+}
+static const double *nm_cmp_xs, *nm_cmp_ys;
+static int nm_cmp_xy(const void *p, const void *q) {
+  int a = *(const int *)p, b = *(const int *)q;
+  if (nm_cmp_xs[a] != nm_cmp_xs[b]) return nm_cmp_xs[a] < nm_cmp_xs[b] ? -1 : 1;
+  if (nm_cmp_ys[a] != nm_cmp_ys[b]) return nm_cmp_ys[a] < nm_cmp_ys[b] ? -1 : 1;
+  return a < b ? -1 : a > b;
+}
+
+typedef struct {
+  int v[3];
+  int nb[3]; /* nb[i]: triangle across the edge opposite vertex i */
+  int alive;
+} NmTri;
+
+typedef struct {
+  const double *px, *py; /* coordinates, interleaved copy in xy */
+  double *xy;
+  int n;       /* number of points; INF = n */
+  NmTri *t;
+  int nt, capt, nfree, capfree, *freel;
+  int *mark;
+  int stamp;
+} NmDT;
+
+#define NM_INF(d) ((d)->n)
+
+static int nm_dt_newtri(NmDT *d) {
+  int id;
+  if (d->nfree > 0) id = d->freel[--d->nfree];
+  else {
+    if (d->nt == d->capt) {
+      d->capt = d->capt * 2 + 16;
+      d->t = (NmTri *)oc_realloc(d->t, sizeof(NmTri) * (size_t)d->capt);
+      d->mark = (int *)oc_realloc(d->mark, sizeof(int) * (size_t)d->capt);
+    }
+    id = d->nt++;
+  }
+  d->t[id].alive = 1;
+  d->mark[id] = 0;
+  return id;
+}
+
+/* does p lie strictly inside the circumcircle of triangle t (ghost triangles: half-plane rule)? */
+static int nm_dt_contains(const NmDT *d, int ti, const double *p) {
+  const NmTri *t = &d->t[ti];
+  int inf = NM_INF(d), k;
+  for (k = 0; k < 3; k++)
+    if (t->v[k] == inf) {
+      /* ghost (a, b, INF) in cyclic order: finite triangle lies to the right of a->b? Edge a->b with the
+         ghost to its left: p is in the circle when it is strictly left of a->b, or collinear and between */
+      const double *a = d->xy + 2 * t->v[(k + 1) % 3], *b = d->xy + 2 * t->v[(k + 2) % 3];
+      int o = nm_orient2d(a, b, p);
+      if (o > 0) return 1;
+      if (o == 0) {
+        double lo, hi, v;
+        if (a[0] != b[0]) {
+          lo = a[0] < b[0] ? a[0] : b[0];
+          hi = a[0] < b[0] ? b[0] : a[0];
+          v = p[0];
+        } else {
+          lo = a[1] < b[1] ? a[1] : b[1];
+          hi = a[1] < b[1] ? b[1] : a[1];
+          v = p[1];
+        }
+        return v > lo && v < hi;
+      }
+      return 0;
+    }
+  return nm_incircle(d->xy + 2 * t->v[0], d->xy + 2 * t->v[1], d->xy + 2 * t->v[2], p) > 0;
+}
+
+/* Build the Delaunay triangulation of the points (indices `order` of the unique points to insert). */
+typedef struct {
+  int *tri; /* ntri x 3, finite triangles, CCW */
+  int ntri;
+} NmDTOut;
+
+static unsigned long long nm_rng_state = 88172645463325252ULL;
+static unsigned nm_rng(void) {
+  nm_rng_state ^= nm_rng_state << 13;
+  nm_rng_state ^= nm_rng_state >> 7;
+  nm_rng_state ^= nm_rng_state << 17;
+  return (unsigned)(nm_rng_state >> 11);
+}
+
+static void nm_dt_link(NmDT *d, int a, int ia, int b, int ib) {
+  d->t[a].nb[ia] = b;
+  d->t[b].nb[ib] = a;
+}
+
+/* index of the edge in triangle `t` opposite vertex slot k whose endpoints are (u, v) as directed edge u->v;
+ * returns the slot of the vertex opposite to the shared edge in neighbour n */
+static int nm_dt_slot_of(const NmDT *d, int tri, int tneighbor) {
+  int k;
+  for (k = 0; k < 3; k++)
+    if (d->t[tri].nb[k] == tneighbor) return k;
+  return -1;
+}
+
+static void nm_delaunay_core(const double *x, const double *y, int n, NmDTOut *res) {
+  NmDT D;
+  int *order, i, a = -1, b = -1, c = -1, last, inf;
+  int *byU, *byV, *stack, *cav, ncav, nstack, *bt, *be, nb, capb;
+  double *xy;
+  memset(&D, 0, sizeof D);
+  xy = (double *)oc_malloc(sizeof(double) * (size_t)(2 * n + 2));
+  for (i = 0; i < n; i++) {
+    xy[2 * i] = x[i];
+    xy[2 * i + 1] = y[i];
+  }
+  xy[2 * n] = xy[2 * n + 1] = 0;
+  D.xy = xy;
+  D.n = n;
+  inf = n;
+  res->tri = NULL;
+  res->ntri = 0;
+  /* spatial (Hilbert-like via Morton on 16 bits) order for locality, unique points only */
+  {
+    double minx = x[0], maxx = x[0], miny = y[0], maxy = y[0], sx, sy;
+    unsigned long long *keys = (unsigned long long *)oc_malloc(sizeof(unsigned long long) * (size_t)n);
+    int *idx = (int *)oc_malloc(sizeof(int) * (size_t)n), cnt = 0;
+    for (i = 1; i < n; i++) {
+      if (x[i] < minx) minx = x[i];
+      if (x[i] > maxx) maxx = x[i];
+      if (y[i] < miny) miny = y[i];
+      if (y[i] > maxy) maxy = y[i];
+    }
+    sx = maxx > minx ? 65535.0 / (maxx - minx) : 0;
+    sy = maxy > miny ? 65535.0 / (maxy - miny) : 0;
+    for (i = 0; i < n; i++) {
+      unsigned qx = (unsigned)((x[i] - minx) * sx), qy = (unsigned)((y[i] - miny) * sy);
+      /* Hilbert curve index (xy2d) on a 65536 grid */
+      unsigned long long dd = 0;
+      unsigned s;
+      for (s = 32768; s > 0; s >>= 1) {
+        unsigned rx = (qx & s) > 0, ry = (qy & s) > 0;
+        dd += (unsigned long long)s * s * ((3 * rx) ^ ry);
+        if (ry == 0) {
+          if (rx == 1) {
+            qx = 65535 - qx;
+            qy = 65535 - qy;
+          }
+          { unsigned t = qx; qx = qy; qy = t; }
+        }
+      }
+      keys[i] = dd;
+      idx[i] = i;
+    }
+    {
+      NmKP *kp = (NmKP *)oc_malloc(sizeof(NmKP) * (size_t)n);
+      for (i = 0; i < n; i++) {
+        kp[i].k = keys[i];
+        kp[i].i = i;
+      }
+      qsort(kp, (size_t)n, sizeof(NmKP), nm_cmp_kp);
+      for (i = 0; i < n; i++) idx[i] = kp[i].i;
+      free(kp);
+    }
+    order = idx;
+    free(keys);
+    (void)cnt;
+  }  /* exact duplicates: stable sort of indices by (x, y) to find them */
+  {
+    int *byxy = (int *)oc_malloc(sizeof(int) * (size_t)n), k;
+    char *isdup = (char *)oc_calloc((size_t)n, 1);
+    nm_cmp_xs = x;
+    nm_cmp_ys = y;
+    for (k = 0; k < n; k++) byxy[k] = k;
+    qsort(byxy, (size_t)n, sizeof(int), nm_cmp_xy);
+    for (k = 1; k < n; k++)
+      if (x[byxy[k]] == x[byxy[k - 1]] && y[byxy[k]] == y[byxy[k - 1]]) isdup[byxy[k]] = 1; /* later index is the duplicate */
+    {
+      int w = 0;
+      for (k = 0; k < n; k++)
+        if (!isdup[order[k]]) order[w++] = order[k];
+      n = w;
+    }
+    free(byxy);
+    free(isdup);
+  }
+  if (n < 3) {
+    free(order); free(xy);
+    return;
+  }
+  /* initial triangle from the first points in `order` */
+  a = order[0];
+  b = order[1];
+  {
+    int k;
+    for (k = 2; k < n; k++) {
+      int o = nm_orient2d(xy + 2 * a, xy + 2 * b, xy + 2 * order[k]);
+      if (o != 0) {
+        c = order[k];
+        if (o < 0) {
+          int t = a; a = b; b = t;
+        }
+        /* remove c from the insertion list by marking */
+        {
+          int j;
+          for (j = k; j < n - 1; j++) order[j] = order[j + 1];
+          n--; /* c removed */
+        }
+        break;
+      }
+    }
+    if (c < 0) { /* all collinear: no triangles */
+      free(order); free(xy);
+      return;
+    }
+  }
+  /* order now excludes c; a and b are order[0], order[1] (possibly swapped) - remove them from the list too */
+  {
+    int w = 0, k;
+    for (k = 0; k < n; k++)
+      if (order[k] != a && order[k] != b) order[w++] = order[k];
+    n = w;
+  }
+  D.n = D.n; /* n of the point array stays */
+  D.capt = 0;
+  D.t = NULL;
+  D.mark = NULL;
+  {
+    int t0, g0, g1, g2;
+    t0 = nm_dt_newtri(&D);
+    D.t[t0].v[0] = a; D.t[t0].v[1] = b; D.t[t0].v[2] = c;
+    g0 = nm_dt_newtri(&D); /* across edge opposite a: (b, c) -> ghost (c, b, INF) */
+    D.t[g0].v[0] = c; D.t[g0].v[1] = b; D.t[g0].v[2] = inf;
+    g1 = nm_dt_newtri(&D); /* edge opposite b: (c, a) -> ghost (a, c, INF) */
+    D.t[g1].v[0] = a; D.t[g1].v[1] = c; D.t[g1].v[2] = inf;
+    g2 = nm_dt_newtri(&D); /* edge opposite c: (a, b) -> ghost (b, a, INF) */
+    D.t[g2].v[0] = b; D.t[g2].v[1] = a; D.t[g2].v[2] = inf;
+    /* link finite triangle with its ghosts */
+    D.t[t0].nb[0] = g0; D.t[t0].nb[1] = g1; D.t[t0].nb[2] = g2;
+    /* ghost g0 = (c, b, INF): edge opposite INF (slot 2) is (c,b) shared with t0 */
+    D.t[g0].nb[2] = t0; D.t[g1].nb[2] = t0; D.t[g2].nb[2] = t0;
+    /* ghost-ghost links: ghost (c,b,INF) edges: opposite c (slot0) = (b, INF); opposite b (slot1) = (INF, c) */
+    /* g0 slot0 edge (b,INF) shared with g2 = (b,a,INF) whose slot 1 (opposite a) edge is (INF, b) */
+    D.t[g0].nb[0] = g2; D.t[g2].nb[1] = g0;
+    /* g0 slot1 edge (INF, c) shared with g1 = (a,c,INF) slot 0 (opposite a) edge (c, INF) */
+    D.t[g0].nb[1] = g1; D.t[g1].nb[0] = g0;
+    /* g1 slot1 (opposite c): edge (INF, a) shared with g2 slot 0 (opposite b)... g2 = (b,a,INF): slot0 opposite b: edge (a, INF) */
+    D.t[g1].nb[1] = g2; D.t[g2].nb[0] = g1;
+    last = t0;
+  }
+  byU = (int *)oc_malloc(sizeof(int) * (size_t)(D.n + 1));
+  byV = (int *)oc_malloc(sizeof(int) * (size_t)(D.n + 1));
+  for (i = 0; i <= D.n; i++) byU[i] = byV[i] = -1;
+  stack = (int *)oc_malloc(sizeof(int) * 64);
+  cav = (int *)oc_malloc(sizeof(int) * 64);
+  capb = 64;
+  bt = (int *)oc_malloc(sizeof(int) * (size_t)capb);
+  be = (int *)oc_malloc(sizeof(int) * (size_t)capb);
+  {
+    int capstack = 64, capcav = 64, step;
+    for (step = 0; step < n; step++) {
+      int p = order[step], cur = last, guard = 0, found = -1, k;
+      const double *pp = xy + 2 * p;
+      D.stamp++;
+      /* locate by a stochastic visibility walk */
+      while (found < 0) {
+        const NmTri *T;
+        int inf_slot = -1, s0, tries, moved = 0;
+        if (!D.t[cur].alive) cur = last;
+        T = &D.t[cur];
+        for (k = 0; k < 3; k++)
+          if (T->v[k] == inf) inf_slot = k;
+        if (inf_slot >= 0) {
+          if (nm_dt_contains(&D, cur, pp)) {
+            found = cur;
+            break;
+          }
+          cur = T->nb[inf_slot]; /* step to the finite neighbour */
+          if (++guard > 4 * D.nt + 100) { found = cur; break; }
+          continue;
+        }
+        s0 = (int)(nm_rng() % 3);
+        for (tries = 0; tries < 3; tries++) {
+          int s = (s0 + tries) % 3;
+          const double *e0 = xy + 2 * T->v[(s + 1) % 3], *e1 = xy + 2 * T->v[(s + 2) % 3];
+          if (nm_orient2d(e0, e1, pp) < 0) {
+            cur = T->nb[s];
+            moved = 1;
+            break;
+          }
+        }
+        if (!moved) {
+          found = cur;
+          break;
+        }
+        if (++guard > 8 * D.nt + 100) {
+          /* fall back to an exhaustive search for a containing triangle */
+          int q;
+          for (q = 0; q < D.nt; q++)
+            if (D.t[q].alive && nm_dt_contains(&D, q, pp)) {
+              found = q;
+              break;
+            }
+          if (found < 0) found = cur;
+        }
+      }
+      /* flood-fill the cavity */
+      ncav = 0;
+      nstack = 0;
+      nb = 0;
+      stack[nstack++] = found;
+      D.mark[found] = D.stamp;
+      while (nstack > 0) {
+        int tcur = stack[--nstack], s;
+        if (ncav == capcav) {
+          capcav *= 2;
+          cav = (int *)oc_realloc(cav, sizeof(int) * (size_t)capcav);
+        }
+        cav[ncav++] = tcur;
+        for (s = 0; s < 3; s++) {
+          int nbt = D.t[tcur].nb[s];
+          if (D.mark[nbt] == D.stamp) continue;
+          if (D.mark[nbt] == -D.stamp) { /* known outside */
+            goto boundary;
+          }
+          if (nm_dt_contains(&D, nbt, pp)) {
+            D.mark[nbt] = D.stamp;
+            if (nstack == capstack) {
+              capstack *= 2;
+              stack = (int *)oc_realloc(stack, sizeof(int) * (size_t)capstack);
+            }
+            stack[nstack++] = nbt;
+            continue;
+          }
+          D.mark[nbt] = -D.stamp;
+        boundary:
+          if (nb == capb) {
+            capb *= 2;
+            bt = (int *)oc_realloc(bt, sizeof(int) * (size_t)capb);
+            be = (int *)oc_realloc(be, sizeof(int) * (size_t)capb);
+          }
+          bt[nb] = tcur;
+          be[nb++] = s;
+        }
+      }
+      /* create the fan of new triangles */
+      {
+        int *newt = (int *)oc_malloc(sizeof(int) * (size_t)(nb ? nb : 1)), q;
+        for (q = 0; q < nb; q++) {
+          int tc = bt[q], s = be[q], u = D.t[tc].v[(s + 1) % 3], v = D.t[tc].v[(s + 2) % 3], outside = D.t[tc].nb[s], nt2;
+          nt2 = nm_dt_newtri(&D);
+          D.t[nt2].v[0] = u;
+          D.t[nt2].v[1] = v;
+          D.t[nt2].v[2] = p;
+          D.t[nt2].nb[2] = outside;
+          /* repoint the outside neighbour: its slot facing tc */
+          {
+            int k2;
+            for (k2 = 0; k2 < 3; k2++)
+              if (D.t[outside].nb[k2] == tc) {
+                D.t[outside].nb[k2] = nt2;
+                break;
+              }
+          }
+          byU[u] = nt2;
+          byV[v] = nt2;
+          newt[q] = nt2;
+        }
+        for (q = 0; q < nb; q++) {
+          int tn = newt[q], u = D.t[tn].v[0], v = D.t[tn].v[1];
+          /* edge (v,p), opposite u (slot 0): shared with the new triangle whose u' == v */
+          D.t[tn].nb[0] = byU[v];
+          /* edge (p,u), opposite v (slot 1): shared with the new triangle whose v' == u */
+          D.t[tn].nb[1] = byV[u];
+        }
+        for (q = 0; q < nb; q++) {
+          byU[D.t[newt[q]].v[0]] = -1;
+          byV[D.t[newt[q]].v[1]] = -1;
+        }
+        last = nb > 0 ? newt[0] : last;
+        {
+          int ci;
+          for (ci = 0; ci < ncav; ci++) {
+            D.t[cav[ci]].alive = 0;
+            D.mark[cav[ci]] = 0;
+            if (D.nfree == D.capfree) {
+              D.capfree = D.capfree * 2 + 16;
+              D.freel = (int *)oc_realloc(D.freel, sizeof(int) * (size_t)D.capfree);
+            }
+            D.freel[D.nfree++] = cav[ci];
+          }
+        }
+        free(newt);
+      }
+    }
+  }
+  /* collect finite triangles */
+  {
+    int cnt = 0, q;
+    for (q = 0; q < D.nt; q++)
+      if (D.t[q].alive && D.t[q].v[0] != inf && D.t[q].v[1] != inf && D.t[q].v[2] != inf) cnt++;
+    res->tri = (int *)oc_malloc(sizeof(int) * (size_t)(3 * (cnt ? cnt : 1)));
+    res->ntri = cnt;
+    cnt = 0;
+    for (q = 0; q < D.nt; q++)
+      if (D.t[q].alive && D.t[q].v[0] != inf && D.t[q].v[1] != inf && D.t[q].v[2] != inf) {
+        res->tri[3 * cnt] = D.t[q].v[0];
+        res->tri[3 * cnt + 1] = D.t[q].v[1];
+        res->tri[3 * cnt + 2] = D.t[q].v[2];
+        cnt++;
+      }
+  }
+  free(D.t); free(D.mark); free(D.freel); free(byU); free(byV); free(stack); free(cav); free(bt); free(be); free(order); free(xy);
+}
+
+/* ---------------- delaunay / delaunayn ---------------- */
+
+static int nm_cmp_rows3(const void *p, const void *q) {
+  const int *a = (const int *)p, *b = (const int *)q;
+  int k;
+  for (k = 0; k < 3; k++)
+    if (a[k] != b[k]) return a[k] < b[k] ? -1 : 1;
+  return 0;
+}
+
+/* Triangles of the Delaunay triangulation: counter-clockwise, each row rotated so that its smallest index comes
+ * first, rows sorted lexicographically. (Qhull's order is not reproducible; the set of triangles is the same
+ * whenever the triangulation is unique.) */
+static OV *nm_delaunay_xy(const double *x, const double *y, int n) {
+  NmDTOut r;
+  OV *o;
+  int i;
+  nm_delaunay_core(x, y, n, &r);
+  for (i = 0; i < r.ntri; i++) {
+    int *t = r.tri + 3 * i, m = 0;
+    if (t[1] < t[m]) m = 1;
+    if (t[2] < t[m]) m = 2;
+    if (m) {
+      int a = t[0], b = t[1], c = t[2];
+      if (m == 1) { t[0] = b; t[1] = c; t[2] = a; }
+      else { t[0] = c; t[1] = a; t[2] = b; }
+    }
+  }
+  qsort(r.tri, (size_t)r.ntri, 3 * sizeof(int), nm_cmp_rows3);
+  o = oc_alloc(OC_DOUBLE, r.ntri, 3);
+  for (i = 0; i < r.ntri; i++) {
+    o->re[i] = (double)(r.tri[3 * i] + 1);
+    o->re[i + r.ntri] = (double)(r.tri[3 * i + 1] + 1);
+    o->re[i + 2 * r.ntri] = (double)(r.tri[3 * i + 2] + 1);
+  }
+  free(r.tri);
+  return o;
+}
+
+OCB(delaunay) {
+  OV *X, *Y;
+  oc_idx n, i;
+  double *x, *y;
+  OV *res;
+  OC_BI_PROLOGUE;
+  if (nin < 1 || nin > 4) oc_error("Invalid call to delaunay");
+  if (nin == 1 || (nin == 2 && in[1]->cls == OC_CHAR)) {
+    OV *P = in[0];
+    if (P->cls > OC_UINT64 || oc_ndims(P) > 2 || (P->c != 2 && P->c != 3)) oc_error("delaunay: X must be a matrix with 2 or 3 columns");
+    if (P->c == 3) oc_error("delaunay: 3-D triangulation is not supported");
+    n = P->r;
+    x = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+    y = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+    for (i = 0; i < n; i++) {
+      x[i] = P->re[i];
+      y[i] = P->re[i + n];
+    }
+  } else {
+    X = in[0];
+    Y = in[1];
+    if (X->cls > OC_UINT64 || Y->cls > OC_UINT64) oc_error("delaunay: X and Y must be numeric");
+    if (oc_numel(X) != oc_numel(Y)) oc_error("delaunay: X and Y must be the same size");
+    if (nin >= 3 && in[2]->cls != OC_CHAR) oc_error("delaunay: 3-D triangulation is not supported");
+    n = oc_numel(X);
+    x = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+    y = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+    for (i = 0; i < n; i++) {
+      x[i] = X->re[i];
+      y[i] = Y->re[i];
+    }
+  }
+  for (i = 0; i < n; i++)
+    if (!isfinite(x[i]) || !isfinite(y[i])) {
+      free(x); free(y);
+      oc_error("delaunayn: PTS must not contain Inf or NaN values");
+    }
+  res = nm_delaunay_xy(x, y, (int)n);
+  free(x);
+  free(y);
+  out[0] = res;
+}
+
+OCB(delaunayn) {
+  OV *P;
+  oc_idx n, i;
+  double *x, *y;
+  OC_BI_PROLOGUE;
+  if (nin < 1) oc_error("Invalid call to delaunayn");
+  P = in[0];
+  if (P->cls > OC_UINT64 || oc_ndims(P) > 2) oc_error("delaunayn: PTS must be a 2-dimensional numeric array");
+  if (P->c != 2) oc_error("delaunayn: only 2-D point sets are supported");
+  n = P->r;
+  x = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+  y = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+  for (i = 0; i < n; i++) {
+    x[i] = P->re[i];
+    y[i] = P->re[i + n];
+    if (!isfinite(x[i]) || !isfinite(y[i])) {
+      free(x); free(y);
+      oc_error("delaunayn: PTS must not contain Inf or NaN values");
+    }
+  }
+  out[0] = nm_delaunay_xy(x, y, (int)n);
+  free(x);
+  free(y);
+}
+
+/* ---------------- tsearch ---------------- */
+
+static void nm_tsearch_core(const double *x, const double *y, const OV *T, oc_idx nt, const double *xi, const double *yi, oc_idx np, double *res) {
+  const double eps = 1.0e-12;
+  double *minx = (double *)oc_malloc(sizeof(double) * (size_t)(nt ? nt : 1)), *maxx = (double *)oc_malloc(sizeof(double) * (size_t)(nt ? nt : 1)),
+         *miny = (double *)oc_malloc(sizeof(double) * (size_t)(nt ? nt : 1)), *maxy = (double *)oc_malloc(sizeof(double) * (size_t)(nt ? nt : 1));
+  double gx0 = 1e300, gx1 = -1e300, gy0 = 1e300, gy1 = -1e300, cw, ch;
+  oc_idx k, q, gn, *cstart, *clist, *cnt, total = 0, ncx, ncy;
+  oc_idx last = -1;
+  for (k = 0; k < nt; k++) {
+    oc_idx a = (oc_idx)T->re[k] - 1, b = (oc_idx)T->re[k + nt] - 1, c = (oc_idx)T->re[k + 2 * nt] - 1;
+    double xa = x[a], xb = x[b], xc = x[c], ya = y[a], yb = y[b], yc = y[c];
+    minx[k] = fmin(xa, fmin(xb, xc)) - eps;
+    maxx[k] = fmax(xa, fmax(xb, xc)) + eps;
+    miny[k] = fmin(ya, fmin(yb, yc)) - eps;
+    maxy[k] = fmax(ya, fmax(yb, yc)) + eps;
+    if (minx[k] < gx0) gx0 = minx[k];
+    if (maxx[k] > gx1) gx1 = maxx[k];
+    if (miny[k] < gy0) gy0 = miny[k];
+    if (maxy[k] > gy1) gy1 = maxy[k];
+  }
+  /* uniform grid of candidate lists (ascending triangle order inside each cell) */
+  gn = (oc_idx)sqrt((double)(nt > 0 ? nt : 1)) + 1;
+  if (gn > 2048) gn = 2048;
+  ncx = ncy = gn;
+  cw = (gx1 - gx0) / (double)ncx;
+  ch = (gy1 - gy0) / (double)ncy;
+  if (!(cw > 0)) cw = 1;
+  if (!(ch > 0)) ch = 1;
+  cnt = (oc_idx *)oc_calloc((size_t)(ncx * ncy + 1), sizeof(oc_idx));
+  for (k = 0; k < nt; k++) {
+    oc_idx i0 = (oc_idx)((minx[k] - gx0) / cw), i1 = (oc_idx)((maxx[k] - gx0) / cw), j0 = (oc_idx)((miny[k] - gy0) / ch), j1 = (oc_idx)((maxy[k] - gy0) / ch), i, j;
+    if (i1 >= ncx) i1 = ncx - 1;
+    if (j1 >= ncy) j1 = ncy - 1;
+    for (j = j0; j <= j1; j++)
+      for (i = i0; i <= i1; i++) cnt[i + j * ncx + 1]++;
+  }
+  for (k = 0; k < ncx * ncy; k++) cnt[k + 1] += cnt[k];
+  total = cnt[ncx * ncy];
+  cstart = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(ncx * ncy + 1));
+  memcpy(cstart, cnt, sizeof(oc_idx) * (size_t)(ncx * ncy + 1));
+  clist = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(total ? total : 1));
+  for (k = 0; k < nt; k++) {
+    oc_idx i0 = (oc_idx)((minx[k] - gx0) / cw), i1 = (oc_idx)((maxx[k] - gx0) / cw), j0 = (oc_idx)((miny[k] - gy0) / ch), j1 = (oc_idx)((maxy[k] - gy0) / ch), i, j;
+    if (i1 >= ncx) i1 = ncx - 1;
+    if (j1 >= ncy) j1 = ncy - 1;
+    for (j = j0; j <= j1; j++)
+      for (i = i0; i <= i1; i++) clist[cnt[i + j * ncx]++] = k;
+  }
+#define NM_TS_TEST(tk, px, py, outv)                                                                     \
+  do {                                                                                                    \
+    oc_idx a_ = (oc_idx)T->re[tk] - 1, b_ = (oc_idx)T->re[(tk) + nt] - 1, c_ = (oc_idx)T->re[(tk) + 2 * nt] - 1; \
+    double x0_ = x[a_], y0_ = y[a_];                                                                      \
+    double a11 = x[b_] - x0_, a12 = y[b_] - y0_, a21 = x[c_] - x0_, a22 = y[c_] - y0_;                    \
+    double det = a11 * a22 - a21 * a12, xx = (px) - x0_, yy = (py) - y0_;                                 \
+    double c1 = (a22 * xx - a21 * yy) / det, c2 = (-a12 * xx + a11 * yy) / det;                           \
+    (outv) = (c1 >= -eps && c2 >= -eps && (c1 + c2) <= (1 + eps));                                        \
+  } while (0)
+  for (q = 0; q < np; q++) {
+    double px = xi[q], py = yi[q];
+    int ok = 0;
+    res[q] = NAN;
+    if (last >= 0 && px >= minx[last] && px <= maxx[last] && py >= miny[last] && py <= maxy[last]) {
+      NM_TS_TEST(last, px, py, ok);
+      if (ok) {
+        res[q] = (double)(last + 1);
+        continue;
+      }
+    }
+    if (px != px || py != py || px < gx0 || px > gx1 || py < gy0 || py > gy1) continue;
+    {
+      oc_idx ci = (oc_idx)((px - gx0) / cw), cj = (oc_idx)((py - gy0) / ch), cell, p;
+      if (ci >= ncx) ci = ncx - 1;
+      if (cj >= ncy) cj = ncy - 1;
+      cell = ci + cj * ncx;
+      for (p = cstart[cell]; p < cstart[cell + 1]; p++) {
+        oc_idx tk = clist[p];
+        if (px >= minx[tk] && px <= maxx[tk] && py >= miny[tk] && py <= maxy[tk]) {
+          NM_TS_TEST(tk, px, py, ok);
+          if (ok) {
+            res[q] = (double)(tk + 1);
+            last = tk;
+            break;
+          }
+        }
+      }
+    }
+  }
+#undef NM_TS_TEST
+  free(minx); free(maxx); free(miny); free(maxy); free(cnt); free(cstart); free(clist);
+}
+
+OCB(tsearch) {
+  OV *o;
+  OC_BI_PROLOGUE;
+  oc_nargchk("tsearch", nin, 5, 5);
+  if (in[2]->cls > OC_UINT64 || in[2]->c != 3) oc_error("tsearch: T must be a matrix with 3 columns");
+  if (oc_numel(in[0]) != oc_numel(in[1])) oc_error("tsearch: X and Y must have the same size");
+  if (!oc_dims_match(in[3], in[4])) oc_error("tsearch: XI and YI must have the same size");
+  o = oc_alloc(OC_DOUBLE, oc_numel(in[3]), 1);
+  nm_tsearch_core(in[0]->re, in[1]->re, in[2], in[2]->r, in[3]->re, in[4]->re, oc_numel(in[3]), o->re);
+  out[0] = o;
+}
+
+/* ---------------- inpolygon ---------------- */
+
+OCB(inpolygon) {
+  OV *x, *y, *xv, *yv, *in_, *on_;
+  oc_idx n, np, i, k, j;
+  OC_BI_PROLOGUE;
+  oc_nargchk("inpolygon", nin, 4, 4);
+  x = in[0];
+  y = in[1];
+  xv = in[2];
+  yv = in[3];
+  if (x->cls > OC_UINT64 || y->cls > OC_UINT64 || x->im || y->im || !oc_dims_match(x, y))
+    oc_error("inpolygon: X and Y must be real arrays of the same size");
+  if (xv->cls > OC_UINT64 || yv->cls > OC_UINT64 || xv->im || yv->im || !nm_isvec(xv) || !nm_isvec(yv) || oc_numel(xv) != oc_numel(yv))
+    oc_error("inpolygon: XV and YV must be real vectors of the same size");
+  n = oc_numel(x);
+  np = oc_numel(xv);
+  in_ = oc_alloc(OC_LOGICAL, x->r, x->c);
+  on_ = oc_alloc(OC_LOGICAL, x->r, x->c);
+  oc_copy_dims(in_, x);
+  oc_copy_dims(on_, x);
+  j = np - 1;
+  for (i = 0; i < np; i++) {
+    double xi_ = xv->re[i], yi_ = yv->re[i], xj = xv->re[j], yj = yv->re[j];
+    double dxv = xj - xi_, dyv = yj - yi_;
+    for (k = 0; k < n; k++) {
+      double px = x->re[k], py = y->re[k], distance = dxv * (py - yi_) - (px - xi_) * dyv;
+      int idx1 = (((yi_ <= py && py < yj) || (yj <= py && py < yi_)) && 0 < distance * dyv);
+      int idx2 = (((yi_ <= py && py <= yj) || (yj <= py && py <= yi_)) && ((xi_ <= px && px <= xj) || (xj <= px && px <= xi_)) &&
+                  (0 == distance || !dxv));
+      if (idx1) in_->re[k] = in_->re[k] != 0 ? 0 : 1;
+      if (idx2) on_->re[k] = 1;
+    }
+    j = i;
+  }
+  for (k = 0; k < n; k++)
+    if (on_->re[k] != 0) in_->re[k] = 1;
+  out[0] = in_;
+  if (nout > 1) out[1] = on_;
+  else oc_unref(on_);
+}
+
+/* ---------------- convhull (2-D) ---------------- */
+
+typedef struct {
+  double x, y;
+  oc_idx i;
+} NmPt;
+static int nm_cmp_pt(const void *p, const void *q) {
+  const NmPt *a = (const NmPt *)p, *b = (const NmPt *)q;
+  if (a->x != b->x) return a->x < b->x ? -1 : 1;
+  if (a->y != b->y) return a->y < b->y ? -1 : 1;
+  return a->i < b->i ? -1 : a->i > b->i;
+}
+
+/* Counter-clockwise hull as a closed index list. The start vertex is the lowest x (then lowest y) point;
+ * Octave/Qhull's start vertex is not reproducible, the cyclic order and vertex set are. */
+OCB(convhull) {
+  OV *X, *Y, *H;
+  oc_idx n, i, m = 0, t;
+  NmPt *p;
+  oc_idx *h;
+  OC_BI_PROLOGUE;
+  if (nin < 1 || nin > 4) oc_error("Invalid call to convhull");
+  if (nin == 1 || (nin == 2 && in[1]->cls == OC_CHAR)) {
+    OV *P = in[0];
+    if (P->cls > OC_UINT64 || oc_ndims(P) > 2 || (P->c != 2 && P->c != 3)) oc_error("convhull: X must be a matrix with 2 or 3 columns");
+    if (P->c == 3) oc_error("convhull: 3-D hulls are not supported");
+    n = P->r;
+    p = (NmPt *)oc_malloc(sizeof(NmPt) * (size_t)(n ? n : 1));
+    for (i = 0; i < n; i++) {
+      p[i].x = P->re[i];
+      p[i].y = P->re[i + n];
+      p[i].i = i;
+    }
+  } else {
+    X = in[0];
+    Y = in[1];
+    if (oc_numel(X) != oc_numel(Y)) oc_error("convhull: X and Y must be the same size");
+    if (nin >= 3 && in[2]->cls != OC_CHAR) oc_error("convhull: 3-D hulls are not supported");
+    n = oc_numel(X);
+    p = (NmPt *)oc_malloc(sizeof(NmPt) * (size_t)(n ? n : 1));
+    for (i = 0; i < n; i++) {
+      p[i].x = X->re[i];
+      p[i].y = Y->re[i];
+      p[i].i = i;
+    }
+  }
+  if (n < 3) {
+    free(p);
+    oc_error("convhull: not enough points to build a hull");
+  }
+  qsort(p, (size_t)n, sizeof(NmPt), nm_cmp_pt);
+  h = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(2 * n + 2));
+#define NM_CRS(a, b, c) nm_orient2d(&p[a].x, &p[b].x, &p[c].x)
+  /* Andrew's monotone chain, exact orientation, strictly convex */
+  for (i = 0; i < n; i++) {
+    while (m >= 2 && NM_CRS(h[m - 2], h[m - 1], i) <= 0) m--;
+    h[m++] = i;
+  }
+  for (i = n - 2, t = m + 1; i >= 0; i--) {
+    while (m >= t && NM_CRS(h[m - 2], h[m - 1], i) <= 0) m--;
+    h[m++] = i;
+  }
+#undef NM_CRS
+  /* h[0..m-1] closed polygon (h[m-1] == h[0]) */
+  if (m < 4) {
+    free(p);
+    free(h);
+    oc_error("convhull: points are collinear");
+  }
+  H = oc_alloc(OC_DOUBLE, m, 1);
+  for (i = 0; i < m; i++) H->re[i] = (double)(p[h[i]].i + 1);
+  out[0] = H;
+  if (nout > 1) {
+    double area = 0;
+    for (i = 0; i + 1 < m; i++) area += p[h[i]].x * p[h[i + 1]].y - p[h[i + 1]].x * p[h[i]].y;
+    out[1] = oc_scalar(fabs(area) / 2);
+  }
+  free(p);
+  free(h);
+}
+
+/* ---------------- dsearchn / griddata ---------------- */
+
+OCB(dsearchn) {
+  OV *X, *XI, *idx, *dist = NULL;
+  oc_idx n, m, d, i, k, q;
+  OC_BI_PROLOGUE;
+  if (nin < 2 || nin > 4) oc_error("Invalid call to dsearchn");
+  X = in[0];
+  XI = in[nin == 2 ? 1 : 2];
+  if (X->cls > OC_UINT64 || XI->cls > OC_UINT64) oc_error("dsearchn: X and XI must be numeric");
+  n = X->r;
+  d = X->c;
+  m = XI->r;
+  if (XI->c != d) oc_error("dsearchn: dimensional mismatch");
+  idx = oc_alloc(OC_DOUBLE, m, 1);
+  if (nout > 1) dist = oc_alloc(OC_DOUBLE, m, 1);
+  for (i = 0; i < m; i++) {
+    double best = INFINITY;
+    oc_idx bi = 0;
+    for (k = 0; k < n; k++) {
+      double s = 0;
+      for (q = 0; q < d; q++) {
+        double df = X->re[k + q * n] - XI->re[i + q * m];
+        s += df * df;
+      }
+      if (s < best) {
+        best = s;
+        bi = k;
+      }
+    }
+    idx->re[i] = (double)(bi + 1);
+    if (dist) dist->re[i] = sqrt(best);
+  }
+  out[0] = idx;
+  if (dist) out[1] = dist;
+}
+
+OCB(griddata) {
+  OV *x, *y, *z, *xi, *yi, *Z, *tri;
+  oc_idx n, m, k, i, j;
+  int linear = 1;
+  double *xd, *yd, *zd;
+  OV *meshx = NULL, *meshy = NULL;
+  OC_BI_PROLOGUE;
+  if (nin < 5) oc_error("Invalid call to griddata");
+  if (nin > 6) oc_error("griddata: 3-D interpolation is not supported");
+  x = in[0];
+  y = in[1];
+  z = in[2];
+  xi = in[3];
+  yi = in[4];
+  if (nin == 6) {
+    char *ms;
+    if (oc_isempty(in[5])) linear = 1;
+    else {
+      if (in[5]->cls != OC_CHAR) oc_error("griddata: METHOD must be a string");
+      ms = oc_to_cstr(in[5]);
+      for (i = 0; ms[i]; i++)
+        if (ms[i] >= 'A' && ms[i] <= 'Z') ms[i] = (char)(ms[i] + 32);
+      if (!strcmp(ms, "linear")) linear = 1;
+      else if (!strcmp(ms, "nearest")) linear = 0;
+      else if (!strcmp(ms, "cubic") || !strcmp(ms, "natural")) {
+        char buf[64];
+        snprintf(buf, sizeof buf, "%s", ms);
+        free(ms);
+        oc_error("griddata: \"%s\" interpolation not yet implemented", buf);
+      } else if (!strcmp(ms, "v4")) {
+        free(ms);
+        oc_error("griddata: \"v4\" interpolation is not supported");
+      } else {
+        char buf[64];
+        snprintf(buf, sizeof buf, "%s", ms);
+        free(ms);
+        oc_error("griddata: unknown interpolation METHOD: \"%s\"", buf);
+      }
+      free(ms);
+    }
+  }
+  if (nm_isvec(x) && nm_isvec(y) && oc_numel(y) == z->r && oc_numel(x) == z->c) {
+    /* [x, y] = meshgrid (x, y) */
+    oc_idx nx = oc_numel(x), ny = oc_numel(y);
+    meshx = nm_dmat(ny, nx);
+    meshy = nm_dmat(ny, nx);
+    for (j = 0; j < nx; j++)
+      for (i = 0; i < ny; i++) {
+        meshx->re[i + j * ny] = x->re[j];
+        meshy->re[i + j * ny] = y->re[i];
+      }
+    x = meshx;
+    y = meshy;
+  }
+  if (nm_isvec(x) && nm_isvec(y) && nm_isvec(z)) {
+    if (oc_numel(x) != oc_numel(y) || oc_numel(x) != oc_numel(z)) oc_error("griddata: X, Y, and Z must be vectors of the same length");
+  } else if (!oc_dims_match(x, y) || !oc_dims_match(x, z)) oc_error("griddata: lengths of X, Y must match the columns and rows of Z");
+  n = oc_numel(x);
+  Z = NULL;
+  if ((xi->r == 1 && yi->c == 1) || (xi->c == 1 && yi->r == 1)) {
+    oc_idx nx = oc_numel(xi), ny = oc_numel(yi);
+    OV *gx = nm_dmat(ny, nx), *gy = nm_dmat(ny, nx);
+    for (j = 0; j < nx; j++)
+      for (i = 0; i < ny; i++) {
+        gx->re[i + j * ny] = xi->re[j];
+        gy->re[i + j * ny] = yi->re[i];
+      }
+    xi = gx;
+    yi = gy;
+    Z = gx; /* marks ownership */
+    meshy = meshy ? meshy : NULL;
+    (void)Z;
+  } else {
+    if (!oc_dims_match(xi, yi)) oc_error("griddata: XI and YI must be vectors or matrices of same size");
+    oc_ref(xi);
+    oc_ref(yi);
+  }
+  m = oc_numel(xi);
+  xd = x->re;
+  yd = y->re;
+  zd = z->re;
+  Z = oc_alloc(OC_DOUBLE, xi->r, xi->c);
+  for (k = 0; k < m; k++) Z->re[k] = NAN;
+  tri = nm_delaunay_xy(xd, yd, (int)n);
+  if (linear) {
+    OV *ts = oc_alloc(OC_DOUBLE, m, 1);
+    nm_tsearch_core(xd, yd, tri, tri->r, xi->re, yi->re, m, ts->re);
+    for (k = 0; k < m; k++) {
+      oc_idx t, a, b, c;
+      double x1, x2, x3, y1, y2, y3, z1, z2, z3, nx_, ny_, nz_, nrm, D;
+      if (ts->re[k] != ts->re[k]) continue;
+      t = (oc_idx)ts->re[k] - 1;
+      a = (oc_idx)tri->re[t] - 1;
+      b = (oc_idx)tri->re[t + tri->r] - 1;
+      c = (oc_idx)tri->re[t + 2 * tri->r] - 1;
+      x1 = xd[a]; x2 = xd[b]; x3 = xd[c];
+      y1 = yd[a]; y2 = yd[b]; y3 = yd[c];
+      z1 = zd[a]; z2 = zd[b]; z3 = zd[c];
+      /* N = cross([x2-x1, y2-y1, z2-z1], [x3-x1, y3-y1, z3-z1]) */
+      nx_ = (y2 - y1) * (z3 - z1) - (z2 - z1) * (y3 - y1);
+      ny_ = (z2 - z1) * (x3 - x1) - (x2 - x1) * (z3 - z1);
+      nz_ = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1);
+      nrm = sqrt(nx_ * nx_ + ny_ * ny_ + nz_ * nz_);
+      nx_ /= nrm;
+      ny_ /= nrm;
+      nz_ /= nrm;
+      D = -(nx_ * x1 + ny_ * y1 + nz_ * z1);
+      Z->re[k] = -(nx_ * xi->re[k] + ny_ * yi->re[k] + D) / nz_;
+    }
+    oc_unref(ts);
+  } else {
+    for (k = 0; k < m; k++) {
+      double best = INFINITY;
+      oc_idx bi = 0, q;
+      for (q = 0; q < n; q++) {
+        double dx = xd[q] - xi->re[k], dy = yd[q] - yi->re[k], s = dx * dx + dy * dy;
+        if (s < best) {
+          best = s;
+          bi = q;
+        }
+      }
+      Z->re[k] = zd[bi];
+    }
+  }
+  oc_unref(tri);
+  oc_unref(meshx);
+  oc_unref(meshy);
+  if (nout > 1) {
+    out[0] = xi;
+    out[1] = yi;
+    out[2] = Z;
+    if (nout < 3) oc_unref(Z);
+  } else {
+    out[0] = Z;
+    oc_unref(xi);
+    oc_unref(yi);
+  }
+}
+
+
+/* ---------------- accurate twiddle factors (used by the FFT routines in octrt_lib.c) ---------------- */
+void oc_twiddle(oc_idx k, oc_idx n, double *c, double *s) {
+  oc_idx kk = k % n, q, rn, g, a, b;
+  double cc, ss;
+  if (kk < 0) kk += n;
+  g = kk, a = n;
+  while (a) { b = g % a; g = a; a = b; } /* gcd(kk, n) */
+  if (g > 1) { kk /= g; n /= g; }
+  q = (4 * kk) / n;
+  rn = 4 * kk - q * n; /* remainder in units of n: angle within the quadrant = (pi/2) * rn / n */
+  if (rn == 0) { cc = 1; ss = 0; }
+  else if (2 * rn == n) { cc = 0.70710678118654752440; ss = cc; }
+  else if (3 * rn == n) { cc = 0.86602540378443864676; ss = 0.5; }
+  else if (3 * rn == 2 * n) { cc = 0.5; ss = 0.86602540378443864676; }
+  else if (2 * rn < n) {
+    double ang = 1.57079632679489661923 * (double)rn / (double)n;
+    cc = cos(ang);
+    ss = sin(ang);
+  } else {
+    double ang = 1.57079632679489661923 * (double)(n - rn) / (double)n;
+    cc = sin(ang);
+    ss = cos(ang);
+  }
+  switch ((int)q) {
+  case 0: *c = cc; *s = ss; break;
+  case 1: *c = -ss; *s = cc; break;
+  case 2: *c = -cc; *s = -ss; break;
+  default: *c = ss; *s = -cc; break;
+  }
+}/* ================================================================== */
+/* hist, gradient, cumtrapz, quantile, prctile                         */
+/* ================================================================== */
+
+/* default dimension: first non-singleton, else 1 (0-based) */
+static int nm_defdim(const oc_idx *d, int nd) {
+  int k;
+  for (k = 0; k < nd; k++)
+    if (d[k] != 1) return k;
+  return 0;
+}
+
+OCB(hist) {
+  OV *y, *xarg = NULL, *normv = NULL, *x, *freq, *nn;
+  oc_idx ny, ncol, n, i, j, k, nb = 0;
+  double minv = 0, maxv = 0, *xc, *cut;
+  int have_fin = 0, equal_spacing = 1, arg_is_vector;
+  double *yd;
+  OC_BI_PROLOGUE;
+  if (nin < 1) oc_error("Invalid call to hist");
+  y = in[0];
+  if (y->cls > OC_UINT64 || y->im) oc_error("hist: Y must be real-valued");
+  arg_is_vector = nm_isvec(y) || oc_numel(y) == 1;
+  {
+    OV *fy = oc_sp_full(y);
+    ny = arg_is_vector ? oc_numel(fy) : fy->r;
+    ncol = arg_is_vector ? 1 : (oc_numel(fy) / (fy->r ? fy->r : 1));
+    yd = (double *)oc_malloc(sizeof(double) * (size_t)(oc_numel(fy) ? oc_numel(fy) : 1));
+    memcpy(yd, fy->re, sizeof(double) * (size_t)oc_numel(fy));
+    oc_unref(fy);
+  }
+  for (k = 0; k < ny * ncol; k++)
+    if (isfinite(yd[k])) {
+      if (!have_fin) {
+        minv = maxv = yd[k];
+        have_fin = 1;
+      } else {
+        if (yd[k] < minv) minv = yd[k];
+        if (yd[k] > maxv) maxv = yd[k];
+      }
+    }
+  if (nin >= 2 && in[1]->cls != OC_CHAR) {
+    xarg = in[1];
+    if (xarg->cls > OC_UINT64 || xarg->im) {
+      free(yd);
+      oc_error("hist: bin specification must be a numeric scalar or vector");
+    }
+  }
+  if (!xarg || oc_numel(xarg) == 1) {
+    double nv = 10;
+    if (xarg) {
+      nv = trunc(xarg->re[0]);
+      if (nv <= 0) {
+        free(yd);
+        oc_error("hist: number of bins NBINS must be positive");
+      }
+    }
+    n = (oc_idx)nv;
+    xc = (double *)oc_malloc(sizeof(double) * (size_t)n);
+    if (minv != maxv && (maxv - minv) > 20 * DBL_EPSILON) {
+      for (i = 0; i < n; i++) xc[i] = ((maxv - minv) * (double)(1 + 2 * i) + 2.0 * (double)n * minv) / (2.0 * (double)n);
+    } else {
+      double lo = -floor((double)(n - 1) / 2.0);
+      for (i = 0; i < n; i++) xc[i] = (lo + (double)i) + minv;
+    }
+  } else if (nm_isvec(xarg)) {
+    n = oc_numel(xarg);
+    xc = (double *)oc_malloc(sizeof(double) * (size_t)n);
+    for (i = 0; i < n; i++) xc[i] = xarg->re[i];
+    {
+      double mx = 0, d0 = n > 1 ? xc[1] - xc[0] : 0;
+      int anyd = 0;
+      for (i = 0; i < n; i++)
+        if (fabs(xc[i]) > mx) mx = fabs(xc[i]);
+      for (i = 1; i + 1 < n; i++)
+        if (fabs((xc[i + 1] - xc[i]) - d0) > nextafter(mx, INFINITY) - mx) anyd = 1;
+      equal_spacing = !anyd;
+    }
+    {
+      int sorted = 1;
+      for (i = 1; i < n; i++)
+        if (xc[i] < xc[i - 1]) sorted = 0;
+      if (!sorted) {
+        oc_warning("hist: bin values X not sorted on input");
+        qsort(xc, (size_t)n, sizeof(double), nm_cmp_dbl);
+      }
+    }
+  } else {
+    free(yd);
+    oc_error("hist: bin specification must be a scalar or vector");
+  }
+  if (xarg && nin > 2 && in[2]->cls != OC_CHAR) {
+    normv = in[2];
+    if (normv->cls > OC_UINT64) {
+      free(yd); free(xc);
+      oc_error("hist: NORM must be a numeric constant > 0");
+    }
+    for (i = 0; i < oc_numel(normv); i++)
+      if (!(normv->re[i] > 0)) {
+        free(yd); free(xc);
+        oc_error("hist: NORM must be a numeric constant > 0");
+      }
+    if (!(oc_numel(normv) == 1 || oc_numel(normv) == ncol)) {
+      free(yd); free(xc);
+      oc_error("hist: NORM must be scalar or vector of length 'columns (Y)'");
+    }
+  }
+  if (nout == 0) {
+    free(yd); free(xc);
+    oc_error("hist: plotting is not available; call with output arguments");
+  }
+  cut = (double *)oc_malloc(sizeof(double) * (size_t)(n > 1 ? n - 1 : 1));
+  for (i = 0; i + 1 < n; i++) cut[i] = (xc[i] + xc[i + 1]) / 2;
+  freq = oc_alloc(OC_DOUBLE, n, ncol);
+  nb = n;
+  for (j = 0; j < ncol; j++) {
+    double *yj = yd + j * ny;
+    double *fr = freq->re + j * nb;
+    oc_idx nonnan = 0;
+    for (k = 0; k < ny; k++)
+      if (yj[k] == yj[k]) nonnan++;
+    if (n < 11 * (1 + (!equal_spacing))) {
+      double *chist = (double *)oc_calloc((size_t)(n + 1), sizeof(double));
+      for (i = 0; i + 1 < n; i++) {
+        oc_idx c = 0;
+        for (k = 0; k < ny; k++)
+          if (yj[k] <= cut[i]) c++;
+        chist[i + 1] = (double)c;
+      }
+      chist[n] = (double)nonnan;
+      for (i = 0; i < n; i++) fr[i] = chist[i + 1] - chist[i];
+      free(chist);
+    } else if (equal_spacing) {
+      double d = n < 3 ? 1 : (xc[n - 1] - xc[0]) / (double)(n - 1);
+      oc_idx cutlen = n - 1;
+      for (k = 0; k < ny; k++) {
+        double v;
+        if (yj[k] != yj[k]) continue;
+        v = ceil((yj[k] - cut[0]) / d);
+        v = v < 0 ? 0 : v;
+        v = v > (double)cutlen ? (double)cutlen : v;
+        fr[(oc_idx)v] += 1;
+      }
+    } else {
+      for (k = 0; k < ny; k++) {
+        oc_idx lo = 0, hi = n - 1, id, at;
+        double v = yj[k];
+        if (v != v) continue;
+        while (lo < hi) {
+          oc_idx mid = (lo + hi) / 2;
+          if (v < cut[mid]) hi = mid;
+          else lo = mid + 1;
+        }
+        id = lo; /* count of cutoffs <= v */
+        at = id < 1 ? 0 : id - 1;
+        id = 1 + id - (n > 1 && cut[at < n - 1 ? at : n - 2] == v ? 1 : 0);
+        fr[id - 1] += 1;
+      }
+    }
+    if (normv) {
+      double nv = normv->re[oc_numel(normv) == 1 ? 0 : j];
+      for (i = 0; i < n; i++) fr[i] = fr[i] * (nv / (double)nonnan);
+    }
+  }
+  if (arg_is_vector) {
+    nn = oc_alloc(OC_DOUBLE, 1, n);
+    memcpy(nn->re, freq->re, sizeof(double) * (size_t)n);
+    out[0] = nn;
+    if (nout > 1) {
+      OV *xo = oc_alloc(OC_DOUBLE, 1, n);
+      memcpy(xo->re, xc, sizeof(double) * (size_t)n);
+      out[1] = xo;
+    }
+    oc_unref(freq);
+  } else {
+    out[0] = freq;
+    if (nout > 1) {
+      OV *xo = oc_alloc(OC_DOUBLE, n, 1);
+      memcpy(xo->re, xc, sizeof(double) * (size_t)n);
+      out[1] = xo;
+    }
+  }
+  (void)x;
+  free(yd); free(xc); free(cut);
+}
+
+/* ---------------- gradient ---------------- */
+
+OCB(gradient) {
+  OV *m, *o;
+  oc_idx dims[OC_MAXDIMS], len, stride, outer, i, j, k;
+  int nd, i_out, nsp = nin - 1, transposed = 0;
+  double **sp = NULL;
+  oc_idx *splen = NULL;
+  OC_BI_PROLOGUE;
+  if (nin < 1) oc_error("Invalid call to gradient");
+  m = in[0];
+  if (m->cls == OC_FUNC || m->cls == OC_CHAR) oc_error("gradient: function handle form is not supported");
+  if (m->cls != OC_DOUBLE && m->cls != OC_SINGLE) oc_error("gradient: M must be a floating point vector or array");
+  if (m->im) oc_error("gradient: complex arrays are not supported");
+  nd = nm_shape(m, dims, 2);
+  if (nm_isvec(m) && oc_ndims(m) == 2) {
+    transposed = m->c == 1;
+    if (transposed) {
+      dims[0] = 1;
+      dims[1] = m->r;
+    }
+  }
+  if (nsp > 0 && nsp != 1 && nsp != nd) oc_error("Invalid call to gradient");
+  /* output i differentiates along dimension perm[i]: 2, 1, 3, 4, ... */
+  sp = (double **)oc_calloc((size_t)(nd + 1), sizeof(double *));
+  splen = (oc_idx *)oc_calloc((size_t)(nd + 1), sizeof(oc_idx));
+  {
+    int q;
+    for (q = 0; q < nd; q++) {
+      int dimidx = q == 0 ? 1 : (q == 1 ? 0 : q);
+      oc_idx L = dims[dimidx], t;
+      double *dd = (double *)oc_malloc(sizeof(double) * (size_t)(L > 1 ? L - 1 : 1));
+      OV *arg = nsp == 0 ? NULL : (nsp == 1 ? (q == 0 ? in[1] : in[1]) : in[1 + q]);
+      if (!arg) {
+        for (t = 0; t + 1 < L; t++) dd[t] = 1;
+      } else if (oc_numel(arg) == 1) {
+        for (t = 0; t + 1 < L; t++) dd[t] = arg->re[0] * 1.0;
+      } else {
+        if (nsp == 1 && q > 0) {
+          for (t = 0; t + 1 < L; t++) dd[t] = 1;
+        } else {
+          if (oc_numel(arg) != L) {
+            free(dd);
+            oc_error("gradient: spacing vector length must match the dimension of M");
+          }
+          for (t = 0; t + 1 < L; t++) dd[t] = arg->re[t + 1] - arg->re[t];
+        }
+      }
+      sp[q] = dd;
+      splen[q] = L;
+    }
+  }
+  for (i_out = 0; i_out < nout || i_out < 1; i_out++) {
+    int dim, q = i_out;
+    double *d;
+    if (q >= nd) {
+      /* beyond the dimensions: Octave errors */
+      oc_error("gradient: number of outputs exceeds the number of dimensions");
+    }
+    dim = q == 0 ? 1 : (q == 1 ? 0 : q);
+    d = sp[q];
+    len = dims[dim];
+    stride = 1;
+    for (k = 0; k < dim; k++) stride *= dims[k];
+    outer = 1;
+    for (k = dim + 1; k < nd; k++) outer *= dims[k];
+    o = nm_alloc_dims((oc_class)m->cls, nd, dims);
+    if (transposed) {
+      o->r = 1;
+      o->c = oc_numel(m);
+    }
+    for (j = 0; j < outer; j++)
+      for (i = 0; i < stride; i++) {
+        oc_idx base = i + j * stride * len;
+        const double *a = m->re + base;
+        double *y = o->re + base;
+        if (len > 1) {
+          y[0] = (a[stride] - a[0]) / d[0];
+          y[(len - 1) * stride] = a[(len - 1) * stride] / d[len - 2] - a[(len - 2) * stride] / d[len - 2];
+        }
+        for (k = 1; k + 1 < len; k++) y[k * stride] = (a[(k + 1) * stride] - a[(k - 1) * stride]) / (d[k - 1] + d[k]);
+      }
+    if (transposed) {
+      o->r = m->r;
+      o->c = 1;
+    }
+    out[i_out] = o;
+  }
+  {
+    int q;
+    for (q = 0; q < nd; q++) free(sp[q]);
+  }
+  free(sp);
+  free(splen);
+}
+
+/* ---------------- cumtrapz ---------------- */
+
+OCB(cumtrapz) {
+  OV *x = NULL, *y, *o;
+  int have_xy = 0, have_dim = 0, dim = 0, nd;
+  oc_idx d[OC_MAXDIMS], n, stride, outer, i, j, k;
+  OC_BI_PROLOGUE;
+  if (nin < 1 || nin > 3) oc_error("Invalid call to cumtrapz");
+  if (nin == 3) {
+    x = in[0];
+    y = in[1];
+    have_xy = have_dim = 1;
+  } else if (nin == 2) {
+    if (oc_numel(in[1]) == 1 && oc_numel(in[0]) != 1) {
+      y = in[0];
+      have_dim = 1;
+    } else {
+      x = in[0];
+      y = in[1];
+      have_xy = 1;
+    }
+  } else y = in[0];
+  nm_req_real_num(y, "cumtrapz");
+  nd = nm_shape(y, d, 2);
+  if (have_dim) {
+    double dv = oc_to_double(in[nin - 1], "cumtrapz");
+    if (!(dv == floor(dv)) || !(1 <= dv && dv <= nd)) oc_error("trapz: DIM must be an integer and a valid dimension");
+    dim = (int)dv - 1;
+  } else dim = nm_defdim(d, nd);
+  n = d[dim];
+  stride = 1;
+  for (k = 0; k < dim; k++) stride *= d[k];
+  outer = 1;
+  for (k = dim + 1; k < nd; k++) outer *= d[k];
+  if (have_xy) {
+    nm_req_real_num(x, "cumtrapz");
+    if (oc_numel(x) != 1) {
+      if (nm_isvec(x)) {
+        if (oc_numel(x) != n) oc_error("cumtrapz: length of X and length of Y along DIM must match");
+      } else if (!oc_dims_match(x, y)) oc_error("cumtrapz: X and Y must have same shape");
+    }
+  }
+  o = nm_alloc_dims(OC_DOUBLE, nd, d);
+  for (j = 0; j < outer; j++)
+    for (i = 0; i < stride; i++) {
+      oc_idx base = i + j * stride * n;
+      double acc = 0;
+      o->re[base] = 0;
+      for (k = 1; k < n; k++) {
+        double t = y->re[base + k * stride] + y->re[base + (k - 1) * stride], term;
+        if (!have_xy) term = t;
+        else if (oc_numel(x) == 1) term = t;
+        else if (nm_isvec(x)) term = (x->re[k] - x->re[k - 1]) * t;
+        else term = (x->re[base + k * stride] - x->re[base + (k - 1) * stride]) * t;
+        acc += term;
+        if (!have_xy) o->re[base + k * stride] = 0.5 * acc;
+        else if (oc_numel(x) == 1) o->re[base + k * stride] = x->re[0] * 0.5 * acc;
+        else o->re[base + k * stride] = 0.5 * acc;
+      }
+    }
+  out[0] = o;
+}
+
+/* ---------------- quantile / prctile ---------------- */
+
+static void nm_quantile_fiber(const double *sorted, oc_idx nrows, oc_idx m, const double *p, oc_idx np, int method, double *res) {
+  oc_idx q;
+  for (q = 0; q < np; q++) {
+    double pv = p[q], val;
+    if (nrows == 1) {
+      res[q] = sorted[0];
+      continue;
+    }
+    if (method >= 1 && method <= 3) {
+      double t;
+      oc_idx idx;
+      if (method == 1) {
+        t = ceil(pv * (double)m);
+        if (t < 1) t = 1;
+        idx = (oc_idx)t;
+        val = sorted[idx - 1];
+      } else if (method == 2) {
+        double pp = pv * (double)m, lr = ceil(pp), rl = floor(pp + 1);
+        if (lr < 1) lr = 1;
+        if (rl > (double)m) rl = (double)m;
+        val = (sorted[(oc_idx)lr - 1] + sorted[(oc_idx)rl - 1]) / 2;
+      } else {
+        t = pv * (double)m;
+        if (t < 1) t = 1;
+        t = rint(t);
+        val = sorted[(oc_idx)t - 1];
+      }
+    } else {
+      double pp, pi_, pr, lo, hi;
+      switch (method) {
+      case 4: pp = pv * (double)m; break;
+      case 5: pp = pv * (double)m + 0.5; break;
+      case 6: pp = pv * (double)(m + 1); break;
+      case 7: pp = pv * (double)(m - 1) + 1; break;
+      case 8: pp = pv * ((double)m + 1.0 / 3.0) + 1.0 / 3.0; break;
+      default: pp = pv * ((double)m + 0.25) + 0.375; break;
+      }
+      pi_ = fmax(fmin(floor(pp), (double)(m - 1)), 1);
+      pr = fmax(fmin(pp - pi_, 1), 0);
+      lo = sorted[(oc_idx)pi_ - 1];
+      hi = (m == 1 && (oc_idx)pi_ == 1) ? sorted[0] : sorted[(oc_idx)pi_];
+      if (m == 1) hi = lo;
+      val = (1 - pr) * lo + pr * hi;
+    }
+    res[q] = val;
+  }
+}
+
+static OV *nm_quantile_impl(const char *fn, OV *x, double *p, oc_idx np, int have_dim, double dimv, int method, int prow) {
+  oc_idx d[OC_MAXDIMS], len, stride, outer, i, j, k, od[OC_MAXDIMS];
+  int nd, dim;
+  OV *o;
+  double *buf, *res;
+  nm_req_real_num(x, fn);
+  nd = nm_shape(x, d, 2);
+  if (!have_dim) dim = nm_defdim(d, nd);
+  else {
+    if (!(dimv == floor(dimv) && dimv > 0)) oc_error("quantile: DIM must be a positive integer");
+    dim = (int)dimv - 1;
+    if (dim >= nd) {
+      for (k = nd; k <= dim; k++) d[k] = 1;
+      nd = dim + 1;
+    }
+  }
+  if (oc_numel(x) == 0) {
+    oc_idx sz[OC_MAXDIMS];
+    for (k = 0; k < nd; k++) sz[k] = d[k];
+    if (!have_dim && nd == 2 && (d[0] <= 1 && d[1] <= 1)) {
+      sz[0] = prow ? 1 : np;
+      sz[1] = prow ? np : 1;
+    } else sz[dim] = np;
+    for (k = 0; k < nd; k++)
+      if (k != dim && sz[k] == 0 && have_dim && k >= 2) sz[k] = 1;
+    o = nm_alloc_dims(OC_DOUBLE, nd, sz);
+    for (k = 0; k < oc_numel(o); k++) o->re[k] = NAN;
+    return o;
+  }
+  len = d[dim];
+  stride = 1;
+  for (k = 0; k < dim; k++) stride *= d[k];
+  outer = 1;
+  for (k = dim + 1; k < nd; k++) outer *= d[k];
+  for (k = 0; k < nd; k++) od[k] = d[k];
+  od[dim] = np;
+  o = nm_alloc_dims(OC_DOUBLE, nd, od);
+  buf = (double *)oc_malloc(sizeof(double) * (size_t)(len ? len : 1));
+  res = (double *)oc_malloc(sizeof(double) * (size_t)(np ? np : 1));
+  for (j = 0; j < outer; j++)
+    for (i = 0; i < stride; i++) {
+      oc_idx base = i + j * stride * len, m = 0, obase = i + j * stride * np;
+      for (k = 0; k < len; k++) buf[k] = x->re[base + k * stride];
+      qsort(buf, (size_t)len, sizeof(double), nm_nth_cmp);
+      for (k = 0; k < len; k++)
+        if (buf[k] == buf[k]) m++;
+      nm_quantile_fiber(buf, len, m, p, np, method, res);
+      for (k = 0; k < np; k++) o->re[obase + k * stride] = res[k];
+    }
+  free(buf);
+  free(res);
+  /* a vector result takes the orientation of P (Octave quirk) */
+  if (oc_ndims(o) == 2 && (o->r == 1 || o->c == 1) && oc_numel(o) > 1 && np > 1) {
+    if (prow) {
+      o->c = oc_numel(o);
+      o->r = 1;
+    } else {
+      o->r = oc_numel(o);
+      o->c = 1;
+    }
+  }
+  return o;
+}
+
+static void nm_quantile_args(const char *fn, int is_pct, int nin, OV **in, OV **out) {
+  OV *x, *pv = NULL;
+  double *p;
+  oc_idx np, i;
+  int have_dim = 0, method = 5, prow = 1;
+  double dimv = 0;
+  if (nin < 1 || nin > 4) oc_error("Invalid call to %s", fn);
+  x = in[0];
+  if (x->cls > OC_UINT64 || x->cls == OC_CHAR) oc_error("%s: X must be a numeric array", fn);
+  if (nin >= 2 && !oc_isempty(in[1])) pv = in[1];
+  if (nin >= 3 && !oc_isempty(in[2])) {
+    have_dim = 1;
+    dimv = oc_to_double(in[2], fn);
+  }
+  if (nin >= 4) method = (int)oc_to_double(in[3], fn);
+  if (!pv) {
+    np = 5;
+    p = (double *)oc_malloc(sizeof(double) * 5);
+    for (i = 0; i < 5; i++) p[i] = 0.25 * (double)i;
+    prow = 1;
+  } else {
+    if (pv->cls > OC_UINT64 || !(nm_isvec(pv) || oc_numel(pv) == 1)) oc_error("%s: P must be a numeric vector", fn);
+    np = oc_numel(pv);
+    p = (double *)oc_malloc(sizeof(double) * (size_t)np);
+    for (i = 0; i < np; i++) p[i] = pv->re[i];
+    prow = pv->r == 1;
+    if (is_pct) {
+      for (i = 0; i < np; i++)
+        if (p[i] < 0 || p[i] > 100) {
+          free(p);
+          oc_error("prctile: P values must range from 0 to 100");
+        }
+      for (i = 0; i < np; i++) p[i] /= 100;
+    } else if (np == 1 && p[0] == floor(p[0]) && p[0] > 1) {
+      oc_idx nq = (oc_idx)p[0];
+      double den = p[0] + 1;
+      free(p);
+      p = (double *)oc_malloc(sizeof(double) * (size_t)nq);
+      for (i = 0; i < nq; i++) p[i] = (double)(i + 1) / den;
+      np = nq;
+      prow = 1;
+    } else {
+      for (i = 0; i < np; i++)
+        if (p[i] < 0 || p[i] > 1) {
+          free(p);
+          oc_error("quantile: P values must range from 0 to 1, unless specifying N evenly spaced cumulative probabilities");
+        }
+    }
+  }
+  if (method < 1 || method > 9) {
+    free(p);
+    oc_error("quantile: Unknown METHOD, '%d'", method);
+  }
+  out[0] = nm_quantile_impl(fn, x, p, np, have_dim, dimv, method, prow);
+  free(p);
+}
+OCB(quantile) { OC_BI_PROLOGUE; nm_quantile_args("quantile", 0, nin, in, out); }
+OCB(prctile) { OC_BI_PROLOGUE; nm_quantile_args("prctile", 1, nin, in, out); }
+
+
+/* trapz (declared in builtins.def; the old octrt_lib.c version mishandled trapz (x, dim)) */
+OCB(trapz) {
+  OV *x = NULL, *y, *o;
+  int have_xy = 0, have_dim = 0, dim = 0, nd;
+  oc_idx d[OC_MAXDIMS], od[OC_MAXDIMS], n, stride, outer, i, j, k;
+  OC_BI_PROLOGUE;
+  if (nin < 1 || nin > 3) oc_error("Invalid call to trapz");
+  if (nin == 3) {
+    x = in[0];
+    y = in[1];
+    have_xy = have_dim = 1;
+  } else if (nin == 2) {
+    if (oc_numel(in[1]) == 1 && oc_numel(in[0]) != 1) {
+      y = in[0];
+      have_dim = 1;
+    } else {
+      x = in[0];
+      y = in[1];
+      have_xy = 1;
+    }
+  } else y = in[0];
+  nm_req_real_num(y, "trapz");
+  nd = nm_shape(y, d, 2);
+  if (have_dim) {
+    double dv = oc_to_double(in[nin - 1], "trapz");
+    if (!(dv == floor(dv)) || !(1 <= dv && dv <= nd)) oc_error("trapz: DIM must be an integer and a valid dimension");
+    dim = (int)dv - 1;
+  } else dim = nm_defdim(d, nd);
+  n = d[dim];
+  stride = 1;
+  for (k = 0; k < dim; k++) stride *= d[k];
+  outer = 1;
+  for (k = dim + 1; k < nd; k++) outer *= d[k];
+  if (have_xy) {
+    nm_req_real_num(x, "trapz");
+    if (oc_numel(x) != 1) {
+      if (nm_isvec(x)) {
+        if (oc_numel(x) != n) oc_error("trapz: length of X and length of Y along DIM must match");
+      } else if (!oc_dims_match(x, y)) oc_error("trapz: X and Y must have same shape");
+    }
+  }
+  for (k = 0; k < nd; k++) od[k] = d[k];
+  od[dim] = 1;
+  o = nm_alloc_dims(OC_DOUBLE, nd, od);
+  for (j = 0; j < outer; j++)
+    for (i = 0; i < stride; i++) {
+      oc_idx base = i + j * stride * n;
+      double acc = 0;
+      for (k = 1; k < n; k++) {
+        double t = y->re[base + k * stride] + y->re[base + (k - 1) * stride];
+        if (have_xy && oc_numel(x) != 1) {
+          if (nm_isvec(x)) t = (x->re[k] - x->re[k - 1]) * t;
+          else t = (x->re[base + k * stride] - x->re[base + (k - 1) * stride]) * t;
+        }
+        acc += t;
+      }
+      if (n < 2) acc = 0;
+      o->re[i + j * stride] = (have_xy && oc_numel(x) == 1) ? x->re[0] * 0.5 * acc : 0.5 * acc;
+    }
+  out[0] = o;
+}
