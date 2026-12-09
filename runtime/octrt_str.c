@@ -648,6 +648,7 @@ OCB(num2cell) {
   if (nin < 1) oc_error("Invalid call to num2cell");
   x = in[0];
   c = oc_cell_new(x->r, x->c);
+  oc_copy_dims(c, x);
   n = oc_numel(x);
   for (i = 0; i < n; i++) {
     OV *e;

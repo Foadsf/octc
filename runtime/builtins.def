@@ -121,6 +121,7 @@ OC_BUILTIN(postpad)
 OC_BUILTIN(prepad)
 OC_BUILTIN(squeeze)
 OC_BUILTIN(permute)
+OC_BUILTIN(ipermute)
 OC_BUILTIN(vec)
 
 /* ===== octrt_lib.c : elementwise math ===== */

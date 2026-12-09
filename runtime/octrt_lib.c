@@ -735,7 +735,7 @@ OCB(reshape) {
 
 /* Concatenate along dimension d (1-based) with N-D shapes. Empty [] arguments
  * are skipped; the others must agree in every dimension except d. */
-static OV *lb_cat_nd(int d, int n, OV **v) {
+OV *oc_cat_nd(int d, int n, OV **v) {
   oc_idx D[OC_MAXDIMS], xd[OC_MAXDIMS], before = 1, after = 1, tot, Dc = 1, off = 0;
   int k, q, first = -1, nd = 2, cls = OC_DOUBLE, cplx = 0, anycell = 0, anychar = 0, anyint = -1, allbool = 1, single = 0;
   OV *res;
@@ -816,7 +816,7 @@ OCB(cat) {
     if (d == 1 && !nd3) { out[0] = oc_vertcat(nin - 1, in + 1); return; }
     if (d == 2 && !nd3) { out[0] = oc_horzcat(nin - 1, in + 1); return; }
   }
-  out[0] = lb_cat_nd(d, nin - 1, in + 1);
+  out[0] = oc_cat_nd(d, nin - 1, in + 1);
 }
 OCB(horzcat) { OC_BI_PROLOGUE; out[0] = nin ? oc_horzcat(nin, in) : oc_empty(); }
 OCB(vertcat) { OC_BI_PROLOGUE; out[0] = nin ? oc_vertcat(nin, in) : oc_empty(); }
@@ -1001,11 +1001,92 @@ static OV *lb_flip(OV *x, int dim) {
 }
 OCB(fliplr) { OC_BI_PROLOGUE; oc_nargchk("fliplr", nin, 1, 1); out[0] = lb_flip(in[0], 2); }
 OCB(flipud) { OC_BI_PROLOGUE; oc_nargchk("flipud", nin, 1, 1); out[0] = lb_flip(in[0], 1); }
+/* Run a column-wise builtin along dimension dim (>= 2) of an N-D array: move dim
+ * to the front, view the rest as columns, call f with args[0] = that matrix and
+ * args[dimslot] = 1, then restore every output's shape (its first extent may
+ * differ, e.g. diff) and the dimension order. Returns 0 when not applicable. */
+static OV *lb_permute_by(OV *x, const int *perm, int np) {
+  OV *pv = lb_dmat(1, np), *a[2], *o[1] = {NULL};
+  int k;
+  for (k = 0; k < np; k++) pv->re[k] = perm[k] + 1;
+  a[0] = x;
+  a[1] = pv;
+  oc_bi_permute(NULL, 2, a, 1, o);
+  oc_unref(pv);
+  return o[0];
+}
+static int lb_along(oc_fn f, OV *x, int dim, int nargs, OV **args, int dimslot, int nout, OV **out) {
+  oc_idx d[OC_MAXDIMS], pd[OC_MAXDIMS], L, rest = 1;
+  int nd = oc_get_dims(x, d), np, k, j, perm[OC_MAXDIMS], inv[OC_MAXDIMS], no;
+  OV *xp, *x2, *one;
+  if (nd <= 2 || dim < 2 || dim > OC_MAXDIMS) return 0;
+  np = nd > dim ? nd : dim;
+  perm[0] = dim - 1;
+  for (k = 1, j = 0; j < np; j++)
+    if (j != dim - 1) perm[k++] = j;
+  for (k = 0; k < np; k++) {
+    inv[perm[k]] = k;
+    pd[k] = d[perm[k]];
+    if (k) rest *= pd[k];
+  }
+  L = pd[0];
+  xp = lb_permute_by(x, perm, np);
+  x2 = oc_reshape(xp, L, rest);
+  oc_unref(xp);
+  one = oc_scalar(1);
+  args[0] = x2;
+  args[dimslot] = one;
+  f(NULL, nargs, args, nout, out);
+  oc_unref(x2);
+  oc_unref(one);
+  no = nout > 0 ? nout : 1;
+  for (k = 0; k < no; k++) {
+    OV *o = out[k], *t;
+    oc_idx qd[OC_MAXDIMS];
+    int q;
+    if (!o || o->c != rest || o->cls > OC_UINT64 + 2) continue;
+    for (q = 0; q < np; q++) qd[q] = pd[q];
+    qd[0] = o->r;
+    t = oc_copy(o);
+    oc_set_dims(t, np, qd);
+    oc_unref(o);
+    out[k] = lb_permute_by(t, inv, np);
+    oc_unref(t);
+  }
+  return 1;
+}
+
+OCB(ipermute) {
+  OV *p, *a[2];
+  int k, np, inv[OC_MAXDIMS], seen[OC_MAXDIMS] = {0};
+  OC_BI_PROLOGUE;
+  oc_nargchk("ipermute", nin, 2, 2);
+  p = in[1];
+  lb_req_num(p, "ipermute");
+  np = (int)oc_numel(p);
+  if (np > OC_MAXDIMS) oc_error("ipermute: PERM is not a valid permutation vector");
+  for (k = 0; k < np; k++) {
+    double q = p->re[k];
+    if (q != floor(q) || q < 1 || q > np || seen[(int)q - 1]) oc_error("ipermute: PERM is not a valid permutation vector");
+    seen[(int)q - 1] = 1;
+    inv[(int)q - 1] = k;
+  }
+  a[0] = in[0];
+  a[1] = lb_dmat(1, np);
+  for (k = 0; k < np; k++) a[1]->re[k] = inv[k] + 1;
+  oc_bi_permute(NULL, 2, a, nout, out);
+  oc_unref(a[1]);
+}
+
 OCB(flip) {
   int d;
   OC_BI_PROLOGUE;
   oc_nargchk("flip", nin, 1, 2);
   d = nin > 1 ? lb_getdim(in[1], "flip") : lb_defdim(in[0]);
+  if (oc_ndims(in[0]) > 2 && d >= 2) {
+    OV *a[2];
+    if (lb_along(oc_bi_flip, in[0], d, 2, a, 1, 1, out)) return;
+  }
   out[0] = lb_flip(in[0], d);
 }
 
@@ -1052,6 +1133,41 @@ OCB(circshift) {
   n = in[1];
   lb_req_num(n, "circshift");
   if (oc_numel(x) == 0) { out[0] = oc_ref(x); return; }
+  if (oc_ndims(x) > 2) {
+    if (nin == 3) {
+      int d = lb_getdim(in[2], "circshift");
+      if (d >= 2) {
+        OV *a[3];
+        a[1] = n;
+        if (lb_along(oc_bi_circshift, x, d, 3, a, 2, 1, out)) return;
+      }
+    } else if (oc_numel(n) >= 2) {
+      /* shift each dimension in turn */
+      OV *cur = oc_ref(x);
+      oc_idx q;
+      for (q = 0; q < oc_numel(n); q++) {
+        OV *a[3], *o[1] = {NULL};
+        if (n->re[q] == 0) continue;
+        a[0] = cur;
+        a[1] = oc_scalar(n->re[q]);
+        a[2] = oc_scalar((double)(q + 1));
+        oc_bi_circshift(NULL, 3, a, 1, o);
+        oc_unref(a[1]);
+        oc_unref(a[2]);
+        oc_unref(cur);
+        cur = o[0];
+      }
+      out[0] = cur;
+      return;
+    } else {
+      int d = lb_defdim(x);
+      if (d >= 2) {
+        OV *a[3];
+        a[1] = n;
+        if (lb_along(oc_bi_circshift, x, d, 3, a, 2, 1, out)) return;
+      }
+    }
+  }
   if (nin == 3) {
     int d = lb_getdim(in[2], "circshift");
     oc_idx s = (oc_idx)lb_scal(n, "circshift");
@@ -1595,6 +1711,18 @@ static OV *lb_map2(const char *fn, OV *a, OV *b, lb_rf2 f, int outmode) {
   lb_req_num(a, fn);
   lb_req_num(b, fn);
   if (a->im || b->im) oc_error("%s: not defined for complex numbers", fn);
+  {
+    oc_idx D[OC_MAXDIMS];
+    OV *ea = a, *eb = b;
+    int nd = oc_bcast_nd(fn, &ea, &eb, D);
+    if (nd) {
+      o = lb_map2(fn, ea, eb, f, outmode);
+      oc_unref(ea);
+      oc_unref(eb);
+      oc_set_dims(o, nd, D);
+      return o;
+    }
+  }
   lb_bdims(fn, a, b, &r, &c);
   cls = outmode == 1 ? OC_LOGICAL : outmode == 2 ? OC_DOUBLE : lb_rescls(a, b);
   if (oc_isint_cls(a->cls) && oc_isint_cls(b->cls) && a->cls != b->cls && outmode == 0)
@@ -1739,6 +1867,20 @@ OCB(complex) {
   b = in[1];
   lb_req_num(b, "complex");
   if (a->im || b->im) oc_error("complex: invalid conversion");
+  {
+    oc_idx D[OC_MAXDIMS];
+    OV *ea = a, *eb = b, *t[2];
+    int nd = oc_bcast_nd("complex", &ea, &eb, D);
+    if (nd) {
+      t[0] = ea;
+      t[1] = eb;
+      oc_bi_complex(NULL, 2, t, 1, out);
+      oc_unref(ea);
+      oc_unref(eb);
+      oc_set_dims(out[0], nd, D);
+      return;
+    }
+  }
   lb_bdims("complex", a, b, &r, &c);
   o = oc_alloc_cplx((oc_class)((a->cls == OC_SINGLE || b->cls == OC_SINGLE) ? OC_SINGLE : OC_DOUBLE), r, c);
   for (j = 0; j < c; j++)
@@ -2204,6 +2346,20 @@ static void lb_minmax(int ismax, int nin, OV **in, int nout, OV **out) {
     if (nout > 1) oc_error("%s: number of output arguments must be 1 when called with two input arguments", fn);
     lb_req_num(a, fn);
     lb_req_num(b, fn);
+    {
+      oc_idx D[OC_MAXDIMS];
+      OV *ea = a, *eb = b, *t[2];
+      int nd = oc_bcast_nd(fn, &ea, &eb, D);
+      if (nd) {
+        t[0] = ea;
+        t[1] = eb;
+        lb_minmax(ismax, 2, t, 1, out);
+        oc_unref(ea);
+        oc_unref(eb);
+        oc_set_dims(out[0], nd, D);
+        return;
+      }
+    }
     lb_bdims(fn, a, b, &r, &c);
     cls = lb_rescls(a, b);
     cplx = a->im || b->im;
@@ -2720,6 +2876,15 @@ OCB(sort) {
       else if (lb_isopt(in[k], "ascend")) desc = 0;
       else oc_error("sort: MODE must be either \"ascend\" or \"descend\"");
     } else dim = lb_getdim(in[k], "sort");
+  }
+  if (oc_ndims(x) > 2 && dim >= 2) {
+    OV *a[3];
+    a[2] = oc_str(desc ? "descend" : "ascend");
+    if (lb_along(oc_bi_sort, x, dim, 3, a, 1, nout, out)) {
+      oc_unref(a[2]);
+      return;
+    }
+    oc_unref(a[2]);
   }
   if (x->cls == OC_CELL) {
     char **strs;
@@ -3440,6 +3605,18 @@ OCB(diff) {
     k = (oc_idx)kk;
   }
   if (nin > 2) dim = lb_getdim(in[2], "diff");
+  if (oc_ndims(x) > 2) {
+    int dd = nin > 2 ? dim : lb_defdim(x);
+    if (dd >= 2) {
+      OV *a[3], *ko = oc_scalar((double)k);
+      a[1] = ko;
+      if (lb_along(oc_bi_diff, x, dd, 3, a, 2, 1, out)) {
+        oc_unref(ko);
+        return;
+      }
+      oc_unref(ko);
+    }
+  }
   else dim = lb_defdim(x);
   cur = oc_ref(x);
   if (cur->cls == OC_LOGICAL || cur->cls == OC_CHAR) { OV *t2 = oc_convert(cur, OC_DOUBLE); oc_unref(cur); cur = t2; }
@@ -6793,7 +6970,21 @@ static void lb_fftbi(int inv, int nin, OV **in, OV **out) {
   x = in[0];
   lb_req_num(x, fn);
   dim = (nin > 2) ? lb_getdim(in[2], fn) : lb_defdim(x);
-  if (dim > 2) oc_error("%s: N-D arrays are not supported", fn);
+  if (oc_ndims(x) > 2 && dim >= 2) {
+    OV *a[3];
+    a[1] = nin > 1 ? in[1] : NULL;
+    if (!a[1]) a[1] = oc_empty();
+    if (lb_along(inv ? oc_bi_ifft : oc_bi_fft, x, dim, 3, a, 2, 1, out)) {
+      if (nin <= 1) oc_unref(a[1]);
+      return;
+    }
+  }
+  if (dim > 2) {
+    /* a dimension beyond the array: transform of length-1 slices (or padded) */
+    if (nin > 1 && !oc_isempty(in[1])) oc_error("%s: N-D arrays are not supported", fn);
+    out[0] = oc_copy(x);
+    return;
+  }
   len = dim == 1 ? x->r : x->c;
   N = len;
   if (nin > 1 && !oc_isempty(in[1])) {

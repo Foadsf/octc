@@ -1313,7 +1313,9 @@ void FnGen::genExprStmt(const StmtP &s) {
     endStack.pop_back();
     std::string t = tmp();
     sc("if (" + b + "->cls == OC_FUNC) { OV *o_[1] = {0}; oc_call(" + b + ", " + cnt + ", " + arr + ", 0, o_); " + t +
-       " = o_[0]; } else " + t + " = oc_index(" + b + ", " + cnt + ", " + arr + ");");
+       " = o_[0]; } else " + t +
+       (e->a->k == EK::Id ? " = oc_index_named(" + b + ", " + cnt + ", " + arr + ", " + cstr(e->a->name) + ");"
+                          : " = oc_index(" + b + ", " + cnt + ", " + arr + ");"));
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
     sc("if (" + t + ") { oc_set(&" + ans + ", oc_ref(" + t + "));" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
        " }");

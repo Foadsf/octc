@@ -277,6 +277,44 @@ static OV *op_bexpand(const OV *x, int n, const oc_idx *D) {
   return r;
 }
 
+/* For library functions with two array operands: when either is N-D, replace
+ * *pa and *pb by new references expanded to their common broadcast shape (a
+ * scalar stays scalar) and return the number of dims in D; return 0 (nothing
+ * changed) when both are 2-D. */
+int oc_bcast_nd(const char *fn, OV **pa, OV **pb, oc_idx *D) {
+  oc_idx da[OC_MAXDIMS], db[OC_MAXDIMS];
+  int na = oc_ndims(*pa), nb = oc_ndims(*pb), n, k, sa = 1, sb = 1;
+  OV *a = *pa, *b = *pb;
+  if (na <= 2 && nb <= 2) return 0;
+  oc_get_dims(a, da);
+  oc_get_dims(b, db);
+  n = na > nb ? na : nb;
+  for (k = 0; k < n; k++) {
+    if (da[k] == db[k]) D[k] = da[k];
+    else if (da[k] == 1) D[k] = db[k];
+    else if (db[k] == 1) D[k] = da[k];
+    else oc_error_id("Octave:nonconformant-args", "%s: nonconformant arguments (op1 is %s, op2 is %s)", fn, oc_dims_str(a), oc_dims_str(b));
+    if (da[k] != D[k]) sa = 0;
+    if (db[k] != D[k]) sb = 0;
+  }
+  *pa = (sa || oc_numel(a) == 1) ? oc_ref(a) : op_bexpand(a, n, D);
+  *pb = (sb || oc_numel(b) == 1) ? oc_ref(b) : op_bexpand(b, n, D);
+  /* hand back 2-D views (same data, dims dropped) so 2-D kernels can be reused */
+  for (k = 0; k < 2; k++) {
+    OV **pp = k ? pb : pa;
+    if (oc_ndims(*pp) > 2) {
+      oc_idx d2[2];
+      OV *t = (*pp)->refc == 1 ? *pp : oc_copy(*pp);
+      if (t != *pp) oc_unref(*pp);
+      d2[0] = t->r;
+      d2[1] = t->c;
+      oc_set_dims(t, 2, d2);
+      *pp = t;
+    }
+  }
+  return n;
+}
+
 /* Elementwise operation with Octave's N-D broadcasting. Arrays of equal shape
  * (or a scalar operand) are handled by the 2-D kernel, which sees N-D arrays
  * as r-by-(product of the other dims); other shapes are expanded first. */
@@ -552,6 +590,8 @@ OV *oc_horzcat(int n, OV **v) {
   OV *res;
   if (n == 0) return oc_empty();
   if (n == 1) return oc_ref(v[0]);
+  for (i = 0; i < n; i++)
+    if (oc_ndims(v[i]) > 2) return oc_cat_nd(2, n, v);
   cls = op_concat_class(n, v, &cplx);
   if (cls == OC_STRUCT) return op_struct_concat(n, v, 1);
   for (i = 0; i < n; i++) {
@@ -608,6 +648,8 @@ OV *oc_vertcat(int n, OV **v) {
   OV *res;
   if (n == 0) return oc_empty();
   if (n == 1) return oc_ref(v[0]);
+  for (i = 0; i < n; i++)
+    if (oc_ndims(v[i]) > 2) return oc_cat_nd(1, n, v);
   cls = op_concat_class(n, v, &cplx);
   if (cls == OC_STRUCT) return op_struct_concat(n, v, 0);
   for (i = 0; i < n; i++) {
@@ -1430,7 +1472,9 @@ static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
     if (rn != 1 && !op_nd_conform(ix, n, rhs)) {
       char a[256];
       int m = 0;
-      for (k = 0; k < n; k++) m += snprintf(a + m, sizeof a - (size_t)m, k ? "x%lld" : "%lld", (long long)ix[k].n);
+      int last = n;
+      while (last > 2 && ix[last - 1].n == 1) last--;
+      for (k = 0; k < last; k++) m += snprintf(a + m, sizeof a - (size_t)m, k ? "x%lld" : "%lld", (long long)ix[k].n);
       for (k = 0; k < n; k++) op_ix_free(&ix[k]);
       oc_error_id("Octave:nonconformant-args", "=: nonconformant arguments (op1 is %s, op2 is %s)", a, oc_dims_str(rhs));
     }

@@ -128,6 +128,8 @@ int oc_get_dims(const OV *v, oc_idx *dims);            /* fills OC_MAXDIMS slots
 void oc_set_dims(OV *v, int nd, const oc_idx *dims);   /* reshape in place; numel must match */
 void oc_copy_dims(OV *dst, const OV *src);             /* give dst src's shape if numel matches */
 OV *oc_alloc_nd(oc_class cls, int nd, const oc_idx *dims);
+int oc_bcast_nd(const char *fn, OV **a, OV **b, oc_idx *dims); /* N-D broadcast of two operands */
+OV *oc_cat_nd(int dim, int n, OV **v);                 /* concatenate along dim (1-based), N-D aware */
 OV *oc_alloc_cplx(oc_class cls, oc_idx r, oc_idx c);  /* zero-filled with imaginary part  */
 OV *oc_scalar(double x);
 OV *oc_complex(double re, double im);

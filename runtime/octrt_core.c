@@ -613,6 +613,14 @@ static int cr_field_order_eq(const OV *a, const OV *b, int *map) {
 }
 
 int oc_isequal(const OV *a, const OV *b) {
+  if (oc_ndims(a) != oc_ndims(b)) return 0;
+  if (oc_ndims(a) > 2) {
+    oc_idx da_[OC_MAXDIMS], db_[OC_MAXDIMS];
+    int k_, nd_ = oc_get_dims(a, da_);
+    oc_get_dims(b, db_);
+    for (k_ = 0; k_ < nd_; k_++)
+      if (da_[k_] != db_[k_]) return 0;
+  }
   oc_idx n, i;
   if (a->r != b->r || a->c != b->c) return 0;
   n = oc_numel(a);
