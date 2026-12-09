@@ -1,0 +1,15 @@
+3 ok
+value -2 is not positive
+demo:notPositive
+caught: simple message
+index error caught
+undefined caught
+23
+body
+cleanup
+outer got: inner failure (inner:id)
+inner failure
+operator +: nonconformant arguments (op1 is 1x2, op2 is 1x3)
+Octave:some-id
+NaN
+2

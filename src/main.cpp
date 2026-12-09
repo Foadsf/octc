@@ -1,0 +1,545 @@
+// main.cpp - octc command-line driver.
+//
+//   octc build prog.m -o prog            native monolithic executable
+//   octc build prog.m --target linux-arm64
+//   octc build prog.m --target all       every supported platform
+//   octc run prog.m -- args...           compile to a temp dir and run
+//   octc emit-c prog.m -o prog.c         portable C11 (compile with any C compiler)
+//   octc check prog.m                    parse + analyze only
+//   octc targets | doctor | version
+//
+// SPDX-License-Identifier: MIT
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <sstream>
+
+#include "octc.hpp"
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+using namespace octc;
+
+#include "runtime_embed.inc"
+
+namespace octc {
+const std::string &runtimeSource() {
+  static const std::string s(reinterpret_cast<const char *>(kOctcRuntime), kOctcRuntimeLen);
+  return s;
+}
+}  // namespace octc
+
+// ---------------------------------------------------------------- utilities
+static bool gVerbose = false;
+
+static std::string readFile(const fs::path &p) {
+  std::ifstream in(p, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot open '" + p.string() + "'");
+  std::stringstream ss;
+  ss << in.rdbuf();
+  std::string s = ss.str();
+  if (s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF)
+    s.erase(0, 3);  // UTF-8 BOM
+  return s;
+}
+
+static void writeFile(const fs::path &p, const std::string &s) {
+  std::ofstream out(p, std::ios::binary);
+  if (!out) throw std::runtime_error("cannot write '" + p.string() + "'");
+  out << s;
+}
+
+static std::string quote(const std::string &a) {
+  if (!a.empty() && a.find_first_of(" \t\"&|<>^()") == std::string::npos) return a;
+  std::string o = "\"";
+  for (char c : a) {
+    if (c == '"') o += "\\\"";
+    else o += c;
+  }
+  return o + "\"";
+}
+
+static int runCommand(const std::vector<std::string> &argv) {
+  std::string cmd;
+  for (size_t i = 0; i < argv.size(); i++) cmd += (i ? " " : "") + quote(argv[i]);
+  if (gVerbose) std::cerr << "+ " << cmd << "\n";
+  std::cout.flush();
+#ifdef _WIN32
+  std::string wrapped = "\"" + cmd + "\"";
+  int r = std::system(wrapped.c_str());
+  return r;
+#else
+  int r = std::system(cmd.c_str());
+  if (r == -1) return 127;
+  if (WIFEXITED(r)) return WEXITSTATUS(r);
+  return 128 + (WIFSIGNALED(r) ? WTERMSIG(r) : 0);
+#endif
+}
+
+static std::string findExe(const std::string &name) {
+  if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
+    std::error_code ec;
+    if (fs::exists(name, ec)) return name;
+#ifdef _WIN32
+    if (fs::exists(name + ".exe", ec)) return name + ".exe";
+#endif
+    return "";
+  }
+  const char *path = std::getenv("PATH");
+  if (!path) return "";
+#ifdef _WIN32
+  const char sep = ';';
+  std::vector<std::string> exts = {".exe", ".cmd", ".bat", ""};
+#else
+  const char sep = ':';
+  std::vector<std::string> exts = {""};
+#endif
+  std::string p = path;
+  size_t start = 0;
+  while (start <= p.size()) {
+    size_t end = p.find(sep, start);
+    if (end == std::string::npos) end = p.size();
+    std::string dir = p.substr(start, end - start);
+    if (!dir.empty()) {
+      for (auto &e : exts) {
+        fs::path cand = fs::path(dir) / (name + e);
+        std::error_code ec;
+        if (fs::is_regular_file(cand, ec)) return cand.string();
+      }
+    }
+    start = end + 1;
+  }
+  return "";
+}
+
+static std::string hostOS() {
+#if defined(_WIN32)
+  return "windows";
+#elif defined(__APPLE__)
+  return "macos";
+#elif defined(__linux__)
+  return "linux";
+#elif defined(__FreeBSD__)
+  return "freebsd";
+#else
+  return "unknown";
+#endif
+}
+
+// ---------------------------------------------------------------- targets
+struct TargetInfo {
+  const char *name;
+  const char *triple;
+  const char *desc;
+};
+static const TargetInfo kTargets[] = {
+    {"linux-x64", "x86_64-linux-musl", "Linux x86-64, static (musl), any distribution"},
+    {"linux-arm64", "aarch64-linux-musl", "Linux ARM64, static (musl): Graviton, Ampere, Raspberry Pi 4/5"},
+    {"linux-armv7", "arm-linux-musleabihf", "Linux ARMv7 hard-float, static (musl)"},
+    {"linux-x86", "x86-linux-musl", "Linux 32-bit x86, static (musl)"},
+    {"linux-riscv64", "riscv64-linux-musl", "Linux RISC-V 64 (RV64GC), static (musl)"},
+    {"linux-ppc64le", "powerpc64le-linux-musl", "Linux POWER little-endian, static (musl)"},
+    {"linux-s390x", "s390x-linux-musl", "Linux IBM Z, static (musl)"},
+    {"linux-loongarch64", "loongarch64-linux-musl", "Linux LoongArch64, static (musl)"},
+    {"windows-x64", "x86_64-windows-gnu", "Windows x86-64 .exe, no runtime DLLs beyond the OS"},
+    {"windows-arm64", "aarch64-windows-gnu", "Windows on ARM64 .exe"},
+    {"windows-x86", "x86-windows-gnu", "Windows 32-bit x86 .exe"},
+    {"macos-arm64", "aarch64-macos", "macOS Apple Silicon (Mach-O)"},
+    {"macos-x64", "x86_64-macos", "macOS Intel (Mach-O)"},
+};
+static const char *kAllTargets[] = {"linux-x64", "linux-arm64", "linux-riscv64", "windows-x64",
+                                    "windows-arm64", "macos-arm64", "macos-x64"};
+
+static std::string tripleFor(const std::string &t) {
+  for (auto &x : kTargets)
+    if (t == x.name) return x.triple;
+  return t;  // assume a raw zig/clang triple
+}
+static bool tripleIsWindows(const std::string &tr) { return tr.find("windows") != std::string::npos; }
+
+// ---------------------------------------------------------------- options
+struct Options {
+  std::string cmd = "build";
+  std::vector<std::string> inputs;
+  std::string output;
+  std::vector<std::string> targets;
+  std::string opt = "-O2";
+  std::string cc;
+  std::vector<std::string> includes;
+  std::vector<std::string> extraCflags;
+  std::vector<std::string> runArgs;
+  bool emitC = false, keep = false, debug = false, dynamic = false, strip = true, nativeCpu = false;
+  bool lineDirectives = false, quiet = false;
+};
+
+static void usage(std::ostream &o) {
+  o << "octc " OCTC_VERSION " - ahead-of-time compiler for GNU Octave (.m) programs\n\n"
+       "Usage:\n"
+       "  octc [build] <main.m> [more.m ...] [options]   compile to a native executable\n"
+       "  octc run <main.m> [options] [-- args...]       compile and run\n"
+       "  octc emit-c <main.m> [-o out.c]                write portable, self-contained C11\n"
+       "  octc check <main.m>                            parse and analyze only\n"
+       "  octc targets                                   list cross-compilation targets\n"
+       "  octc doctor                                    report available C toolchains\n"
+       "  octc version | help\n\n"
+       "Options:\n"
+       "  -o <file>            output file (default: <main> or <main>.exe)\n"
+       "  -t, --target <t>     cross-compile (repeatable): a name from `octc targets`, a zig\n"
+       "                       triple, or `all`. Cross-compiling uses Zig (https://ziglang.org).\n"
+       "  -O0|-O1|-O2|-O3|-Os  optimization level of the generated code (default -O2)\n"
+       "  -I <dir>             add a directory to the function search path\n"
+       "  --cc <compiler>      C compiler to drive: zig, clang, gcc, cc, cl or a path\n"
+       "                       (default: $OCTC_CC, then zig, clang, gcc, cc, cl)\n"
+       "  --cpu native         tune for this machine's CPU (default: portable baseline ISA)\n"
+       "  --dynamic            link the C runtime dynamically (default: static/monolithic)\n"
+       "  -g                   include debug info (implies --no-strip)\n"
+       "  --no-strip           keep symbols\n"
+       "  --line               emit #line directives that map C back to .m lines\n"
+       "  --keep               keep the generated C file next to the output\n"
+       "  -X <flag>            pass an extra flag to the C compiler\n"
+       "  -q                   suppress compiler warnings\n"
+       "  -v                   print the commands being run\n";
+}
+
+static Options parseArgs(int argc, char **argv) {
+  Options o;
+  int i = 1;
+  if (i < argc) {
+    std::string a = argv[1];
+    if (a == "build" || a == "run" || a == "emit-c" || a == "check" || a == "targets" || a == "doctor" ||
+        a == "version" || a == "help") {
+      o.cmd = a;
+      i++;
+    }
+  }
+  if (o.cmd == "emit-c") o.emitC = true;
+  for (; i < argc; i++) {
+    std::string a = argv[i];
+    auto need = [&](const char *what) -> std::string {
+      if (i + 1 >= argc) throw std::runtime_error(std::string("missing argument for ") + what);
+      return argv[++i];
+    };
+    if (a == "--") {
+      for (i++; i < argc; i++) o.runArgs.push_back(argv[i]);
+      break;
+    } else if (a == "-o") o.output = need("-o");
+    else if (a == "-t" || a == "--target") o.targets.push_back(need("--target"));
+    else if (a.rfind("--target=", 0) == 0) o.targets.push_back(a.substr(9));
+    else if (a == "-O0" || a == "-O1" || a == "-O2" || a == "-O3" || a == "-Os" || a == "-Oz") o.opt = a;
+    else if (a == "-I") o.includes.push_back(need("-I"));
+    else if (a.rfind("-I", 0) == 0 && a.size() > 2) o.includes.push_back(a.substr(2));
+    else if (a == "--cc") o.cc = need("--cc");
+    else if (a.rfind("--cc=", 0) == 0) o.cc = a.substr(5);
+    else if (a == "--cpu") {
+      std::string c = need("--cpu");
+      o.nativeCpu = (c == "native");
+    } else if (a == "--emit-c") o.emitC = true;
+    else if (a == "--dynamic") o.dynamic = true;
+    else if (a == "--static") o.dynamic = false;
+    else if (a == "-g") {
+      o.debug = true;
+      o.strip = false;
+    } else if (a == "--no-strip") o.strip = false;
+    else if (a == "--line") o.lineDirectives = true;
+    else if (a == "--keep") o.keep = true;
+    else if (a == "-X") o.extraCflags.push_back(need("-X"));
+    else if (a == "-q") o.quiet = true;
+    else if (a == "-v" || a == "--verbose") gVerbose = true;
+    else if (a == "-h" || a == "--help") o.cmd = "help";
+    else if (a == "--version") o.cmd = "version";
+    else if (!a.empty() && a[0] == '-') throw std::runtime_error("unknown option '" + a + "' (see octc help)");
+    else if (o.cmd == "run" && !o.inputs.empty()) {
+      for (; i < argc; i++) o.runArgs.push_back(argv[i]);
+      break;
+    } else o.inputs.push_back(a);
+  }
+  return o;
+}
+
+// ---------------------------------------------------------------- toolchains
+struct Toolchain {
+  std::string kind;  // zig, clang, gcc, msvc
+  std::string exe;
+};
+
+static Toolchain classify(const std::string &exe) {
+  std::string base = fs::path(exe).stem().string();
+  std::transform(base.begin(), base.end(), base.begin(), ::tolower);
+  Toolchain t;
+  t.exe = exe;
+  if (base == "zig") t.kind = "zig";
+  else if (base == "cl") t.kind = "msvc";
+  else if (base.find("clang") != std::string::npos) t.kind = "clang";
+  else t.kind = "gcc";
+  return t;
+}
+
+static Toolchain findToolchain(const Options &o, bool cross) {
+  std::vector<std::string> cands;
+  if (!o.cc.empty()) cands.push_back(o.cc);
+  else {
+    if (const char *e = std::getenv("OCTC_CC")) cands.push_back(e);
+    if (cross) cands.push_back("zig");
+    else {
+#ifdef _WIN32
+      cands.insert(cands.end(), {"zig", "clang", "gcc", "cl"});  // `cc` is rarely a C compiler on Windows
+#else
+      cands.insert(cands.end(), {"zig", "clang", "gcc", "cc"});
+#endif
+    }
+  }
+  for (auto &c : cands) {
+    std::string p = findExe(c);
+    if (!p.empty()) {
+      Toolchain t = classify(p);
+      if (cross && t.kind != "zig" && t.kind != "clang") continue;
+      return t;
+    }
+  }
+  return {};
+}
+
+static std::vector<std::string> compileCommand(const Toolchain &tc, const Options &o, const std::string &triple,
+                                               const fs::path &cfile, const fs::path &out) {
+  std::vector<std::string> c;
+  bool win = triple.empty() ? hostOS() == "windows" : tripleIsWindows(triple);
+  if (tc.kind == "msvc") {
+    c = {tc.exe, "/nologo", "/std:c11", o.dynamic ? "/MD" : "/MT", "/w", "/Fe:" + out.string(), "/Fo:" + (out.string() + ".obj")};
+    c.push_back(o.opt == "-O0" ? "/Od" : (o.opt == "-Os" || o.opt == "-Oz" ? "/O1" : "/O2"));
+    if (o.debug) c.push_back("/Zi");
+    for (auto &x : o.extraCflags) c.push_back(x);
+    c.push_back(cfile.string());
+    return c;
+  }
+  if (tc.kind == "zig") c = {tc.exe, "cc"};
+  else c = {tc.exe};
+  if (!triple.empty()) {
+    c.push_back("-target");
+    c.push_back(triple);
+  }
+  if (tc.kind == "zig") c.push_back(o.nativeCpu && triple.empty() ? "-mcpu=native" : "-mcpu=baseline");
+  else if (o.nativeCpu) c.push_back("-march=native");
+  c.push_back("-std=c11");
+  c.push_back(o.opt);
+  c.push_back("-w");
+  c.push_back("-fno-strict-aliasing");
+  if (o.debug) c.push_back("-g");
+  if (o.strip && !o.debug && !(hostOS() == "macos" && triple.empty())) c.push_back("-s");
+  if (!o.dynamic) {
+    if (tc.kind == "zig") {
+      if (triple.find("linux") != std::string::npos || (triple.empty() && hostOS() == "linux")) c.push_back("-static");
+    } else if (tc.kind == "clang" && win) {
+      c.push_back("-fms-runtime-lib=static");
+    } else if (hostOS() == "linux" || (win && tc.kind == "gcc")) {
+      c.push_back("-static");
+    }
+  }
+  for (auto &x : o.extraCflags) c.push_back(x);
+  c.push_back(cfile.string());
+  c.push_back("-o");
+  c.push_back(out.string());
+  if (!win) c.push_back("-lm");
+  return c;
+}
+
+// ---------------------------------------------------------------- compile pipeline
+static Program loadProgram(const Options &o) {
+  Program prog;
+  for (size_t i = 0; i < o.inputs.size(); i++) {
+    fs::path p = o.inputs[i];
+    std::string src = readFile(p);
+    prog.files.push_back(parseFile(p.string(), src, (int)i));
+  }
+  prog.entryFile = 0;
+  fs::path dir = fs::absolute(fs::path(o.inputs[0])).parent_path();
+  prog.searchPath.push_back(dir.string());
+  for (auto &d : o.includes) prog.searchPath.push_back(d);
+  if (const char *e = std::getenv("OCTC_PATH")) {
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    std::string s = e;
+    size_t st = 0;
+    while (st <= s.size()) {
+      size_t en = s.find(sep, st);
+      if (en == std::string::npos) en = s.size();
+      if (en > st) prog.searchPath.push_back(s.substr(st, en - st));
+      st = en + 1;
+    }
+  }
+  return prog;
+}
+
+static fs::path makeTempDir() {
+  std::random_device rd;
+  std::mt19937_64 g(rd() ^ (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count());
+  for (int k = 0; k < 100; k++) {
+    fs::path p = fs::temp_directory_path() / ("octc-" + std::to_string(g() % 100000000ULL));
+    std::error_code ec;
+    if (fs::create_directory(p, ec)) return p;
+  }
+  throw std::runtime_error("cannot create a temporary directory");
+}
+
+static int cmdDoctor() {
+  std::cout << "octc " OCTC_VERSION " on " << hostOS() << "\n\nC toolchains on PATH:\n";
+  bool any = false, zig = false;
+  for (const char *c : {"zig", "clang", "gcc", "cc", "cl"}) {
+    std::string p = findExe(c);
+    std::cout << "  " << c << std::string(8 - std::strlen(c), ' ') << (p.empty() ? "-" : p) << "\n";
+    if (!p.empty()) any = true;
+    if (!p.empty() && std::string(c) == "zig") zig = true;
+  }
+  if (const char *e = std::getenv("OCTC_CC")) std::cout << "  OCTC_CC=" << e << "\n";
+  std::cout << "\n";
+  if (zig) std::cout << "Zig found: native builds and cross-compilation to every target are available.\n";
+  else if (any)
+    std::cout << "Native builds are available. Install Zig (https://ziglang.org/download) to cross-compile\n"
+                 "to other operating systems and architectures.\n";
+  else
+    std::cout << "No C toolchain found. Install Zig (a single portable download) or clang/gcc.\n"
+                 "You can still use `octc emit-c` and compile the C file anywhere.\n";
+  return any ? 0 : 3;
+}
+
+static int cmdTargets() {
+  std::cout << "Cross-compilation targets (require Zig):\n\n";
+  for (auto &t : kTargets) {
+    std::string n = t.name;
+    std::cout << "  " << n << std::string(20 - n.size(), ' ') << t.triple << std::string(26 - std::strlen(t.triple), ' ')
+              << t.desc << "\n";
+  }
+  std::cout << "\n  all                 ";
+  for (auto *a : kAllTargets) std::cout << a << " ";
+  std::cout << "\n\nAny other Zig target triple is accepted as well. Executables use the baseline ISA of each\n"
+               "architecture (no vendor-specific extensions), so they run on any CPU of that family.\n";
+  return 0;
+}
+
+static int compileAndBuild(Options &o, fs::path *builtOut) {
+  if (o.inputs.empty()) throw std::runtime_error("no input files (see octc help)");
+  gDiag.quiet = o.quiet;
+  Program prog = loadProgram(o);
+  CodegenOptions co;
+  co.lineDirectives = o.lineDirectives;
+  std::string csrc = generateC(prog, co);
+  fs::path in0 = o.inputs[0];
+  std::string stem = in0.stem().string();
+  if (o.cmd == "check") {
+    std::cout << in0.string() << ": ok (" << prog.files.size() << " file(s))\n";
+    return 0;
+  }
+  if (o.emitC) {
+    fs::path out = o.output.empty() ? fs::path(stem + ".c") : fs::path(o.output);
+    writeFile(out, csrc);
+    if (gVerbose) std::cerr << "wrote " << out.string() << "\n";
+    return 0;
+  }
+  std::vector<std::string> targets = o.targets;
+  if (targets.size() == 1 && targets[0] == "all") targets.assign(std::begin(kAllTargets), std::end(kAllTargets));
+  bool multi = targets.size() > 1;
+  if (targets.empty()) targets.push_back("");
+  fs::path tmp = makeTempDir();
+  fs::path cfile = tmp / (stem + ".c");
+  writeFile(cfile, csrc);
+  if (o.keep) {
+    fs::path keepPath = (o.output.empty() ? fs::path(stem) : fs::path(o.output)).replace_extension(".c");
+    writeFile(keepPath, csrc);
+  }
+  int rc = 0;
+  for (auto &t : targets) {
+    std::string triple = t.empty() ? "" : tripleFor(t);
+    Toolchain tc = findToolchain(o, !triple.empty());
+    if (tc.exe.empty()) {
+      std::error_code ec;
+      fs::remove_all(tmp, ec);
+      if (!triple.empty())
+        throw std::runtime_error("cross-compiling to '" + t +
+                                 "' needs Zig on PATH (https://ziglang.org/download), or pass --cc clang with a "
+                                 "matching sysroot; `octc emit-c` produces C you can build elsewhere");
+      throw std::runtime_error("no C toolchain found; install Zig or clang/gcc (see `octc doctor`)");
+    }
+    bool win = triple.empty() ? hostOS() == "windows" : tripleIsWindows(triple);
+    fs::path out;
+    if (!o.output.empty() && !multi) out = o.output;
+    else if (multi) out = (o.output.empty() ? stem : o.output) + "-" + t;
+    else out = stem;
+    if (win && out.extension() != ".exe") out += ".exe";
+    std::vector<std::string> cmd = compileCommand(tc, o, triple, cfile, out);
+    int r = runCommand(cmd);
+    if (r != 0) {
+      std::cerr << "octc: C compilation failed for " << (t.empty() ? "host" : t) << " (exit " << r << ")";
+      if (!gVerbose) std::cerr << "; rerun with -v to see the command";
+      std::cerr << "\n";
+      rc = 4;
+      continue;
+    }
+    std::error_code ec;
+    fs::remove(out.string() + ".obj", ec);
+    if (builtOut) *builtOut = out;
+    if (!o.quiet && o.cmd != "run") std::cerr << "octc: wrote " << out.string() << "\n";
+  }
+  std::error_code ec;
+  fs::remove_all(tmp, ec);
+  return rc;
+}
+
+int main(int argc, char **argv) {
+  Options o;
+  try {
+    o = parseArgs(argc, argv);
+  } catch (std::exception &e) {
+    std::cerr << "octc: " << e.what() << "\n";
+    return 2;
+  }
+  if (o.cmd == "help" || (argc < 2)) {
+    usage(std::cout);
+    return argc < 2 ? 2 : 0;
+  }
+  if (o.cmd == "version") {
+    std::cout << "octc " OCTC_VERSION " (GNU Octave language, C11 backend; host " << hostOS() << ")\n";
+    return 0;
+  }
+  if (o.cmd == "doctor") return cmdDoctor();
+  if (o.cmd == "targets") return cmdTargets();
+  try {
+    if (o.cmd == "run") {
+      Options b = o;
+      fs::path tmp = makeTempDir();
+      std::string stem = fs::path(o.inputs.empty() ? "a" : o.inputs[0]).stem().string();
+      b.output = (tmp / stem).string();
+      b.targets.clear();
+      fs::path out;
+      int rc = compileAndBuild(b, &out);
+      if (rc != 0) return rc;
+      std::vector<std::string> cmd = {fs::absolute(out).string()};
+      for (auto &a : o.runArgs) cmd.push_back(a);
+      int r = runCommand(cmd);
+      std::error_code ec;
+      fs::remove_all(tmp, ec);
+      return r;
+    }
+    return compileAndBuild(o, nullptr);
+  } catch (CompileError &e) {
+    std::cerr << e.file << ":" << e.line << ":" << e.col << ": error: " << e.what() << "\n";
+    return 1;
+  } catch (std::exception &e) {
+    std::cerr << "octc: error: " << e.what() << "\n";
+    return 1;
+  }
+}

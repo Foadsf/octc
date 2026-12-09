@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.21)
+project(octc VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+option(OCTC_STATIC "Link octc statically (monolithic, portable binary)" ON)
+
+set(RT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
+set(RT_SOURCES ${RT_DIR}/octrt.h ${RT_DIR}/builtins.def ${RT_DIR}/octrt_core.c
+               ${RT_DIR}/octrt_ops.c ${RT_DIR}/octrt_lib.c ${RT_DIR}/octrt_str.c)
+set(EMBED_INC ${CMAKE_CURRENT_BINARY_DIR}/gen/runtime_embed.inc)
+
+add_custom_command(
+  OUTPUT ${EMBED_INC}
+  COMMAND ${CMAKE_COMMAND} -DRT_DIR=${RT_DIR} -DOUT=${EMBED_INC}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_runtime.cmake
+  DEPENDS ${RT_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_runtime.cmake
+  COMMENT "Embedding the octc C runtime")
+
+add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/codegen.cpp ${EMBED_INC})
+target_include_directories(octc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen src)
+if(WIN32)
+  target_compile_definitions(octc PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+if(OCTC_STATIC AND (MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"))
+  # MSVC or clang targeting the MSVC ABI: static C/C++ runtime (no VC++ redistributable needed)
+  set_property(TARGET octc PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+if(MSVC)
+  target_compile_options(octc PRIVATE /W3 /utf-8 /bigobj)
+else()
+  target_compile_options(octc PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  if(OCTC_STATIC AND NOT APPLE AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+    target_link_options(octc PRIVATE -static)  # Linux (musl/glibc) and MinGW
+  endif()
+endif()
+
+install(TARGETS octc RUNTIME DESTINATION bin)
+
+enable_testing()
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME octc-conformance
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_tests.py
+                   --octc $<TARGET_FILE:octc>)
+endif()

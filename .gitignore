@@ -1,0 +1,11 @@
+/build/
+/build-*/
+/dist/
+*.exe
+*.obj
+*.o
+*.pdb
+*.ilk
+*.amalgam.c
+__pycache__/
+/hello*

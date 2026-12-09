@@ -1,0 +1,338 @@
+/*
+ * octrt.h - octc runtime: dynamically typed GNU Octave values in portable C11.
+ *
+ * The compiler (octc) translates .m sources into C that calls this API. The
+ * runtime is embedded inside the octc binary and amalgamated into every
+ * generated program, so compiled executables have zero external dependencies
+ * beyond the C library and libm.
+ *
+ * Conventions
+ *   - Every function returning OV* returns a NEW (owned) reference unless the
+ *     comment says "borrowed".
+ *   - Arguments are BORROWED unless the comment says "consumes".
+ *   - oc_unref(NULL) and oc_ref(NULL) are no-ops.
+ *   - All callable things (user functions, builtins, anonymous functions)
+ *     share the signature oc_fn. Outputs are written to out[0..nout-1] as
+ *     owned references. A function may set out[0] even when nout == 0 (that
+ *     value becomes `ans`).
+ *   - Errors longjmp to the innermost try frame (or abort the program with
+ *     "error: <msg>" on stderr and exit status 1).
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef OCTRT_H
+#define OCTRT_H
+
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS 1
+#endif
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <setjmp.h>
+#include <stdarg.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_MSC_VER)
+#define OC_NORETURN __declspec(noreturn)
+#define OC_INLINE static __inline
+#else
+#define OC_NORETURN __attribute__((noreturn))
+#define OC_INLINE static inline
+#endif
+
+typedef int64_t oc_idx;
+
+typedef enum {
+  OC_DOUBLE = 0,
+  OC_SINGLE,
+  OC_LOGICAL,
+  OC_CHAR,
+  OC_INT8,
+  OC_UINT8,
+  OC_INT16,
+  OC_UINT16,
+  OC_INT32,
+  OC_UINT32,
+  OC_INT64,
+  OC_UINT64,
+  OC_CELL,
+  OC_STRUCT,
+  OC_FUNC
+} oc_class;
+
+typedef struct OV OV;
+
+/* Uniform calling convention for every callable. */
+typedef void (*oc_fn)(OV *const *caps, int nin, OV **in, int nout, OV **out);
+
+typedef struct OFunc {
+  oc_fn fn;
+  char *name;   /* "sin" for @sin, NULL for anonymous functions */
+  char *text;   /* "@(x) x .^ 2" for anonymous functions          */
+  int ncap;
+  OV **caps;    /* captured values (owned)                         */
+} OFunc;
+
+struct OV {
+  int32_t refc;
+  uint8_t cls;   /* oc_class */
+  uint8_t cplx;  /* 1 if im != NULL (complex numeric) */
+  uint8_t dq;    /* char array came from a double-quoted literal */
+  uint8_t magic; /* 1 = magic colon ':' in an index list */
+  oc_idx r, c;   /* dimensions (2-D) */
+  oc_idx cap;    /* allocated element capacity of re/im/cell */
+  double *re;    /* numeric/char/logical data, column-major */
+  double *im;    /* imaginary part or NULL */
+  OV **cell;     /* OC_CELL elements (never NULL entries) */
+  int nf;        /* OC_STRUCT: number of fields */
+  int fcap;
+  char **fn;     /* OC_STRUCT: field names */
+  OV **sv;       /* OC_STRUCT: values, field-major: sv[f * numel + e] */
+  OFunc *f;      /* OC_FUNC */
+  double sbuf[2];/* inline storage for scalars (re, im) */
+};
+
+/* ------------------------------------------------------------------ */
+/* Core object management                                              */
+/* ------------------------------------------------------------------ */
+OC_INLINE oc_idx oc_numel(const OV *v) { return v->r * v->c; }
+OC_INLINE OV *oc_ref(OV *v) { if (v) v->refc++; return v; }
+void oc_free(OV *v);
+OC_INLINE void oc_unref(OV *v) { if (v && --v->refc <= 0) oc_free(v); }
+/* Replace *slot with v (consumes v, releases old value). */
+OC_INLINE void oc_set(OV **slot, OV *v) { OV *old = *slot; *slot = v; oc_unref(old); }
+
+OV *oc_alloc(oc_class cls, oc_idx r, oc_idx c);       /* zero-filled numeric/char/logical */
+OV *oc_alloc_cplx(oc_class cls, oc_idx r, oc_idx c);  /* zero-filled with imaginary part  */
+OV *oc_scalar(double x);
+OV *oc_complex(double re, double im);
+OV *oc_logical(int b);
+OV *oc_typed_scalar(oc_class cls, double x);          /* saturates for int classes */
+OV *oc_empty(void);                                   /* 0x0 double */
+OV *oc_str(const char *s);                            /* 1xN char (0x0 for "") */
+OV *oc_strn(const char *s, size_t n);
+OV *oc_str_dq(const char *s, size_t n);               /* double-quoted literal */
+OV *oc_charmat(int nrows, const char **rows);         /* pad rows with blanks */
+OV *oc_cell_new(oc_idx r, oc_idx c);                  /* filled with [] */
+OV *oc_struct_new(oc_idx r, oc_idx c);                /* struct array with no fields */
+OV *oc_copy(const OV *v);                             /* shallow-unique copy (children ref'd) */
+OV *oc_unique(OV **slot);                             /* make *slot uniquely owned; returns *slot (borrowed) */
+void oc_ensure_cap(OV *v, oc_idx n);                  /* grow storage capacity */
+void oc_make_complex(OV *v);                          /* add zeroed imaginary part */
+void oc_narrow(OV *v);                                /* drop all-zero imaginary part */
+OV *oc_colon(void);                                   /* magic ':' (borrowed singleton, do not unref) */
+OV *oc_magic_colon(void);                             /* new ref to magic colon */
+
+/* Read a variable: errors "'name' undefined" when v is NULL. Returns new ref. */
+OV *oc_var(OV *v, const char *name);
+OC_NORETURN void oc_undefined(const char *name);
+
+/* ------------------------------------------------------------------ */
+/* Type predicates and conversions                                     */
+/* ------------------------------------------------------------------ */
+OC_INLINE int oc_isnumeric_cls(int c) { return c == OC_DOUBLE || c == OC_SINGLE || (c >= OC_INT8 && c <= OC_UINT64); }
+OC_INLINE int oc_isint_cls(int c) { return c >= OC_INT8 && c <= OC_UINT64; }
+OC_INLINE int oc_isfloat_cls(int c) { return c == OC_DOUBLE || c == OC_SINGLE; }
+OC_INLINE int oc_hasdata_cls(int c) { return c <= OC_UINT64; } /* uses re/im */
+OC_INLINE int oc_isempty(const OV *v) { return v->r == 0 || v->c == 0; }
+OC_INLINE int oc_isscalar(const OV *v) { return v->r == 1 && v->c == 1; }
+OC_INLINE int oc_ischar(const OV *v) { return v->cls == OC_CHAR; }
+OC_INLINE int oc_isstr(const OV *v) { return v->cls == OC_CHAR && (v->r == 1 || oc_numel(v) == 0); }
+const char *oc_class_name(int cls);
+int oc_class_from_name(const char *name); /* -1 if unknown */
+double oc_saturate(int cls, double x);   /* round+saturate for int classes, float rounding for single */
+double oc_intmin(int cls);
+double oc_intmax(int cls);
+
+double oc_to_double(const OV *v, const char *ctx);       /* scalar real value (errors otherwise) */
+oc_idx oc_to_index(const OV *v, const char *ctx);        /* positive integer */
+int oc_to_int(const OV *v, const char *ctx);
+char *oc_to_cstr(const OV *v);                           /* malloc'd; char rows concatenated row-major; numbers -> chars */
+char *oc_row_cstr(const OV *v, oc_idx row);              /* malloc'd one row of a char matrix */
+int oc_istrue(const OV *v);                              /* if/while semantics */
+int oc_istrue_sc(const OV *v, const char *op);           /* || && operands */
+OV *oc_convert(const OV *v, int cls);                    /* class conversion (double(), int32(), char()...) */
+int oc_isequal(const OV *a, const OV *b);
+int oc_str_eq(const OV *v, const char *s);               /* v is char row equal to s */
+int oc_str_ieq(const OV *v, const char *s);              /* case-insensitive */
+
+/* ------------------------------------------------------------------ */
+/* Errors, warnings, try/catch, frames                                 */
+/* ------------------------------------------------------------------ */
+typedef struct oc_try {
+  jmp_buf jb;
+  struct oc_try *prev;
+  int fdepth;
+} oc_try;
+
+OC_NORETURN void oc_error(const char *fmt, ...);
+OC_NORETURN void oc_error_id(const char *id, const char *fmt, ...);
+OC_NORETURN void oc_throw_value(OV *err);   /* err: struct with message/identifier (borrowed) */
+OC_NORETURN void oc_rethrow_last(void);     /* re-raise the most recent error (unwind_protect) */
+int oc_switch_match(OV *v, OV *casev);      /* switch/case comparison (cell cases match any) */
+void oc_warning(const char *fmt, ...);
+void oc_warning_id(const char *id, const char *fmt, ...);
+void oc_try_push(oc_try *t);
+void oc_try_pop(void);
+void oc_try_caught(oc_try *t);              /* call first thing in the catch branch */
+OV *oc_lasterror(void);                     /* MException-like struct (new ref) */
+OC_INLINE jmp_buf *oc_try_jb(oc_try *t) { return &t->jb; }
+
+/* Function frames: every compiled function stores its variables in a frame
+ * registered on a global stack so errors can unwind and release them. */
+OV **oc_frame_push(int n);
+void oc_frame_pop(OV **frame, int n);
+
+/* ------------------------------------------------------------------ */
+/* Globals                                                             */
+/* ------------------------------------------------------------------ */
+OV **oc_global(const char *name);  /* stable slot for a global variable */
+
+/* ------------------------------------------------------------------ */
+/* Operators                                                           */
+/* ------------------------------------------------------------------ */
+enum {
+  OC_OP_ADD, OC_OP_SUB, OC_OP_MUL, OC_OP_DIV, OC_OP_LDIV, OC_OP_POW,
+  OC_OP_EMUL, OC_OP_EDIV, OC_OP_ELDIV, OC_OP_EPOW,
+  OC_OP_LT, OC_OP_LE, OC_OP_GT, OC_OP_GE, OC_OP_EQ, OC_OP_NE,
+  OC_OP_AND, OC_OP_OR
+};
+enum { OC_OP_NEG, OC_OP_NOT, OC_OP_UPLUS, OC_OP_TRANSPOSE, OC_OP_CTRANSPOSE };
+
+OV *oc_binary(int op, OV *a, OV *b);
+OV *oc_unary(int op, OV *a);
+OV *oc_range(OV *base, OV *inc, OV *limit);           /* inc may be NULL */
+oc_idx oc_range_count(double base, double inc, double limit);
+OV *oc_horzcat(int n, OV **v);
+OV *oc_vertcat(int n, OV **v);
+const char *oc_op_name(int op);
+
+/* Linear algebra kernels used by operators (implemented in octrt_lib.c). */
+OV *oc_matmul(const OV *a, const OV *b);
+OV *oc_mldivide(const OV *a, const OV *b);             /* a \ b */
+OV *oc_mrdivide(const OV *a, const OV *b);             /* a / b */
+OV *oc_mpower(const OV *a, const OV *b);               /* a ^ b (matrix) */
+OV *oc_inv(const OV *a, int warn);
+
+/* ------------------------------------------------------------------ */
+/* Indexing                                                            */
+/* ------------------------------------------------------------------ */
+enum { OC_SUB_PAREN = 0, OC_SUB_BRACE = 1, OC_SUB_FIELD = 2 };
+
+typedef struct oc_sub {
+  int kind;
+  int n;
+  OV **idx;         /* PAREN / BRACE index values */
+  const char *name; /* FIELD name */
+} oc_sub;
+
+OV *oc_index(OV *x, int n, OV **idx);                  /* x(idx...) ; calls x if function handle */
+OV *oc_index_named(OV *x, int n, OV **idx, const char *name); /* same, with variable name for errors */
+OV *oc_brace(OV *x, int n, OV **idx);                  /* x{idx...} single value */
+int oc_brace_list(OV *x, int n, OV **idx, OV ***out);  /* cs-list, returns count, *out malloc'd owned refs */
+OV *oc_field(OV *x, const char *name);                 /* x.name single value */
+int oc_field_list(OV *x, const char *name, OV ***out); /* cs-list over struct array */
+OV *oc_dynfield_name(OV *namev);                       /* validate dynamic field name; returns new ref */
+OV *oc_end(OV *x, int k, int n);                       /* value of `end` in position k (0-based) of n */
+void oc_assign(OV **slot, int depth, const oc_sub *subs, OV *rhs); /* rhs borrowed */
+OV *oc_peek(OV *x, int depth, const oc_sub *subs);     /* value at path or [] if absent (new ref) */
+OV *oc_delete_elements(OV *x, int n, OV **idx);        /* x(idx) = [] */
+OV *oc_struct_get(const OV *s, oc_idx e, const char *name);   /* borrowed or NULL */
+void oc_struct_set(OV *s, oc_idx e, const char *name, OV *v); /* consumes v; s must be unique */
+int oc_struct_findfield(const OV *s, const char *name);       /* -1 if absent */
+int oc_struct_addfield(OV *s, const char *name);              /* returns field index */
+
+/* ------------------------------------------------------------------ */
+/* Calls, function handles, cs-lists                                    */
+/* ------------------------------------------------------------------ */
+typedef struct oc_list {
+  int n, cap;
+  OV **v;
+} oc_list;
+
+void oc_list_push(oc_list *l, OV *v);                 /* consumes v */
+void oc_list_push_cs(oc_list *l, int n, OV **v);      /* consumes v[i] and frees v */
+void oc_list_free(oc_list *l);
+
+void oc_call(OV *fh, int nin, OV **in, int nout, OV **out);
+OV *oc_call1(oc_fn f, const char *name, int nin, OV **in);   /* single output required */
+void oc_calln(oc_fn f, const char *name, int nin, OV **in, int nout, OV **out); /* checks outputs */
+OV *oc_fhandle(oc_fn f, const char *name);
+OV *oc_anon(oc_fn f, const char *text, int ncap, OV **caps); /* caps borrowed (ref'd internally) */
+oc_fn oc_lookup_fn(const char *name);                  /* user functions then builtins; NULL if none */
+void oc_register_fn(const char *name, oc_fn f);        /* user function registry (feval, str2func) */
+OV *oc_call_named(const char *name, int nin, OV **in); /* feval by name, single result */
+
+/* ------------------------------------------------------------------ */
+/* Output                                                              */
+/* ------------------------------------------------------------------ */
+void oc_display(OV *v, const char *name);   /* `x = ...` auto display */
+void oc_disp(OV *v);                        /* disp(x) */
+void oc_print_value(OV *v, const char *name, int indent);
+char *oc_format(OV *fmt, int nargs, OV **args, size_t *len); /* sprintf engine, malloc'd */
+char *oc_do_escapes(const char *s, size_t n, size_t *outlen); /* printf escape processing */
+FILE *oc_fid_file(int fid);                 /* 1 = stdout, 2 = stderr, others from fopen */
+int oc_fid_open(FILE *f, const char *name, const char *mode);
+int oc_fid_close(int fid);
+const char *oc_fid_name(int fid);
+
+/* ------------------------------------------------------------------ */
+/* Program lifecycle                                                   */
+/* ------------------------------------------------------------------ */
+void oc_init(int argc, char **argv);
+OC_NORETURN void oc_exit(int status);
+int oc_argc(void);
+char **oc_argv(void);
+void oc_run_main(void (*entry)(void));      /* runs entry with top-level error handler, then exits */
+
+/* ------------------------------------------------------------------ */
+/* Helpers for builtin implementations                                  */
+/* ------------------------------------------------------------------ */
+#define OCB(name) void oc_bi_##name(OV *const *caps, int nin, OV **in, int nout, OV **out)
+#define OC_UNUSED(x) (void)(x)
+#define OC_BI_PROLOGUE (void)caps; (void)nout; (void)nin; (void)in; (void)out
+
+void oc_nargchk(const char *fname, int nin, int lo, int hi);       /* hi < 0 = unlimited */
+void oc_nargoutchk(const char *fname, int nout, int hi);
+/* Parse dimension arguments like zeros(n), zeros(r,c), zeros([r c]), zeros(..., 'class').
+ * Returns class (default def_cls) and fills r,c. */
+int oc_parse_dims(const char *fname, int nin, OV **in, oc_idx *r, oc_idx *c, int def_cls);
+OV *oc_real_part(const OV *v);
+OV *oc_imag_part(const OV *v);
+OV *oc_reshape(const OV *v, oc_idx r, oc_idx c);
+OV *oc_transpose(const OV *v, int conj);
+OV *oc_index_cols(const OV *x, oc_idx col); /* column `col` (0-based) as new value (for loops) */
+OV *oc_cell_from_values(int n, OV **v, int row); /* 1xn (row) or nx1 cell, refs taken */
+void *oc_malloc(size_t n);
+void *oc_calloc(size_t n, size_t sz);
+void *oc_realloc(void *p, size_t n);
+char *oc_strdup(const char *s);
+int oc_dims_match(const OV *a, const OV *b);
+const char *oc_dims_str(const OV *v);          /* "2x3" (static rotating buffer) */
+double oc_now(void);                           /* wall-clock seconds */
+
+/* Builtin declarations (generated from builtins.def). */
+#define OC_BUILTIN(name) void oc_bi_##name(OV *const *caps, int nin, OV **in, int nout, OV **out);
+#include "builtins.def"
+#undef OC_BUILTIN
+
+typedef struct oc_builtin_entry {
+  const char *name;
+  oc_fn fn;
+} oc_builtin_entry;
+extern const oc_builtin_entry oc_builtin_table[];
+extern const int oc_builtin_count;
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* OCTRT_H */
+

@@ -1,0 +1,1580 @@
+// codegen.cpp - lowers the Octave AST to portable C11 that targets the octrt runtime.
+// SPDX-License-Identifier: MIT
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <sstream>
+
+#include "octc.hpp"
+
+namespace fs = std::filesystem;
+
+namespace octc {
+
+Diag gDiag;
+
+void Diag::warn(const std::string &file, int line, int col, const std::string &msg) {
+  warnings++;
+  if (!quiet) std::cerr << file << ":" << line << ":" << col << ": warning: " << msg << "\n";
+}
+
+static const char *kBuiltinNames[] = {
+#define OC_BUILTIN(n) #n,
+#include "../runtime/builtins.def"
+#undef OC_BUILTIN
+};
+
+bool isBuiltin(const std::string &name) {
+  static std::set<std::string> s(std::begin(kBuiltinNames), std::end(kBuiltinNames));
+  return s.count(name) > 0;
+}
+
+// Names handled specially by the compiler (they need the caller's frame).
+static const std::set<std::string> kCompilerSpecial = {"clear", "clearvars", "narginchk", "nargoutchk", "nargin",
+                                                        "nargout", "exist", "eval", "isargout", "keyboard",
+                                                        "inputname", "evalin", "assignin", "who", "whos"};
+
+static std::string cstr(const std::string &s) {
+  std::string o = "\"";
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\n': o += "\\n"; break;
+      case '\t': o += "\\t"; break;
+      case '\r': o += "\\r"; break;
+      case '?': o += "\\?"; break;
+      default:
+        if (c < 32 || c >= 127) {
+          char b[8];
+          std::snprintf(b, sizeof b, "\\%03o", c);
+          o += b;
+        } else {
+          o += (char)c;
+        }
+    }
+  }
+  return o + "\"";
+}
+
+static std::string dbl(double v) {
+  if (std::isinf(v)) return v > 0 ? "INFINITY" : "(-INFINITY)";
+  if (std::isnan(v)) return "NAN";
+  char b[64];
+  std::snprintf(b, sizeof b, "%.17g", v);
+  std::string s = b;
+  if (s.find_first_of(".eEn") == std::string::npos) s += ".0";
+  return s;
+}
+
+struct Gen;
+
+// ---------------------------------------------------------------- per-function generator
+struct VarInfo {
+  std::string lv;  // C lvalue of type OV*
+  bool global = false;
+  bool persistent = false;
+};
+
+struct Scope {
+  std::vector<std::string> temps;
+  std::vector<std::string> strs;
+  std::ostringstream code;
+};
+
+struct CleanupEntry {
+  enum Kind { Loop, Try, Unwind, IterVal } kind;
+  std::string data;          // iterval name / loop continue label
+  const Block *cleanup = nullptr;
+  bool doUntil = false;
+};
+
+struct EndCtx {
+  std::string base;  // temp holding the indexed value ("" = function call: invalid)
+  int k, n;
+};
+
+struct FnGen {
+  Gen &G;
+  const Function *F;       // null for anonymous functions
+  int fileId;
+  std::string fname;       // display name
+  std::string cname;
+  std::map<std::string, VarInfo> vars;
+  int nslots = 0;
+  std::vector<Scope *> scopes;
+  std::ostringstream body;
+  int ind = 1;
+  int tmpN = 0, lblN = 0;
+  std::vector<CleanupEntry> cstack;
+  std::vector<EndCtx> endStack;
+  std::vector<std::string> paramNames;
+  bool isAnon = false;
+  std::string retLabel;
+
+  FnGen(Gen &g, const Function *f, int fid) : G(g), F(f), fileId(fid) {}
+
+  // ---- emission helpers
+  std::string pad() const { return std::string(ind * 2, ' '); }
+  void line(const std::string &s) { body << pad() << s << "\n"; }
+  Scope &S() { return *scopes.back(); }
+  void sc(const std::string &s) { S().code << s << "\n"; }
+  std::string tmp() {
+    std::string t = "t" + std::to_string(++tmpN);
+    S().temps.push_back(t);
+    return t;
+  }
+  std::string strTmp() {
+    std::string t = "s" + std::to_string(++tmpN);
+    S().strs.push_back(t);
+    return t;
+  }
+  std::string uniq(const char *p) { return std::string(p) + std::to_string(++tmpN); }
+  void beginScope() { scopes.push_back(new Scope()); }
+  // close scope and emit it as a C block into the function body
+  void endScope() {
+    Scope *s = scopes.back();
+    scopes.pop_back();
+    std::string code = s->code.str();
+    if (s->temps.empty() && s->strs.empty() && code.empty()) {
+      delete s;
+      return;
+    }
+    std::ostringstream o;
+    o << pad() << "{";
+    if (!s->temps.empty()) {
+      o << " OV ";
+      for (size_t i = 0; i < s->temps.size(); i++) o << (i ? ", *" : "*") << s->temps[i] << " = NULL";
+      o << ";";
+    }
+    if (!s->strs.empty()) {
+      o << " char ";
+      for (size_t i = 0; i < s->strs.size(); i++) o << (i ? ", *" : "*") << s->strs[i] << " = NULL";
+      o << ";";
+    }
+    o << "\n";
+    std::istringstream in(code);
+    std::string l;
+    while (std::getline(in, l)) o << pad() << "  " << l << "\n";
+    for (auto &t : s->temps) o << pad() << "  oc_unref(" << t << ");\n";
+    for (auto &t : s->strs) o << pad() << "  free(" << t << ");\n";
+    o << pad() << "}\n";
+    body << o.str();
+    delete s;
+  }
+
+  [[noreturn]] void fail(const ExprP &e, const std::string &m);
+  [[noreturn]] void failS(const StmtP &s, const std::string &m);
+
+  // ---- name resolution
+  bool isVar(const std::string &n) const { return vars.count(n) > 0; }
+  std::string resolveFn(const std::string &name, int line, int col);  // C function expression or ""
+
+  // ---- codegen
+  void collectVars(const Block &b);
+  void addVar(const std::string &n);
+  std::string gx(const ExprP &e);
+  std::string genIndexValue(const ExprP &e);
+  bool isCsList(const ExprP &e) const;
+  std::string genArgs(const std::vector<ExprP> &args, const std::string &base, int &count, bool &isList,
+                      std::string &listName);
+  void genArgsInto(const std::vector<ExprP> &args, const std::string &base, std::string &arr, std::string &cnt,
+                   std::string &listName);
+  void pushCs(const ExprP &e, const std::string &listName);
+  std::string callFn(const std::string &fn, const std::string &name, const std::vector<ExprP> &args, int line,
+                     int col);
+  std::string genAnon(const ExprP &e);
+  void genStmt(const StmtP &s);
+  void genBlock(const Block &b);
+  void genAssign(const StmtP &s);
+  void genMultiAssign(const StmtP &s);
+  void genExprStmt(const StmtP &s);
+  void assignTo(const ExprP &lhs, const std::string &val, bool print);
+  std::string condition(const ExprP &e);
+  std::string condValue(const ExprP &e);
+  void emitCleanupsForJump(bool toLoop);
+  bool specialCall(const StmtP &s, const ExprP &call, const std::string &name, const std::vector<ExprP> &args);
+  std::string specialValue(const std::string &name, const std::vector<ExprP> &args, const ExprP &e, bool &handled);
+  void display(const std::string &val, const std::string &name) {
+    sc("oc_display(" + val + ", " + cstr(name) + ");");
+  }
+};
+
+// ---------------------------------------------------------------- whole-program generator
+struct FnRef {
+  const Function *f;
+  std::string cname;
+  int fileId;
+};
+
+struct Gen {
+  Program &prog;
+  const CodegenOptions &opt;
+  std::vector<std::map<std::string, FnRef>> fileFns;
+  std::map<std::string, FnRef> publicFns;
+  std::vector<FnRef> worklist;
+  std::set<std::string> generated;
+  std::ostringstream protos, defs, statics, consts;
+  std::map<std::string, std::string> constPool;
+  int constN = 0, anonN = 0;
+  std::set<std::string> missingWarned;
+
+  Gen(Program &p, const CodegenOptions &o) : prog(p), opt(o) {}
+
+  void registerFile(int idx) {
+    SourceFile &sf = prog.files[idx];
+    if ((int)fileFns.size() <= idx) fileFns.resize(idx + 1);
+    for (size_t i = 0; i < sf.funcs.size(); i++) {
+      auto &f = sf.funcs[i];
+      std::string cn = "F" + std::to_string(sf.id) + "_" + f->name;
+      for (auto &ch : cn)
+        if (ch == '.') ch = '_';
+      f->cname = cn;
+      FnRef r{f.get(), cn, sf.id};
+      fileFns[idx][f->name] = r;
+      // public: first function of a function file, or any function defined in a script
+      if (sf.isScript || i == 0) {
+        if (!publicFns.count(f->name)) publicFns[f->name] = r;
+      }
+    }
+    if (sf.script) {
+      sf.script->cname = "S" + std::to_string(sf.id) + "_script";
+      sf.script->name = fs::path(sf.path).stem().string();
+    }
+  }
+
+  // Look for name.m on the search path; parse and register it.
+  bool loadFromPath(const std::string &name) {
+    for (auto &dir : prog.searchPath) {
+      fs::path p = fs::path(dir) / (name + ".m");
+      std::error_code ec;
+      if (fs::exists(p, ec)) {
+        for (auto &f : prog.files)
+          if (fs::equivalent(fs::path(f.path), p, ec)) return false;
+        std::ifstream in(p, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        int id = (int)prog.files.size();
+        SourceFile sf = parseFile(p.string(), ss.str(), id);
+        prog.files.push_back(std::move(sf));
+        registerFile(id);
+        SourceFile &nf = prog.files[id];
+        if (nf.isScript) {
+          gDiag.warn(p.string(), 1, 1, "'" + name + "' is a script file; calling scripts as functions is not supported");
+          return false;
+        }
+        if (!publicFns.count(name)) publicFns[name] = fileFns[id][nf.funcs[0]->name];
+        for (auto &f : nf.funcs) worklist.push_back(fileFns[id][f->name]);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const FnRef *findFn(const std::string &name, int fileId) {
+    if (fileId < (int)fileFns.size()) {
+      auto it = fileFns[fileId].find(name);
+      if (it != fileFns[fileId].end()) return &it->second;
+    }
+    auto it = publicFns.find(name);
+    if (it != publicFns.end()) return &it->second;
+    if (!isBuiltin(name) && loadFromPath(name)) {
+      auto it2 = publicFns.find(name);
+      if (it2 != publicFns.end()) return &it2->second;
+    }
+    return nullptr;
+  }
+
+  std::string constant(const std::string &key, const std::string &init) {
+    auto it = constPool.find(key);
+    if (it != constPool.end()) return it->second;
+    std::string n = "K" + std::to_string(++constN);
+    constPool[key] = n;
+    statics << "static OV *" << n << ";\n";
+    consts << "  " << n << " = " << init << "; " << n << "->refc = 1 << 30;\n";
+    return n;
+  }
+
+  void genFunction(const Function &f, int fileId);
+  std::string run();
+};
+
+void FnGen::fail(const ExprP &e, const std::string &m) {
+  throw CompileError(F ? F->file : G.prog.files[fileId].path, e ? e->line : 0, e ? e->col : 0, m);
+}
+void FnGen::failS(const StmtP &s, const std::string &m) {
+  throw CompileError(F ? F->file : G.prog.files[fileId].path, s ? s->line : 0, s ? s->col : 0, m);
+}
+
+std::string FnGen::resolveFn(const std::string &name, int line, int col) {
+  const FnRef *r = G.findFn(name, fileId);
+  if (r) return r->cname;
+  if (isBuiltin(name)) return "oc_bi_" + name;
+  if (!G.missingWarned.count(name)) {
+    G.missingWarned.insert(name);
+    gDiag.warn(F ? F->file : G.prog.files[fileId].path, line, col,
+               "'" + name + "' is not a known variable or function; it will be looked up at run time");
+  }
+  return "";
+}
+
+// ---------------------------------------------------------------- variable collection
+void FnGen::addVar(const std::string &n) {
+  if (n.empty() || n == "~" || vars.count(n)) return;
+  VarInfo v;
+  v.lv = "L[" + std::to_string(nslots++) + "]";
+  vars[n] = v;
+}
+
+static std::string rootName(const ExprP &e) {
+  ExprP r = e;
+  while (r && (r->k == EK::Index || r->k == EK::Field || r->k == EK::DynField)) r = r->a;
+  return r && r->k == EK::Id ? r->name : "";
+}
+
+void FnGen::collectVars(const Block &b) {
+  for (auto &s : b) {
+    switch (s->k) {
+      case SK::Assign:
+      case SK::MultiAssign:
+        for (auto &l : s->lhs)
+          if (l) addVar(rootName(l));
+        break;
+      case SK::For: addVar(s->var->name); break;
+      case SK::Try:
+        if (!s->ident.empty()) addVar(s->ident);
+        break;
+      case SK::Global:
+      case SK::Persistent:
+        for (auto &n : s->names) addVar(n);
+        break;
+      case SK::Expr: {
+        // eval("x = ...") with a literal string defines variables
+        ExprP e = s->e;
+        if (e && e->k == EK::Index && e->a->k == EK::Id && e->a->name == "eval" && !e->args.empty() &&
+            e->args[0]->k == EK::Str) {
+          try {
+            SourceFile sf = parseFile("<eval>", e->args[0]->str + "\n", -1);
+            if (sf.script) collectVars(sf.script->body);
+          } catch (...) {
+          }
+        }
+        break;
+      }
+      default: break;
+    }
+    collectVars(s->body);
+    collectVars(s->elseb);
+    collectVars(s->catchb);
+    for (auto &c : s->clauses) collectVars(c.second);
+  }
+}
+
+// ---------------------------------------------------------------- expressions
+bool FnGen::isCsList(const ExprP &e) const {
+  if (!e || e->paren) return false;
+  if (e->k == EK::Index && e->brk == '{') return true;
+  if (e->k == EK::Field || e->k == EK::DynField) return true;
+  return false;
+}
+
+// Push the values of a cs-list producing expression onto list `listName`.
+void FnGen::pushCs(const ExprP &e, const std::string &listName) {
+  if (e->k == EK::Index && e->brk == '{') {
+    std::string base = gx(e->a);
+    std::string arr, cnt, ln;
+    endStack.push_back({base, 0, (int)e->args.size()});
+    genArgsInto(e->args, base, arr, cnt, ln);
+    endStack.pop_back();
+    std::string v = uniq("cv"), n = uniq("cn");
+    sc("{ OV **" + v + "; int " + n + " = oc_brace_list(" + base + ", " + cnt + ", " + arr + ", &" + v +
+       "); oc_list_push_cs(&" + listName + ", " + n + ", " + v + "); }");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+    return;
+  }
+  std::string base = gx(e->a);
+  std::string nm;
+  if (e->k == EK::Field) nm = cstr(e->name);
+  else {
+    std::string t = gx(e->b);
+    nm = strTmp();
+    sc(nm + " = oc_to_cstr(oc_dynfield_name(" + t + ")); oc_unref(" + t + ");");
+  }
+  std::string v = uniq("cv"), n = uniq("cn");
+  sc("{ OV **" + v + "; int " + n + " = oc_field_list(" + base + ", " + nm + ", &" + v + "); oc_list_push_cs(&" +
+     listName + ", " + n + ", " + v + "); }");
+}
+
+// Evaluate argument expressions into a C array (or an oc_list when cs-lists are present).
+void FnGen::genArgsInto(const std::vector<ExprP> &args, const std::string &base, std::string &arr, std::string &cnt,
+                        std::string &listName) {
+  bool anyCs = false;
+  for (auto &a : args)
+    if (isCsList(a)) anyCs = true;
+  if (args.empty()) {
+    arr = "NULL";
+    cnt = "0";
+    listName.clear();
+    return;
+  }
+  if (!anyCs) {
+    std::vector<std::string> ts;
+    for (size_t i = 0; i < args.size(); i++) {
+      if (!base.empty() && !endStack.empty()) endStack.back().k = (int)i;
+      ts.push_back(gx(args[i]));
+    }
+    arr = uniq("a");
+    std::string decl = "OV *" + arr + "[" + std::to_string(ts.size()) + "] = {";
+    for (size_t i = 0; i < ts.size(); i++) decl += (i ? ", " : "") + ts[i];
+    sc(decl + "};");
+    cnt = std::to_string(ts.size());
+    listName.clear();
+    return;
+  }
+  listName = uniq("l");
+  sc("oc_list " + listName + " = {0, 0, NULL};");
+  for (size_t i = 0; i < args.size(); i++) {
+    if (!base.empty() && !endStack.empty()) endStack.back().k = (int)i;
+    if (isCsList(args[i])) {
+      pushCs(args[i], listName);
+    } else {
+      std::string t = gx(args[i]);
+      sc("oc_list_push(&" + listName + ", " + t + "); " + t + " = NULL;");
+    }
+  }
+  arr = listName + ".v";
+  cnt = listName + ".n";
+}
+
+std::string FnGen::callFn(const std::string &fn, const std::string &name, const std::vector<ExprP> &args, int line,
+                          int col) {
+  std::string arr, cnt, ln;
+  genArgsInto(args, "", arr, cnt, ln);
+  std::string t = tmp();
+  if (fn.empty()) sc(t + " = oc_call_named(" + cstr(name) + ", " + cnt + ", " + arr + ");");
+  else sc(t + " = oc_call1(" + fn + ", " + cstr(name) + ", " + cnt + ", " + arr + ");");
+  if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  (void)line;
+  (void)col;
+  return t;
+}
+
+std::string FnGen::specialValue(const std::string &name, const std::vector<ExprP> &args, const ExprP &e,
+                                bool &handled) {
+  handled = true;
+  if (name == "nargin" && args.empty()) {
+    std::string t = tmp();
+    sc(t + " = oc_scalar((double)nin);");
+    return t;
+  }
+  if (name == "nargout" && args.empty()) {
+    std::string t = tmp();
+    sc(t + " = oc_scalar((double)nout);");
+    return t;
+  }
+  if (name == "isargout") {
+    std::string t = tmp();
+    if (args.size() == 1) {
+      std::string a = gx(args[0]);
+      sc(t + " = oc_logical(oc_to_double(" + a + ", \"isargout\") <= (nout > 1 ? nout : 1));");
+    } else {
+      sc(t + " = oc_logical(1);");
+    }
+    return t;
+  }
+  if (name == "exist" && !args.empty() && args[0]->k == EK::Str) {
+    std::string n = args[0]->str;
+    std::string kind = args.size() > 1 && args[1]->k == EK::Str ? args[1]->str : "";
+    std::string t = tmp();
+    if (isVar(n) && (kind.empty() || kind == "var")) {
+      sc(t + " = oc_scalar(" + vars[n].lv + " ? 1.0 : 0.0);");
+      return t;
+    }
+    if (kind == "var") {
+      sc(t + " = oc_scalar(0);");
+      return t;
+    }
+    const FnRef *r = G.findFn(n, fileId);
+    double code = r ? 2 : (isBuiltin(n) ? 5 : 0);
+    if (code == 0) {
+      // fall back to runtime file checks
+      std::string a = gx(args[0]);
+      sc(t + " = oc_call1(oc_bi_exist, \"exist\", 1, &" + a + ");");
+      return t;
+    }
+    sc(t + " = oc_scalar(" + dbl(code) + ");");
+    return t;
+  }
+  if (name == "eval" || name == "evalin" || name == "assignin" || name == "inputname") {
+    if (name == "eval") fail(e, "eval: only statements with a literal string argument can be compiled by octc");
+    fail(e, name + ": dynamic workspace access is not supported by octc");
+  }
+  handled = false;
+  return "";
+}
+
+std::string FnGen::genIndexValue(const ExprP &e) {
+  // e->k == EK::Index
+  ExprP base = e->a;
+  if (base->k == EK::Id && !isVar(base->name)) {
+    const std::string &name = base->name;
+    if (e->brk == '{') fail(e, "'" + name + "' undefined (brace indexing of a function)");
+    if (kCompilerSpecial.count(name) && !G.findFn(name, fileId)) {
+      bool handled;
+      std::string t = specialValue(name, e->args, e, handled);
+      if (handled) return t;
+    }
+    std::string fn = resolveFn(name, e->line, e->col);
+    return callFn(fn, name, e->args, e->line, e->col);
+  }
+  std::string b = gx(base);
+  std::string arr, cnt, ln;
+  endStack.push_back({b, 0, (int)e->args.size()});
+  genArgsInto(e->args, b, arr, cnt, ln);
+  endStack.pop_back();
+  std::string t = tmp();
+  if (e->brk == '(' && base->k == EK::Id)
+    sc(t + " = oc_index_named(" + b + ", " + cnt + ", " + arr + ", " + cstr(base->name) + ");");
+  else if (e->brk == '(') sc(t + " = oc_index(" + b + ", " + cnt + ", " + arr + ");");
+  else sc(t + " = oc_brace(" + b + ", " + cnt + ", " + arr + ");");
+  if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  return t;
+}
+
+std::string FnGen::gx(const ExprP &e) {
+  switch (e->k) {
+    case EK::Num: {
+      std::string init = e->imag ? "oc_complex(0.0, " + dbl(e->num) + ")" : "oc_scalar(" + dbl(e->num) + ")";
+      std::string k = G.constant((e->imag ? "i:" : "n:") + dbl(e->num), init);
+      std::string t = tmp();
+      sc(t + " = oc_ref(" + k + ");");
+      return t;
+    }
+    case EK::Str: {
+      std::string init = e->dq ? "oc_str_dq(" + cstr(e->str) + ", " + std::to_string(e->str.size()) + ")"
+                               : "oc_strn(" + cstr(e->str) + ", " + std::to_string(e->str.size()) + ")";
+      std::string k = G.constant((e->dq ? "d:" : "s:") + e->str, init);
+      std::string t = tmp();
+      sc(t + " = oc_ref(" + k + ");");
+      return t;
+    }
+    case EK::Id: {
+      if (isVar(e->name)) {
+        std::string t = tmp();
+        sc(t + " = oc_var(" + vars[e->name].lv + ", " + cstr(e->name) + ");");
+        return t;
+      }
+      if (kCompilerSpecial.count(e->name) && !G.findFn(e->name, fileId)) {
+        bool handled;
+        std::string t = specialValue(e->name, {}, e, handled);
+        if (handled) return t;
+      }
+      std::string fn = resolveFn(e->name, e->line, e->col);
+      return callFn(fn, e->name, {}, e->line, e->col);
+    }
+    case EK::Colon: {
+      std::string t = tmp();
+      sc(t + " = oc_magic_colon();");
+      return t;
+    }
+    case EK::End: {
+      if (endStack.empty() || endStack.back().base[0] == '@')
+        fail(e, "'end': nonconformant arguments (end used outside of an index expression)");
+      EndCtx &c = endStack.back();
+      std::string t = tmp();
+      sc(t + " = oc_end(" + c.base + ", " + std::to_string(c.k) + ", " + std::to_string(c.n) + ");");
+      return t;
+    }
+    case EK::Bin: {
+      std::string a = gx(e->a);
+      std::string b = gx(e->b);
+      std::string t = tmp();
+      sc(t + " = oc_binary(" + std::to_string(e->op) + ", " + a + ", " + b + ");");
+      return t;
+    }
+    case EK::Un: {
+      std::string a = gx(e->a);
+      std::string t = tmp();
+      int op = e->op == U_NEG ? 0 : (e->op == U_NOT ? 1 : 2);
+      sc(t + " = oc_unary(" + std::to_string(op) + ", " + a + ");");
+      return t;
+    }
+    case EK::Postfix: {
+      std::string a = gx(e->a);
+      std::string t = tmp();
+      sc(t + " = oc_unary(" + std::string(e->op == U_CTRANSPOSE ? "4" : "3") + ", " + a + ");");
+      return t;
+    }
+    case EK::AndAnd:
+    case EK::OrOr: {
+      bool isAnd = e->k == EK::AndAnd;
+      std::string t = tmp();
+      std::string a = gx(e->a);
+      std::string c = uniq("c");
+      sc("int " + c + " = oc_istrue_sc(" + a + ", " + cstr(isAnd ? "&&" : "||") + ");");
+      sc(std::string("if (") + (isAnd ? "" : "!") + c + ") {");
+      std::string b = gx(e->b);
+      sc(t + " = oc_logical(oc_istrue_sc(" + b + ", " + cstr(isAnd ? "&&" : "||") + "));");
+      sc("} else {");
+      sc(t + " = oc_logical(" + std::string(isAnd ? "0" : "1") + ");");
+      sc("}");
+      return t;
+    }
+    case EK::Range: {
+      std::string a = gx(e->a);
+      std::string b = e->b ? gx(e->b) : "NULL";
+      std::string c = gx(e->c);
+      std::string t = tmp();
+      sc(t + " = oc_range(" + a + ", " + b + ", " + c + ");");
+      return t;
+    }
+    case EK::Index: return genIndexValue(e);
+    case EK::Field: {
+      std::string b = gx(e->a);
+      std::string t = tmp();
+      sc(t + " = oc_field(" + b + ", " + cstr(e->name) + ");");
+      return t;
+    }
+    case EK::DynField: {
+      std::string b = gx(e->a);
+      std::string n = gx(e->b);
+      std::string s = strTmp();
+      std::string t = tmp();
+      sc(s + " = oc_to_cstr(" + n + ");");
+      sc(t + " = oc_field(" + b + ", " + s + ");");
+      return t;
+    }
+    case EK::Matrix:
+    case EK::Cell: {
+      bool cell = e->k == EK::Cell;
+      std::string t = tmp();
+      if (e->rows.empty()) {
+        sc(t + (cell ? " = oc_cell_new(0, 0);" : " = oc_empty();"));
+        return t;
+      }
+      std::vector<std::string> rowVals;
+      for (auto &row : e->rows) {
+        bool anyCs = false;
+        for (auto &x : row)
+          if (isCsList(x)) anyCs = true;
+        std::string rv = tmp();
+        if (!anyCs && !cell && row.size() == 1) {
+          std::string v = gx(row[0]);
+          sc(rv + " = " + v + "; " + v + " = NULL;");
+        } else if (!anyCs) {
+          std::vector<std::string> ts;
+          for (auto &x : row) ts.push_back(gx(x));
+          std::string arr = uniq("a");
+          std::string decl = "OV *" + arr + "[" + std::to_string(ts.size()) + "] = {";
+          for (size_t i = 0; i < ts.size(); i++) decl += (i ? ", " : "") + ts[i];
+          sc(decl + "};");
+          if (cell) sc(rv + " = oc_cell_from_values(" + std::to_string(ts.size()) + ", " + arr + ", 1);");
+          else sc(rv + " = oc_horzcat(" + std::to_string(ts.size()) + ", " + arr + ");");
+        } else {
+          std::string ln = uniq("l");
+          sc("oc_list " + ln + " = {0, 0, NULL};");
+          for (auto &x : row) {
+            if (isCsList(x)) pushCs(x, ln);
+            else {
+              std::string v = gx(x);
+              sc("oc_list_push(&" + ln + ", " + v + "); " + v + " = NULL;");
+            }
+          }
+          if (cell) sc(rv + " = oc_cell_from_values(" + ln + ".n, " + ln + ".v, 1);");
+          else sc(rv + " = oc_horzcat(" + ln + ".n, " + ln + ".v);");
+          sc("oc_list_free(&" + ln + ");");
+        }
+        rowVals.push_back(rv);
+      }
+      if (rowVals.size() == 1) {
+        sc(t + " = " + rowVals[0] + "; " + rowVals[0] + " = NULL;");
+      } else {
+        std::string arr = uniq("a");
+        std::string decl = "OV *" + arr + "[" + std::to_string(rowVals.size()) + "] = {";
+        for (size_t i = 0; i < rowVals.size(); i++) decl += (i ? ", " : "") + rowVals[i];
+        sc(decl + "};");
+        sc(t + " = oc_vertcat(" + std::to_string(rowVals.size()) + ", " + arr + ");");
+      }
+      return t;
+    }
+    case EK::Anon: return genAnon(e);
+    case EK::FHandle: {
+      std::string t = tmp();
+      std::string fn = resolveFn(e->name, e->line, e->col);
+      if (fn.empty()) {
+        sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(e->name) + "); if (!f_) oc_error(\"@" + e->name +
+           ": function not found\"); " + t + " = oc_fhandle(f_, " + cstr(e->name) + "); }");
+      } else {
+        sc(t + " = oc_fhandle(" + fn + ", " + cstr(e->name) + ");");
+      }
+      return t;
+    }
+  }
+  fail(e, "internal error: unknown expression");
+}
+
+// Free variables of an anonymous function body.
+static void freeNames(const ExprP &e, const std::set<std::string> &bound, std::vector<std::string> &out) {
+  if (!e) return;
+  if (e->k == EK::Id) {
+    if (!bound.count(e->name) && std::find(out.begin(), out.end(), e->name) == out.end()) out.push_back(e->name);
+    return;
+  }
+  if (e->k == EK::Anon) {
+    std::set<std::string> b2 = bound;
+    for (auto &p : e->params) b2.insert(p);
+    freeNames(e->a, b2, out);
+    return;
+  }
+  freeNames(e->a, bound, out);
+  freeNames(e->b, bound, out);
+  freeNames(e->c, bound, out);
+  for (auto &x : e->args) freeNames(x, bound, out);
+  for (auto &r : e->rows)
+    for (auto &x : r) freeNames(x, bound, out);
+}
+
+// ---------------------------------------------------------------- statements
+std::string FnGen::condition(const ExprP &e) {
+  // Returns name of an int holding the truth value. Emits a scope.
+  std::string c = uniq("c");
+  line("int " + c + ";");
+  beginScope();
+  sc(c + " = " + condValue(e) + ";");
+  endScope();
+  return c;
+}
+
+// Conditions: || and && short-circuit. Octave >= 7 does NOT short-circuit | and &
+// inside if/while conditions (unlike Matlab), so they are evaluated elementwise.
+std::string FnGen::condValue(const ExprP &e) {
+  if (e->k == EK::AndAnd || e->k == EK::OrOr) {
+    bool isOr = e->k == EK::OrOr;
+    std::string r = uniq("c");
+    std::string a = gx(e->a);
+    sc("int " + r + " = oc_istrue_sc(" + a + ", " + cstr(isOr ? "||" : "&&") + ");");
+    sc(std::string("if (") + (isOr ? "!" : "") + r + ") {");
+    std::string b = gx(e->b);
+    sc(r + " = oc_istrue_sc(" + b + ", " + cstr(isOr ? "||" : "&&") + ");");
+    sc("}");
+    return r;
+  }
+  std::string t = gx(e);
+  return "oc_istrue(" + t + ")";
+}
+
+void FnGen::emitCleanupsForJump(bool toLoop) {
+  for (int i = (int)cstack.size() - 1; i >= 0; i--) {
+    CleanupEntry &c = cstack[i];
+    if (c.kind == CleanupEntry::Loop) {
+      if (toLoop) return;
+      continue;
+    }
+    if (c.kind == CleanupEntry::Try) line("oc_try_pop();");
+    else if (c.kind == CleanupEntry::Unwind) {
+      line("oc_try_pop();");
+      // run cleanup block inline (without this entry to avoid recursion)
+      std::vector<CleanupEntry> save(cstack.begin() + i, cstack.end());
+      cstack.erase(cstack.begin() + i, cstack.end());
+      line("{");
+      ind++;
+      genBlock(*c.cleanup);
+      ind--;
+      line("}");
+      cstack.insert(cstack.end(), save.begin(), save.end());
+    } else if (c.kind == CleanupEntry::IterVal) {
+      line("oc_unref(" + c.data + "); " + c.data + " = NULL;");
+    }
+  }
+}
+
+void FnGen::genBlock(const Block &b) {
+  for (auto &s : b) genStmt(s);
+}
+
+void FnGen::assignTo(const ExprP &lhs, const std::string &val, bool print) {
+  // val: temp holding the value (ownership stays with the temp)
+  std::string root = rootName(lhs);
+  VarInfo &v = vars[root];
+  if (lhs->k == EK::Id) {
+    sc("oc_set(&" + v.lv + ", oc_ref(" + val + "));");
+  } else {
+    // flatten chain
+    std::vector<ExprP> chain;
+    for (ExprP r = lhs; r->k != EK::Id; r = r->a) chain.push_back(r);
+    std::reverse(chain.begin(), chain.end());
+    std::string subs = uniq("sub");
+    std::vector<std::string> lists;
+    sc("oc_sub " + subs + "[" + std::to_string(chain.size()) + "];");
+    for (size_t k = 0; k < chain.size(); k++) {
+      ExprP c = chain[k];
+      std::string sk = subs + "[" + std::to_string(k) + "]";
+      if (c->k == EK::Field) {
+        sc(sk + ".kind = OC_SUB_FIELD; " + sk + ".n = 0; " + sk + ".idx = NULL; " + sk + ".name = " + cstr(c->name) +
+           ";");
+      } else if (c->k == EK::DynField) {
+        std::string n = gx(c->b);
+        std::string s = strTmp();
+        sc(s + " = oc_to_cstr(" + n + ");");
+        sc(sk + ".kind = OC_SUB_FIELD; " + sk + ".n = 0; " + sk + ".idx = NULL; " + sk + ".name = " + s + ";");
+      } else {
+        bool usesEnd = false;
+        std::function<bool(const ExprP &)> hasEnd = [&](const ExprP &x) -> bool {
+          if (!x) return false;
+          if (x->k == EK::End) return true;
+          if (x->k == EK::Index) {
+            // indexing a variable opens its own `end` context; a function call does not
+            bool ownCtx = !(x->a->k == EK::Id && !isVar(x->a->name));
+            if (ownCtx) return hasEnd(x->a);
+            for (auto &y : x->args)
+              if (hasEnd(y)) return true;
+            return false;
+          }
+          if (hasEnd(x->a) || hasEnd(x->b) || hasEnd(x->c)) return true;
+          for (auto &r : x->rows)
+            for (auto &y : r)
+              if (hasEnd(y)) return true;
+          return false;
+        };
+        for (auto &a : c->args)
+          if (hasEnd(a)) usesEnd = true;
+        std::string base = "NULL";
+        if (usesEnd) {
+          base = tmp();
+          sc(base + " = oc_peek(" + v.lv + ", " + std::to_string(k) + ", " + subs + ");");
+        }
+        std::string arr, cnt, ln;
+        endStack.push_back({base == "NULL" ? "@noend" : base, 0, (int)c->args.size()});
+        genArgsInto(c->args, base, arr, cnt, ln);
+        endStack.pop_back();
+        sc(sk + ".kind = " + std::string(c->brk == '(' ? "OC_SUB_PAREN" : "OC_SUB_BRACE") + "; " + sk + ".n = " + cnt +
+           "; " + sk + ".idx = " + arr + "; " + sk + ".name = NULL;");
+        if (!ln.empty()) lists.push_back(ln);  // must stay alive until oc_assign
+      }
+    }
+    sc("oc_assign(&" + v.lv + ", " + std::to_string(chain.size()) + ", " + subs + ", " + val + ");");
+    for (auto &ln : lists) sc("oc_list_free(&" + ln + ");");
+  }
+  if (print) display(v.lv, root);
+}
+
+void FnGen::genAssign(const StmtP &s) {
+  ExprP lhs = s->lhs[0];
+  ExprP rhs = s->e;
+  if (s->aop >= 0) {
+    auto b = std::make_shared<Expr>(EK::Bin);
+    b->op = s->aop;
+    b->a = lhs;
+    b->b = rhs;
+    b->line = s->line;
+    b->col = s->col;
+    rhs = b;
+  }
+  beginScope();
+  std::string root = rootName(lhs);
+  if (lhs->k == EK::Id) {
+    std::string t = gx(rhs);
+    sc("oc_set(&" + vars[root].lv + ", " + t + "); " + t + " = NULL;");
+    if (s->print) display(vars[root].lv, root);
+  } else {
+    std::string t = gx(rhs);
+    assignTo(lhs, t, s->print);
+  }
+  endScope();
+}
+
+void FnGen::genMultiAssign(const StmtP &s) {
+  int n = (int)s->lhs.size();
+  beginScope();
+  std::string o = uniq("o");
+  sc("OV *" + o + "[" + std::to_string(n) + "] = {0};");
+  ExprP r = s->e;
+  std::string ns = std::to_string(n);
+  auto callNamed = [&](const std::string &name, const std::vector<ExprP> &args, const ExprP &at) {
+    std::string fn = resolveFn(name, at->line, at->col);
+    std::string arr, cnt, ln;
+    genArgsInto(args, "", arr, cnt, ln);
+    if (fn.empty()) {
+      sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(name) + "); if (!f_) oc_undefined(" + cstr(name) + "); oc_calln(f_, " +
+         cstr(name) + ", " + cnt + ", " + arr + ", " + ns + ", " + o + "); }");
+    } else {
+      sc("oc_calln(" + fn + ", " + cstr(name) + ", " + cnt + ", " + arr + ", " + ns + ", " + o + ");");
+    }
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  };
+  if (r->k == EK::Id && !isVar(r->name)) {
+    callNamed(r->name, {}, r);
+  } else if (r->k == EK::Index && r->brk == '(' && r->a->k == EK::Id && !isVar(r->a->name)) {
+    callNamed(r->a->name, r->args, r);
+  } else if (r->k == EK::Index && r->brk == '(' && !r->paren) {
+    std::string b = gx(r->a);
+    std::string arr, cnt, ln;
+    endStack.push_back({b, 0, (int)r->args.size()});
+    genArgsInto(r->args, b, arr, cnt, ln);
+    endStack.pop_back();
+    sc("if (" + b + "->cls == OC_FUNC) { oc_call(" + b + ", " + cnt + ", " + arr + ", " + ns + ", " + o +
+       "); } else { " + o + "[0] = oc_index(" + b + ", " + cnt + ", " + arr + "); }");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  } else if (isCsList(r)) {
+    std::string ln = uniq("l");
+    sc("oc_list " + ln + " = {0, 0, NULL};");
+    pushCs(r, ln);
+    sc("if (" + ln + ".n < " + ns + ") oc_error(\"some elements undefined in index list\");");
+    sc("{ int q_; for (q_ = 0; q_ < " + ns + "; q_++) " + o + "[q_] = oc_ref(" + ln + ".v[q_]); }");
+    sc("oc_list_free(&" + ln + ");");
+  } else {
+    if (n > 1) failS(s, "invalid number of output arguments for this expression");
+    std::string t = gx(r);
+    sc(o + "[0] = " + t + "; " + t + " = NULL;");
+  }
+  for (int i = 0; i < n; i++) {
+    std::string oi = o + "[" + std::to_string(i) + "]";
+    if (!s->lhs[i]) {
+      sc("oc_unref(" + oi + ");");
+      continue;
+    }
+    sc("if (!" + oi + ") oc_error(\"element number " + std::to_string(i + 1) + " undefined in return list\");");
+    std::string root = rootName(s->lhs[i]);
+    if (s->lhs[i]->k == EK::Id) {
+      sc("oc_set(&" + vars[root].lv + ", " + oi + "); " + oi + " = NULL;");
+      if (s->print) display(vars[root].lv, root);
+    } else {
+      std::string t = tmp();
+      sc(t + " = " + oi + "; " + oi + " = NULL;");
+      assignTo(s->lhs[i], t, s->print);
+    }
+  }
+  endScope();
+}
+
+bool FnGen::specialCall(const StmtP &s, const ExprP &call, const std::string &name, const std::vector<ExprP> &args) {
+  (void)call;
+  if (name == "clear" || name == "clearvars") {
+    std::vector<std::string> names;
+    bool all = args.empty();
+    for (auto &a : args) {
+      if (a->k != EK::Str) failS(s, "clear: only literal variable names are supported");
+      if (a->str == "all" || a->str == "-all" || a->str == "-a" || a->str == "variables" || a->str == "-v")
+        all = true;
+      else if (a->str == "functions" || a->str == "-f" || a->str == "global" || a->str == "-g") {
+      } else names.push_back(a->str);
+    }
+    for (auto &kv : vars) {
+      bool hit = all;
+      for (auto &pat : names) {
+        if (pat.find('*') != std::string::npos) {
+          std::string pre = pat.substr(0, pat.find('*'));
+          if (kv.first.compare(0, pre.size(), pre) == 0) hit = true;
+        } else if (pat == kv.first) hit = true;
+      }
+      if (hit && !kv.second.global && !kv.second.persistent) line("oc_set(&" + kv.second.lv + ", NULL);");
+    }
+    return true;
+  }
+  if (name == "narginchk" || name == "nargoutchk") {
+    if (args.size() != 2) failS(s, name + ": requires two arguments");
+    beginScope();
+    std::string lo = gx(args[0]), hi = gx(args[1]);
+    std::string who = name == "narginchk" ? "nin" : "nout";
+    sc("if (" + who + " < oc_to_double(" + lo + ", \"" + name + "\")) oc_error(\"" + name + ": not enough " +
+       (name == "narginchk" ? "input" : "output") + " arguments\");");
+    sc("if (" + who + " > oc_to_double(" + hi + ", \"" + name + "\")) oc_error(\"" + name + ": too many " +
+       (name == "narginchk" ? "input" : "output") + " arguments\");");
+    endScope();
+    return true;
+  }
+  if (name == "keyboard" || name == "who" || name == "whos") return true;
+  if (name == "eval") {
+    if (args.empty() || args[0]->k != EK::Str)
+      failS(s, "eval: only a literal string argument can be compiled ahead of time");
+    SourceFile sf;
+    try {
+      sf = parseFile(F ? F->file : "<eval>", args[0]->str + "\n", -1);
+    } catch (CompileError &ce) {
+      if (args.size() >= 2 && args[1]->k == EK::Str) {
+        sf = parseFile(F ? F->file : "<eval>", args[1]->str + "\n", -1);
+      } else {
+        throw;
+      }
+    }
+    if (!sf.script) failS(s, "eval: function definitions inside eval are not supported");
+    if (args.size() >= 2 && args[1]->k == EK::Str) {
+      // eval(try, catch)
+      SourceFile cf = parseFile(F ? F->file : "<eval>", args[1]->str + "\n", -1);
+      auto t = std::make_shared<Stmt>(SK::Try);
+      t->line = s->line;
+      t->body = sf.script->body;
+      if (cf.script) t->catchb = cf.script->body;
+      genStmt(t);
+    } else {
+      genBlock(sf.script->body);
+    }
+    return true;
+  }
+  return false;
+}
+
+void FnGen::genExprStmt(const StmtP &s) {
+  ExprP e = s->e;
+  // statement-level calls: nargout = 0, result goes to ans
+  std::string fnName;
+  std::vector<ExprP> args;
+  bool isCall = false;
+  if (e->k == EK::Id && !isVar(e->name) && !e->paren) {
+    fnName = e->name;
+    isCall = true;
+  } else if (e->k == EK::Index && e->brk == '(' && !e->paren && e->a->k == EK::Id && !isVar(e->a->name)) {
+    fnName = e->a->name;
+    args = e->args;
+    isCall = true;
+  }
+  if (isCall) {
+    if (kCompilerSpecial.count(fnName) && !G.findFn(fnName, fileId)) {
+      if (specialCall(s, e, fnName, args)) return;
+    }
+    beginScope();
+    std::string fn = resolveFn(fnName, e->line, e->col);
+    std::string arr, cnt, ln;
+    genArgsInto(args, "", arr, cnt, ln);
+    std::string o = uniq("o");
+    sc("OV *" + o + "[1] = {0};");
+    if (fn.empty()) {
+      sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(fnName) + "); if (!f_) oc_undefined(" + cstr(fnName) + "); f_(NULL, " +
+         cnt + ", " + arr + ", 0, " + o + "); }");
+    } else {
+      sc(fn + "(NULL, " + cnt + ", " + arr + ", 0, " + o + ");");
+    }
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+    std::string ans = vars["ans"].lv;
+    sc("if (" + o + "[0]) { oc_set(&" + ans + ", " + o + "[0]);" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
+       " }");
+    endScope();
+    return;
+  }
+  beginScope();
+  if (e->k == EK::Id && isVar(e->name)) {
+    std::string t = gx(e);
+    if (s->print) display(t, e->name);
+    endScope();
+    return;
+  }
+  std::string ans = vars["ans"].lv;
+  if (e->k == EK::Index && e->brk == '(' && !e->paren) {
+    // x(...) where x may hold a function handle: call with nargout = 0
+    std::string b = gx(e->a);
+    std::string arr, cnt, ln;
+    endStack.push_back({b, 0, (int)e->args.size()});
+    genArgsInto(e->args, b, arr, cnt, ln);
+    endStack.pop_back();
+    std::string t = tmp();
+    sc("if (" + b + "->cls == OC_FUNC) { OV *o_[1] = {0}; oc_call(" + b + ", " + cnt + ", " + arr + ", 0, o_); " + t +
+       " = o_[0]; } else " + t + " = oc_index(" + b + ", " + cnt + ", " + arr + ");");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+    sc("if (" + t + ") { oc_set(&" + ans + ", oc_ref(" + t + "));" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
+       " }");
+    endScope();
+    return;
+  }
+  if (isCsList(e)) {
+    std::string ln = uniq("l");
+    sc("oc_list " + ln + " = {0, 0, NULL};");
+    pushCs(e, ln);
+    sc("{ int q_; for (q_ = 0; q_ < " + ln + ".n; q_++) { oc_set(&" + ans + ", oc_ref(" + ln + ".v[q_]));" +
+       (s->print ? " oc_display(" + ans + ", \"ans\");" : "") + " } }");
+    sc("oc_list_free(&" + ln + ");");
+    endScope();
+    return;
+  }
+  std::string t = gx(e);
+  sc("oc_set(&" + ans + ", " + t + "); " + t + " = NULL;");
+  if (s->print) display(ans, "ans");
+  endScope();
+}
+
+void FnGen::genStmt(const StmtP &s) {
+  if (G.opt.lineDirectives && F) line("#line " + std::to_string(s->line) + " " + cstr(F->file));
+  switch (s->k) {
+    case SK::NoOp: return;
+    case SK::Expr: genExprStmt(s); return;
+    case SK::Assign: genAssign(s); return;
+    case SK::MultiAssign: genMultiAssign(s); return;
+    case SK::If: {
+      int opened = 0;
+      for (size_t i = 0; i < s->clauses.size(); i++) {
+        std::string c = condition(s->clauses[i].first);
+        line("if (" + c + ") {");
+        ind++;
+        genBlock(s->clauses[i].second);
+        ind--;
+        line("} else {");
+        ind++;
+        opened++;
+      }
+      if (s->hasElse) genBlock(s->elseb);
+      for (int i = 0; i < opened; i++) {
+        ind--;
+        line("}");
+      }
+      return;
+    }
+    case SK::While: {
+      line("for (;;) {");
+      ind++;
+      std::string c = condition(s->e);
+      line("if (!" + c + ") break;");
+      cstack.push_back({CleanupEntry::Loop, "", nullptr, false});
+      genBlock(s->body);
+      cstack.pop_back();
+      ind--;
+      line("}");
+      return;
+    }
+    case SK::DoUntil: {
+      std::string lbl = uniq("Lcont");
+      line("for (;;) {");
+      ind++;
+      CleanupEntry ce{CleanupEntry::Loop, lbl, nullptr, true};
+      cstack.push_back(ce);
+      genBlock(s->body);
+      cstack.pop_back();
+      line(lbl + ": ;");
+      std::string c = condition(s->e);
+      line("if (" + c + ") break;");
+      ind--;
+      line("}");
+      return;
+    }
+    case SK::For: {
+      std::string var = vars[s->var->name].lv;
+      ExprP r = s->e;
+      if (r->k == EK::Range && !r->paren) {
+        std::string b = uniq("rb"), st = uniq("rs"), l = uniq("rl"), n = uniq("rn"), k = uniq("rk");
+        line("{");
+        ind++;
+        line("double " + b + ", " + st + " = 1.0, " + l + "; oc_idx " + n + ", " + k + ";");
+        beginScope();
+        std::string ta = gx(r->a);
+        std::string tb = r->b ? gx(r->b) : "";
+        std::string tc = gx(r->c);
+        sc(b + " = oc_numel(" + ta + ") ? oc_to_double(" + ta + ", \"for\") : NAN;");
+        if (r->b) sc(st + " = oc_numel(" + tb + ") ? oc_to_double(" + tb + ", \"for\") : NAN;");
+        sc(l + " = oc_numel(" + tc + ") ? oc_to_double(" + tc + ", \"for\") : NAN;");
+        endScope();
+        line(n + " = oc_range_count(" + b + ", " + st + ", " + l + "); if (" + n + " < 0) " + n + " = 0;");
+        line("if (" + n + " == 0) oc_set(&" + var + ", oc_alloc(OC_DOUBLE, 1, 0));");
+        line("for (" + k + " = 0; " + k + " < " + n + "; " + k + "++) {");
+        ind++;
+        line("double v_ = " + b + " + (double)" + k + " * " + st + "; if ((" + st + " > 0 && v_ > " + l + ") || (" + st +
+             " < 0 && v_ < " + l + ")) v_ = " + l + ";");
+        line("oc_set(&" + var + ", oc_scalar(v_));");
+        cstack.push_back({CleanupEntry::Loop, "", nullptr, false});
+        genBlock(s->body);
+        cstack.pop_back();
+        ind--;
+        line("}");
+        ind--;
+        line("}");
+        return;
+      }
+      std::string it = uniq("it"), nc = uniq("nc"), k = uniq("k");
+      line("{");
+      ind++;
+      line("OV *" + it + " = NULL; oc_idx " + nc + ", " + k + ";");
+      beginScope();
+      std::string t = gx(r);
+      sc(it + " = " + t + "; " + t + " = NULL;");
+      endScope();
+      line(nc + " = oc_numel(" + it + ") == 0 ? 0 : (" + it + "->cls == OC_FUNC ? 1 : " + it + "->c);");
+      line("if (" + nc + " == 0) oc_set(&" + var + ", oc_empty());");
+      line("for (" + k + " = 0; " + k + " < " + nc + "; " + k + "++) {");
+      ind++;
+      line("oc_set(&" + var + ", oc_index_cols(" + it + ", " + k + "));");
+      cstack.push_back({CleanupEntry::IterVal, it, nullptr, false});
+      cstack.push_back({CleanupEntry::Loop, "", nullptr, false});
+      genBlock(s->body);
+      cstack.pop_back();
+      cstack.pop_back();
+      ind--;
+      line("}");
+      line("oc_unref(" + it + ");");
+      ind--;
+      line("}");
+      return;
+    }
+    case SK::Switch: {
+      std::string sw = uniq("sw");
+      line("{");
+      ind++;
+      line("OV *" + sw + " = NULL;");
+      beginScope();
+      std::string t = gx(s->e);
+      sc(sw + " = " + t + "; " + t + " = NULL;");
+      endScope();
+      cstack.push_back({CleanupEntry::IterVal, sw, nullptr, false});
+      int opened = 0;
+      for (auto &cl : s->clauses) {
+        std::string c = uniq("c");
+        line("int " + c + ";");
+        beginScope();
+        std::string cv = gx(cl.first);
+        sc(c + " = oc_switch_match(" + sw + ", " + cv + ");");
+        endScope();
+        line("if (" + c + ") {");
+        ind++;
+        genBlock(cl.second);
+        ind--;
+        line("} else {");
+        ind++;
+        opened++;
+      }
+      if (s->hasElse) genBlock(s->elseb);
+      for (int i = 0; i < opened; i++) {
+        ind--;
+        line("}");
+      }
+      cstack.pop_back();
+      line("oc_unref(" + sw + ");");
+      ind--;
+      line("}");
+      return;
+    }
+    case SK::Break:
+    case SK::Continue: {
+      bool inLoop = false;
+      const CleanupEntry *loop = nullptr;
+      for (int i = (int)cstack.size() - 1; i >= 0; i--)
+        if (cstack[i].kind == CleanupEntry::Loop) {
+          inLoop = true;
+          loop = &cstack[i];
+          break;
+        }
+      if (!inLoop) {
+        // Octave: break/continue outside a loop is ignored in scripts (acts like return in functions)
+        if (s->k == SK::Break) {
+          emitCleanupsForJump(false);
+          line("goto " + retLabel + ";");
+        }
+        return;
+      }
+      std::string lbl = loop->doUntil && s->k == SK::Continue ? loop->data : "";
+      emitCleanupsForJump(true);
+      if (s->k == SK::Break) line("break;");
+      else if (!lbl.empty()) line("goto " + lbl + ";");
+      else line("continue;");
+      return;
+    }
+    case SK::Return:
+      emitCleanupsForJump(false);
+      line("goto " + retLabel + ";");
+      return;
+    case SK::Try: {
+      std::string tr = uniq("tr");
+      line("{");
+      ind++;
+      line("oc_try " + tr + "; oc_try_push(&" + tr + ");");
+      line("if (setjmp(" + tr + ".jb) == 0) {");
+      ind++;
+      cstack.push_back({CleanupEntry::Try, "", nullptr, false});
+      genBlock(s->body);
+      cstack.pop_back();
+      line("oc_try_pop();");
+      ind--;
+      line("} else {");
+      ind++;
+      line("oc_try_caught(&" + tr + ");");
+      if (!s->ident.empty()) line("oc_set(&" + vars[s->ident].lv + ", oc_lasterror());");
+      genBlock(s->catchb);
+      ind--;
+      line("}");
+      ind--;
+      line("}");
+      return;
+    }
+    case SK::Unwind: {
+      std::string tr = uniq("tr"), err = uniq("ue");
+      line("{");
+      ind++;
+      line("oc_try " + tr + "; int " + err + " = 0; oc_try_push(&" + tr + ");");
+      line("if (setjmp(" + tr + ".jb) == 0) {");
+      ind++;
+      CleanupEntry ce{CleanupEntry::Unwind, "", &s->catchb, false};
+      cstack.push_back(ce);
+      genBlock(s->body);
+      cstack.pop_back();
+      line("oc_try_pop();");
+      ind--;
+      line("} else {");
+      ind++;
+      line("oc_try_caught(&" + tr + "); " + err + " = 1;");
+      ind--;
+      line("}");
+      genBlock(s->catchb);
+      line("if (" + err + ") oc_rethrow_last();");
+      ind--;
+      line("}");
+      return;
+    }
+    case SK::Global: {
+      for (size_t i = 0; i < s->names.size(); i++) {
+        VarInfo &v = vars[s->names[i]];
+        if (s->inits[i]) {
+          beginScope();
+          std::string t = gx(s->inits[i]);
+          sc("if (oc_isempty(" + v.lv + ") && " + v.lv + "->cls == OC_DOUBLE) { oc_set(&" + v.lv + ", " + t + "); " + t +
+             " = NULL; }");
+          endScope();
+        }
+      }
+      return;
+    }
+    case SK::Persistent: {
+      for (size_t i = 0; i < s->names.size(); i++) {
+        VarInfo &v = vars[s->names[i]];
+        line("if (!" + v.lv + ") {");
+        ind++;
+        if (s->inits[i]) {
+          beginScope();
+          std::string t = gx(s->inits[i]);
+          sc(v.lv + " = " + t + "; " + t + " = NULL;");
+          endScope();
+        } else {
+          line(v.lv + " = oc_empty();");
+        }
+        ind--;
+        line("}");
+      }
+      return;
+    }
+  }
+}
+
+std::string FnGen::genAnon(const ExprP &e) {
+  // captured names: free identifiers that are variables in this scope
+  std::set<std::string> bound(e->params.begin(), e->params.end());
+  std::vector<std::string> fr, caps;
+  freeNames(e->a, bound, fr);
+  for (auto &n : fr)
+    if (isVar(n)) caps.push_back(n);
+  int id = ++G.anonN;
+  std::string cname = "A" + std::to_string(id);
+  FnGen sub(G, F, fileId);
+  sub.isAnon = true;
+  sub.cname = cname;
+  sub.fname = "@<anonymous>";
+  sub.retLabel = "Lret_" + cname;
+  sub.vars.clear();
+  sub.addVar("ans");
+  for (auto &p : e->params) sub.addVar(p);
+  for (auto &c : caps) sub.addVar(c);
+  // body
+  sub.ind = 1;
+  ExprP b = e->a;
+  sub.beginScope();
+  bool passthrough = false;
+  if (b->k == EK::Index && b->brk == '(' && !b->paren && b->a->k == EK::Id && !sub.isVar(b->a->name) &&
+      !kCompilerSpecial.count(b->a->name)) {
+    std::string fn = sub.resolveFn(b->a->name, b->line, b->col);
+    std::string arr, cnt, ln;
+    sub.genArgsInto(b->args, "", arr, cnt, ln);
+    if (fn.empty())
+      sub.sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(b->a->name) + "); if (!f_) oc_undefined(" + cstr(b->a->name) +
+             "); f_(NULL, " + cnt + ", " + arr + ", nout, out); }");
+    else sub.sc(fn + "(NULL, " + cnt + ", " + arr + ", nout, out);");
+    if (!ln.empty()) sub.sc("oc_list_free(&" + ln + ");");
+    passthrough = true;
+  } else if (b->k == EK::Index && b->brk == '(' && !b->paren && b->a->k == EK::Id && sub.isVar(b->a->name)) {
+    std::string bv = sub.gx(b->a);
+    std::string arr, cnt, ln;
+    sub.endStack.push_back({bv, 0, (int)b->args.size()});
+    sub.genArgsInto(b->args, bv, arr, cnt, ln);
+    sub.endStack.pop_back();
+    sub.sc("if (" + bv + "->cls == OC_FUNC) oc_call(" + bv + ", " + cnt + ", " + arr + ", nout, out); else out[0] = oc_index_named(" +
+           bv + ", " + cnt + ", " + arr + ", " + cstr(b->a->name) + ");");
+    if (!ln.empty()) sub.sc("oc_list_free(&" + ln + ");");
+    passthrough = true;
+  }
+  if (!passthrough) {
+    std::string t = sub.gx(b);
+    sub.sc("out[0] = " + t + "; " + t + " = NULL;");
+  }
+  sub.endScope();
+  std::ostringstream fo;
+  fo << "static void " << cname << "(OV *const *caps, int nin, OV **in, int nout, OV **out) {\n";
+  fo << "  OV **L = oc_frame_push(" << sub.nslots << ");\n";
+  fo << "  (void)caps; (void)nin; (void)in; (void)nout; (void)out;\n";
+  int np = 0;
+  for (auto &p : e->params) {
+    if (p == "varargin") {
+      fo << "  " << sub.vars[p].lv << " = oc_cell_from_values(nin > " << np << " ? nin - " << np << " : 0, in + (nin > "
+         << np << " ? " << np << " : nin), 1);\n";
+    } else if (p != "~") {
+      fo << "  if (nin > " << np << ") " << sub.vars[p].lv << " = oc_ref(in[" << np << "]);\n";
+    }
+    np++;
+  }
+  for (size_t i = 0; i < caps.size(); i++) fo << "  " << sub.vars[caps[i]].lv << " = oc_ref(caps[" << i << "]);\n";
+  fo << sub.body.str();
+  fo << "  goto " << sub.retLabel << ";\n" << sub.retLabel << ":\n";
+  fo << "  oc_frame_pop(L, " << sub.nslots << ");\n}\n\n";
+  G.protos << "static void " << cname << "(OV *const *caps, int nin, OV **in, int nout, OV **out);\n";
+  G.defs << fo.str();
+  // creation site
+  std::string text = unparse(e);
+  std::string t = tmp();
+  if (caps.empty()) {
+    sc(t + " = oc_anon(" + cname + ", " + cstr(text) + ", 0, NULL);");
+  } else {
+    std::string arr = uniq("cap");
+    std::string decl = "OV *" + arr + "[" + std::to_string(caps.size()) + "] = {";
+    for (size_t i = 0; i < caps.size(); i++) decl += (i ? ", " : "") + vars[caps[i]].lv;
+    sc(decl + "};");
+    sc(t + " = oc_anon(" + cname + ", " + cstr(text) + ", " + std::to_string(caps.size()) + ", " + arr + ");");
+  }
+  return t;
+}
+
+// ---------------------------------------------------------------- functions
+void Gen::genFunction(const Function &f, int fileId) {
+  FnGen g(*this, &f, fileId);
+  g.cname = f.cname;
+  g.fname = f.name;
+  g.retLabel = "Lret_" + f.cname;
+  g.addVar("ans");
+  for (auto &p : f.params) g.addVar(p);
+  for (auto &o : f.outs) g.addVar(o);
+  if (f.varargin) g.addVar("varargin");
+  if (f.varargout) g.addVar("varargout");
+  g.collectVars(f.body);
+  // globals & persistents
+  std::function<void(const Block &)> scan = [&](const Block &b) {
+    for (auto &s : b) {
+      if (s->k == SK::Global)
+        for (auto &n : s->names) {
+          g.vars[n].global = true;
+          g.vars[n].lv = "(*G_" + n + ")";
+        }
+      if (s->k == SK::Persistent)
+        for (auto &n : s->names) {
+          g.vars[n].persistent = true;
+          g.vars[n].lv = "P_" + f.cname + "_" + n;
+        }
+      scan(s->body);
+      scan(s->elseb);
+      scan(s->catchb);
+      for (auto &c : s->clauses) scan(c.second);
+    }
+  };
+  scan(f.body);
+  g.genBlock(f.body);
+
+  std::ostringstream fo;
+  std::string sig = "void " + f.cname + "(OV *const *caps, int nin, OV **in, int nout, OV **out)";
+  protos << "static " << sig << ";\n";
+  for (auto &kv : g.vars)
+    if (kv.second.persistent) statics << "static OV *" << kv.second.lv << " = NULL;\n";
+  fo << "static " << sig << " {\n";
+  fo << "  OV **L = oc_frame_push(" << g.nslots << ");\n";
+  fo << "  (void)caps; (void)nin; (void)in; (void)nout; (void)out;\n";
+  for (auto &kv : g.vars)
+    if (kv.second.global) fo << "  OV **G_" << kv.first << " = oc_global(" << cstr(kv.first) << ");\n";
+  if (!f.isScript) {
+    std::string disp = f.name;
+    if (!f.varargin)
+      fo << "  if (nin > " << f.params.size() << ") oc_error_id(\"Octave:invalid-fun-call\", \"" << disp
+         << ": function called with too many inputs\");\n";
+    if (!f.varargout)
+      fo << "  if (nout > " << std::max<size_t>(f.outs.size(), 1) << ") oc_error_id(\"Octave:invalid-fun-call\", \""
+         << disp << ": function called with too many outputs\");\n";
+    for (size_t i = 0; i < f.params.size(); i++) {
+      if (f.params[i] == "~") continue;
+      fo << "  if (nin > " << i << ") " << g.vars[f.params[i]].lv << " = oc_ref(in[" << i << "]);\n";
+    }
+    if (f.varargin) {
+      size_t np = f.params.size();
+      fo << "  " << g.vars["varargin"].lv << " = oc_cell_from_values(nin > " << np << " ? nin - " << np
+         << " : 0, in + (nin > " << np << " ? " << np << " : nin), 1);\n";
+    }
+  }
+  fo << g.body.str();
+  fo << "  goto " << g.retLabel << ";\n" << g.retLabel << ":\n";
+  if (!f.isScript) {
+    for (size_t i = 0; i < f.outs.size(); i++) {
+      std::string lv = g.vars[f.outs[i]].lv;
+      fo << "  if (" << i << " < (nout > 0 ? nout : 1)) {\n";
+      fo << "    if (" << lv << ") { out[" << i << "] = oc_ref(" << lv << "); }\n";
+      fo << "    else if (" << i << " < nout) { oc_frame_pop(L, " << g.nslots << "); oc_error(\"" << f.name
+         << ": some elements undefined in return list ('" << f.outs[i] << "' undefined)\"); }\n";
+      fo << "  }\n";
+    }
+    if (f.varargout) {
+      std::string lv = g.vars["varargout"].lv;
+      size_t nf = f.outs.size();
+      fo << "  if (nout > " << nf << " || (nout <= 1 && " << nf << " == 0)) {\n";
+      fo << "    int k_, want_ = nout > 0 ? nout : 1;\n";
+      fo << "    for (k_ = " << nf << "; k_ < want_; k_++) {\n";
+      fo << "      if (" << lv << " && " << lv << "->cls == OC_CELL && k_ - " << nf << " < oc_numel(" << lv
+         << ")) out[k_] = oc_ref(" << lv << "->cell[k_ - " << nf << "]);\n";
+      fo << "      else if (k_ < nout) { oc_error(\"" << f.name
+         << ": some elements undefined in return list\"); }\n";
+      fo << "    }\n  }\n";
+    }
+  }
+  fo << "  oc_frame_pop(L, " << g.nslots << ");\n}\n\n";
+  defs << fo.str();
+}
+
+std::string Gen::run() {
+  for (size_t i = 0; i < prog.files.size(); i++) registerFile((int)i);
+  // NOTE: prog.files grows while generating (functions loaded from the search path),
+  // so never hold references into it across generation.
+  size_t initialFiles = prog.files.size();
+  for (size_t i = 0; i < initialFiles; i++)
+    for (auto &f : prog.files[i].funcs) worklist.push_back(fileFns[i][f->name]);
+  FunctionP entryScript = prog.files[prog.entryFile].script;
+  if (entryScript) genFunction(*entryScript, prog.files[prog.entryFile].id);
+  while (!worklist.empty()) {
+    FnRef r = worklist.back();
+    worklist.pop_back();
+    if (generated.count(r.cname)) continue;
+    generated.insert(r.cname);
+    genFunction(*r.f, r.fileId);
+  }
+  const SourceFile &entry = prog.files[prog.entryFile];
+  std::ostringstream o;
+  o << "/* Generated by octc " OCTC_VERSION " - GNU Octave ahead-of-time compiler. Do not edit. */\n";
+  o << runtimeSource() << "\n";
+  o << "/* ======================= compiled program ======================= */\n";
+  o << statics.str() << "\n" << protos.str() << "\n" << defs.str();
+  o << "static void octc_entry(void) {\n";
+  o << consts.str();
+  for (auto &kv : publicFns) o << "  oc_register_fn(" << cstr(kv.first) << ", " << kv.second.cname << ");\n";
+  for (size_t i = 0; i < fileFns.size(); i++)
+    for (auto &kv : fileFns[i])
+      if (!publicFns.count(kv.first)) o << "  oc_register_fn(" << cstr(kv.first) << ", " << kv.second.cname << ");\n";
+  if (entry.script) {
+    o << "  { OV *o_[1] = {0}; " << entry.script->cname << "(NULL, 0, NULL, 0, o_); oc_unref(o_[0]); }\n";
+  } else {
+    o << "  {\n    int n_ = oc_argc() > 1 ? oc_argc() - 1 : 0, k_;\n";
+    o << "    OV **a_ = (OV **)oc_calloc((size_t)(n_ + 1), sizeof(OV *));\n";
+    o << "    OV *o_[1] = {0};\n";
+    o << "    for (k_ = 0; k_ < n_; k_++) a_[k_] = oc_str(oc_argv()[k_ + 1]);\n";
+    o << "    " << entry.funcs[0]->cname << "(NULL, n_, a_, 0, o_);\n";
+    o << "    if (o_[0]) { oc_display(o_[0], \"ans\"); oc_unref(o_[0]); }\n";
+    o << "    for (k_ = 0; k_ < n_; k_++) oc_unref(a_[k_]);\n    free(a_);\n  }\n";
+  }
+  o << "}\n\n";
+  o << "int main(int argc, char **argv) {\n  oc_init(argc, argv);\n  oc_run_main(octc_entry);\n  return 0;\n}\n";
+  return o.str();
+}
+
+std::string generateC(Program &prog, const CodegenOptions &opt) {
+  Gen g(prog, opt);
+  return g.run();
+}
+
+}  // namespace octc

@@ -1,0 +1,1527 @@
+/*
+ * octrt_ops.c - operators, ranges, concatenation, indexing and assignment.
+ * SPDX-License-Identifier: MIT
+ */
+#include "octrt.h"
+
+#include <float.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *op_names[] = {"+", "-", "*", "/", "\\", "^", ".*", "./", ".\\", ".^",
+                                 "<", "<=", ">", ">=", "==", "!=", "&", "|"};
+const char *oc_op_name(int op) { return (op >= 0 && op <= OC_OP_OR) ? op_names[op] : "?"; }
+
+static const char *op_type_desc(const OV *v) {
+  static char buf[4][64];
+  static int k = 0;
+  const char *base;
+  int scalar = oc_numel(v) == 1;
+  k = (k + 1) & 3;
+  switch (v->cls) {
+  case OC_DOUBLE: base = v->im ? (scalar ? "complex scalar" : "complex matrix") : (scalar ? "scalar" : "matrix"); break;
+  case OC_LOGICAL: base = "bool"; break;
+  case OC_CHAR: base = "string"; break;
+  case OC_CELL: base = "cell array"; break;
+  case OC_STRUCT: base = scalar ? "scalar struct" : "struct"; break;
+  case OC_FUNC: base = "function handle"; break;
+  default:
+    snprintf(buf[k], sizeof(buf[k]), "%s %s", oc_class_name(v->cls), scalar ? "scalar" : "matrix");
+    return buf[k];
+  }
+  snprintf(buf[k], sizeof(buf[k]), "%s", base);
+  return buf[k];
+}
+
+static OC_NORETURN void op_type_error(int op, const OV *a, const OV *b) {
+  oc_error("binary operator '%s' not implemented for '%s' by '%s' operations", oc_op_name(op), op_type_desc(a),
+           op_type_desc(b));
+}
+
+/* Result class of arithmetic between a and b. */
+static int op_arith_class(int op, const OV *a, const OV *b) {
+  int ai = oc_isint_cls(a->cls), bi = oc_isint_cls(b->cls);
+  if (ai && bi) {
+    if (a->cls != b->cls) op_type_error(op, a, b);
+    return a->cls;
+  }
+  if (ai) return a->cls;
+  if (bi) return b->cls;
+  if (a->cls == OC_SINGLE || b->cls == OC_SINGLE) return OC_SINGLE;
+  return OC_DOUBLE;
+}
+
+static int op_is_cmp(int op) { return op >= OC_OP_LT && op <= OC_OP_OR; }
+
+static double op_real(int op, double x, double y) {
+  switch (op) {
+  case OC_OP_ADD: return x + y;
+  case OC_OP_SUB: return x - y;
+  case OC_OP_MUL:
+  case OC_OP_EMUL: return x * y;
+  case OC_OP_DIV:
+  case OC_OP_EDIV: return x / y;
+  case OC_OP_LDIV:
+  case OC_OP_ELDIV: return y / x;
+  case OC_OP_POW:
+  case OC_OP_EPOW: return pow(x, y);
+  case OC_OP_LT: return x < y;
+  case OC_OP_LE: return x <= y;
+  case OC_OP_GT: return x > y;
+  case OC_OP_GE: return x >= y;
+  case OC_OP_EQ: return x == y;
+  case OC_OP_NE: return x != y;
+  case OC_OP_AND: return (x != 0) && (y != 0);
+  case OC_OP_OR: return (x != 0) || (y != 0);
+  }
+  return 0;
+}
+
+/* complex helpers */
+static void op_cmul(double a, double b, double c, double d, double *re, double *im) {
+  *re = a * c - b * d;
+  *im = a * d + b * c;
+}
+static void op_cdiv(double a, double b, double c, double d, double *re, double *im) {
+  if (d == 0) {
+    *re = a / c;
+    *im = b / c;
+    return;
+  }
+  if (fabs(c) >= fabs(d)) {
+    double r = d / c, den = c + d * r;
+    *re = (a + b * r) / den;
+    *im = (b - a * r) / den;
+  } else {
+    double r = c / d, den = c * r + d;
+    *re = (a * r + b) / den;
+    *im = (b * r - a) / den;
+  }
+}
+static void op_cpow(double a, double b, double c, double d, double *re, double *im) {
+  double lr, li, er, ei, m;
+  if (a == 0 && b == 0) {
+    if (c == 0 && d == 0) {
+      *re = 1;
+      *im = 0;
+    } else {
+      *re = 0;
+      *im = 0;
+    }
+    return;
+  }
+  if (b == 0 && d == 0 && c == floor(c) && fabs(c) <= 1024) {
+    /* exact real integer power */
+    *re = pow(a, c);
+    *im = 0;
+    return;
+  }
+  lr = log(hypot(a, b));
+  li = atan2(b, a);
+  er = c * lr - d * li;
+  ei = c * li + d * lr;
+  m = exp(er);
+  *re = m * cos(ei);
+  *im = m * sin(ei);
+}
+static double op_cabs(double a, double b) { return hypot(a, b); }
+
+static double op_cmp_complex(int op, double a, double b, double c, double d) {
+  double ma, mb, pa, pb;
+  if (op == OC_OP_EQ) return a == c && b == d;
+  if (op == OC_OP_NE) return a != c || b != d;
+  if (op == OC_OP_AND) return (a != 0 || b != 0) && (c != 0 || d != 0);
+  if (op == OC_OP_OR) return (a != 0 || b != 0) || (c != 0 || d != 0);
+  ma = op_cabs(a, b);
+  mb = op_cabs(c, d);
+  pa = atan2(b, a);
+  pb = atan2(d, c);
+  /* Octave maps arg = -pi to +pi when ordering complex values */
+  if (pa == -3.14159265358979323846) pa = 3.14159265358979323846;
+  if (pb == -3.14159265358979323846) pb = 3.14159265358979323846;
+  switch (op) {
+  case OC_OP_LT: return ma < mb || (ma == mb && pa < pb);
+  case OC_OP_LE: return ma < mb || (ma == mb && pa <= pb);
+  case OC_OP_GT: return ma > mb || (ma == mb && pa > pb);
+  case OC_OP_GE: return ma > mb || (ma == mb && pa >= pb);
+  }
+  return 0;
+}
+
+static OV *op_elementwise(int op, OV *a, OV *b) {
+  oc_idx R, C, i, j;
+  oc_idx ars, acs, brs, bcs;
+  int cls, cplx, cmp = op_is_cmp(op);
+  OV *res;
+  if (a->r == b->r) R = a->r;
+  else if (a->r == 1) R = b->r;
+  else if (b->r == 1) R = a->r;
+  else
+    oc_error_id("Octave:nonconformant-args", "operator %s: nonconformant arguments (op1 is %s, op2 is %s)",
+                oc_op_name(op), oc_dims_str(a), oc_dims_str(b));
+  if (a->c == b->c) C = a->c;
+  else if (a->c == 1) C = b->c;
+  else if (b->c == 1) C = a->c;
+  else
+    oc_error_id("Octave:nonconformant-args", "operator %s: nonconformant arguments (op1 is %s, op2 is %s)",
+                oc_op_name(op), oc_dims_str(a), oc_dims_str(b));
+  ars = a->r == 1 ? 0 : 1;
+  acs = a->c == 1 ? 0 : a->r;
+  brs = b->r == 1 ? 0 : 1;
+  bcs = b->c == 1 ? 0 : b->r;
+  cls = cmp ? OC_LOGICAL : op_arith_class(op, a, b);
+  cplx = (a->im != NULL) || (b->im != NULL);
+  if (!cplx && (op == OC_OP_EPOW || op == OC_OP_POW) && !oc_isint_cls(cls)) {
+    /* negative base with non-integer exponent -> complex */
+    for (j = 0; j < C && !cplx; j++)
+      for (i = 0; i < R; i++) {
+        double x = a->re[i * ars + j * acs], y = b->re[i * brs + j * bcs];
+        if (x < 0 && y != floor(y)) {
+          cplx = 1;
+          break;
+        }
+      }
+  }
+  if (!cplx) {
+    double *ra = a->re, *rb = b->re, *rr;
+    res = oc_alloc((oc_class)cls, R, C);
+    rr = res->re;
+    if (oc_isint_cls(cls) || cls == OC_SINGLE) {
+      for (j = 0; j < C; j++)
+        for (i = 0; i < R; i++) rr[i + j * R] = oc_saturate(cls, op_real(op, ra[i * ars + j * acs], rb[i * brs + j * bcs]));
+      if (oc_isint_cls(cls) && (op == OC_OP_EDIV || op == OC_OP_DIV)) { /* already rounded by saturate */
+      }
+    } else if (ars == brs && acs == bcs && ars == 1) {
+      oc_idx n = R * C;
+      switch (op) {
+      case OC_OP_ADD: for (i = 0; i < n; i++) rr[i] = ra[i] + rb[i]; break;
+      case OC_OP_SUB: for (i = 0; i < n; i++) rr[i] = ra[i] - rb[i]; break;
+      case OC_OP_EMUL: for (i = 0; i < n; i++) rr[i] = ra[i] * rb[i]; break;
+      case OC_OP_EDIV: for (i = 0; i < n; i++) rr[i] = ra[i] / rb[i]; break;
+      default: for (i = 0; i < n; i++) rr[i] = op_real(op, ra[i], rb[i]); break;
+      }
+    } else if (oc_numel(b) == 1) {
+      double y = rb[0];
+      oc_idx n = R * C;
+      switch (op) {
+      case OC_OP_ADD: for (i = 0; i < n; i++) rr[i] = ra[i] + y; break;
+      case OC_OP_SUB: for (i = 0; i < n; i++) rr[i] = ra[i] - y; break;
+      case OC_OP_MUL:
+      case OC_OP_EMUL: for (i = 0; i < n; i++) rr[i] = ra[i] * y; break;
+      case OC_OP_DIV:
+      case OC_OP_EDIV: for (i = 0; i < n; i++) rr[i] = ra[i] / y; break;
+      default:
+        for (j = 0; j < C; j++)
+          for (i = 0; i < R; i++) rr[i + j * R] = op_real(op, ra[i * ars + j * acs], y);
+        break;
+      }
+    } else {
+      for (j = 0; j < C; j++)
+        for (i = 0; i < R; i++) rr[i + j * R] = op_real(op, ra[i * ars + j * acs], rb[i * brs + j * bcs]);
+    }
+    return res;
+  }
+  res = cmp ? oc_alloc(OC_LOGICAL, R, C) : oc_alloc_cplx((oc_class)cls, R, C);
+  for (j = 0; j < C; j++)
+    for (i = 0; i < R; i++) {
+      oc_idx ia = i * ars + j * acs, ib = i * brs + j * bcs, ir = i + j * R;
+      double x = a->re[ia], xi = a->im ? a->im[ia] : 0, y = b->re[ib], yi = b->im ? b->im[ib] : 0;
+      double zr = 0, zi = 0;
+      if (cmp) {
+        res->re[ir] = op_cmp_complex(op, x, xi, y, yi);
+        continue;
+      }
+      switch (op) {
+      case OC_OP_ADD: zr = x + y; zi = xi + yi; break;
+      case OC_OP_SUB: zr = x - y; zi = xi - yi; break;
+      case OC_OP_MUL:
+      case OC_OP_EMUL: op_cmul(x, xi, y, yi, &zr, &zi); break;
+      case OC_OP_DIV:
+      case OC_OP_EDIV: op_cdiv(x, xi, y, yi, &zr, &zi); break;
+      case OC_OP_LDIV:
+      case OC_OP_ELDIV: op_cdiv(y, yi, x, xi, &zr, &zi); break;
+      case OC_OP_POW:
+      case OC_OP_EPOW: op_cpow(x, xi, y, yi, &zr, &zi); break;
+      }
+      res->re[ir] = oc_saturate(cls, zr);
+      res->im[ir] = oc_saturate(cls, zi);
+    }
+  if (!cmp) oc_narrow(res);
+  return res;
+}
+
+OV *oc_binary(int op, OV *a, OV *b) {
+  /* fast path: real double scalars */
+  if (a->cls == OC_DOUBLE && b->cls == OC_DOUBLE && a->r == 1 && a->c == 1 && b->r == 1 && b->c == 1 && !a->im &&
+      !b->im) {
+    double x = a->re[0], y = b->re[0];
+    switch (op) {
+    case OC_OP_ADD: return oc_scalar(x + y);
+    case OC_OP_SUB: return oc_scalar(x - y);
+    case OC_OP_MUL:
+    case OC_OP_EMUL: return oc_scalar(x * y);
+    case OC_OP_DIV:
+    case OC_OP_EDIV: return oc_scalar(x / y);
+    case OC_OP_LDIV:
+    case OC_OP_ELDIV: return oc_scalar(y / x);
+    case OC_OP_POW:
+    case OC_OP_EPOW:
+      if (x < 0 && y != floor(y)) break;
+      return oc_scalar(pow(x, y));
+    case OC_OP_LT: return oc_logical(x < y);
+    case OC_OP_LE: return oc_logical(x <= y);
+    case OC_OP_GT: return oc_logical(x > y);
+    case OC_OP_GE: return oc_logical(x >= y);
+    case OC_OP_EQ: return oc_logical(x == y);
+    case OC_OP_NE: return oc_logical(x != y);
+    case OC_OP_AND: return oc_logical(x != 0 && y != 0);
+    case OC_OP_OR: return oc_logical(x != 0 || y != 0);
+    }
+  }
+  if (a->cls > OC_UINT64 || b->cls > OC_UINT64) {
+    if ((op == OC_OP_EQ || op == OC_OP_NE) && a->cls == OC_CELL && b->cls == OC_CELL) op_type_error(op, a, b);
+    op_type_error(op, a, b);
+  }
+  if ((op == OC_OP_AND || op == OC_OP_OR)) {
+    oc_idx k, n;
+    n = oc_numel(a);
+    for (k = 0; k < n; k++)
+      if (a->re[k] != a->re[k]) oc_error("logical: NaN can't be converted to logical value");
+    n = oc_numel(b);
+    for (k = 0; k < n; k++)
+      if (b->re[k] != b->re[k]) oc_error("logical: NaN can't be converted to logical value");
+  }
+  switch (op) {
+  case OC_OP_MUL:
+    if (oc_numel(a) == 1 || oc_numel(b) == 1) return op_elementwise(OC_OP_EMUL, a, b);
+    return oc_matmul(a, b);
+  case OC_OP_DIV:
+    if (oc_numel(b) == 1) return op_elementwise(OC_OP_EDIV, a, b);
+    return oc_mrdivide(a, b);
+  case OC_OP_LDIV:
+    if (oc_numel(a) == 1) return op_elementwise(OC_OP_ELDIV, a, b);
+    return oc_mldivide(a, b);
+  case OC_OP_POW:
+    if (oc_numel(a) == 1 && oc_numel(b) == 1) return op_elementwise(OC_OP_EPOW, a, b);
+    return oc_mpower(a, b);
+  }
+  return op_elementwise(op, a, b);
+}
+
+OV *oc_unary(int op, OV *a) {
+  oc_idx n = oc_numel(a), i;
+  OV *r;
+  if (op == OC_OP_TRANSPOSE || op == OC_OP_CTRANSPOSE) {
+    if (a->cls == OC_FUNC) oc_error("transpose not defined for function handle");
+    return oc_transpose(a, op == OC_OP_CTRANSPOSE);
+  }
+  if (a->cls > OC_UINT64) {
+    oc_error("unary operator '%s' not implemented for '%s' operations",
+             op == OC_OP_NEG ? "-" : (op == OC_OP_NOT ? "!" : "+"), op_type_desc(a));
+  }
+  if (op == OC_OP_NOT) {
+    r = oc_alloc(OC_LOGICAL, a->r, a->c);
+    for (i = 0; i < n; i++) {
+      if (a->re[i] != a->re[i]) {
+        oc_unref(r);
+        oc_error("logical: NaN can't be converted to logical value");
+      }
+      r->re[i] = (a->re[i] == 0 && (!a->im || a->im[i] == 0)) ? 1.0 : 0.0;
+    }
+    return r;
+  }
+  {
+    int cls = (a->cls == OC_CHAR || a->cls == OC_LOGICAL) ? OC_DOUBLE : a->cls;
+    if (op == OC_OP_UPLUS) {
+      if (cls == a->cls) return oc_ref(a);
+      r = oc_convert(a, cls);
+      return r;
+    }
+    if (n == 1 && cls == OC_DOUBLE && !a->im) return oc_scalar(-a->re[0]);
+    r = a->im ? oc_alloc_cplx((oc_class)cls, a->r, a->c) : oc_alloc((oc_class)cls, a->r, a->c);
+    for (i = 0; i < n; i++) {
+      r->re[i] = oc_saturate(cls, -a->re[i]);
+      if (a->im) r->im[i] = -a->im[i];
+    }
+    return r;
+  }
+}
+
+oc_idx oc_range_count(double base, double inc, double limit) {
+  double q;
+  if (base != base || inc != inc || limit != limit) return -1;
+  if (inc == 0 || (inc > 0 && limit < base) || (inc < 0 && limit > base)) return 0;
+  q = (limit - base) / inc;
+  if (isinf(q)) oc_error("range with infinite number of elements cannot be stored");
+  return (oc_idx)floor(q + fabs(q) * 4 * DBL_EPSILON + 4 * DBL_EPSILON) + 1;
+}
+
+OV *oc_range(OV *basev, OV *incv, OV *limitv) {
+  double base, inc = 1, limit;
+  oc_idx n, k;
+  OV *r;
+  int cls = OC_DOUBLE, nonint = 0;
+  if (basev->cls > OC_UINT64 || limitv->cls > OC_UINT64 || (incv && incv->cls > OC_UINT64))
+    oc_error("invalid types found in range");
+  if (oc_numel(basev) == 0 || oc_numel(limitv) == 0 || (incv && oc_numel(incv) == 0)) return oc_alloc(OC_DOUBLE, 1, 0);
+  base = basev->re[0];
+  limit = limitv->re[0];
+  if (incv) inc = incv->re[0];
+  if (oc_isint_cls(basev->cls)) cls = basev->cls;
+  else if (oc_isint_cls(limitv->cls)) cls = limitv->cls;
+  else if (incv && oc_isint_cls(incv->cls)) cls = incv->cls;
+  else if (basev->cls == OC_SINGLE || limitv->cls == OC_SINGLE) cls = OC_SINGLE;
+  n = oc_range_count(base, inc, limit);
+  if (n < 0) {
+    r = oc_alloc(OC_DOUBLE, 1, 1);
+    r->re[0] = NAN;
+    return r;
+  }
+  r = oc_alloc((oc_class)cls, 1, n);
+  for (k = 0; k < n; k++) {
+    double x = base + (double)k * inc;
+    if ((inc > 0 && x > limit) || (inc < 0 && x < limit)) x = limit;
+    r->re[k] = cls == OC_DOUBLE ? x : oc_saturate(cls, x);
+    if (r->re[k] != floor(r->re[k])) nonint = 1;
+  }
+  if (nonint && n > 1) r->magic = 2;
+  return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Concatenation                                                       */
+/* ------------------------------------------------------------------ */
+static int op_concat_class(int n, OV **v, int *cplx) {
+  int i, cls = -1, any_char = 0, any_single = 0, all_logical = 1, any_int = -1, any = 0;
+  int any_cell = 0, any_struct = 0, any_func = 0;
+  *cplx = 0;
+  for (i = 0; i < n; i++) {
+    OV *x = v[i];
+    if (x->cls == OC_CELL) any_cell = 1;
+    else if (x->cls == OC_STRUCT) any_struct = 1;
+    else if (x->cls == OC_FUNC) any_func = 1;
+    else {
+      if (x->cls == OC_DOUBLE && oc_numel(x) == 0 && x->r == 0 && x->c == 0) continue;
+      any = 1;
+      if (oc_isint_cls(x->cls) && any_int < 0) any_int = x->cls;
+      if (x->cls == OC_CHAR) any_char = 1;
+      if (x->cls == OC_SINGLE) any_single = 1;
+      if (x->cls != OC_LOGICAL) all_logical = 0;
+      if (x->im) *cplx = 1;
+    }
+  }
+  if (any_func) oc_error("concatenation of function handles is not allowed; use a cell array");
+  if (any_cell) {
+    for (i = 0; i < n; i++)
+      if (v[i]->cls != OC_CELL && !(v[i]->cls <= OC_UINT64 && oc_numel(v[i]) == 0))
+        oc_error("concatenation operator not implemented for 'cell' by '%s' operations", op_type_desc(v[i]));
+    return OC_CELL;
+  }
+  if (any_struct) {
+    for (i = 0; i < n; i++)
+      if (v[i]->cls != OC_STRUCT && !(v[i]->cls <= OC_UINT64 && oc_numel(v[i]) == 0))
+        oc_error("concatenation operator not implemented for 'struct' by '%s' operations", op_type_desc(v[i]));
+    return OC_STRUCT;
+  }
+  if (!any) {
+    /* all were [] : keep class of first non-double if any */
+    for (i = 0; i < n; i++)
+      if (v[i]->cls != OC_DOUBLE) return v[i]->cls;
+    return OC_DOUBLE;
+  }
+  if (any_int >= 0) cls = any_int;
+  else if (any_char) cls = OC_CHAR;
+  else if (any_single) cls = OC_SINGLE;
+  else if (all_logical) cls = OC_LOGICAL;
+  else cls = OC_DOUBLE;
+  if (cls == OC_CHAR) *cplx = 0;
+  return cls;
+}
+
+static int op_skip(const OV *x) { return x->r == 0 && x->c == 0 && x->cls != OC_STRUCT; }
+
+static OV *op_struct_concat(int n, OV **v, int horiz) {
+  /* struct arrays: all must share the same field names */
+  int i, f, first = -1;
+  oc_idx R = 0, C = 0, off = 0, e;
+  OV *res;
+  for (i = 0; i < n; i++) {
+    if (v[i]->cls != OC_STRUCT || oc_numel(v[i]) == 0) continue;
+    if (first < 0) {
+      first = i;
+      R = v[i]->r;
+      C = v[i]->c;
+    } else if (horiz) {
+      if (v[i]->r != R) oc_error("horizontal dimensions mismatch (%s vs %s)", oc_dims_str(v[first]), oc_dims_str(v[i]));
+      C += v[i]->c;
+    } else {
+      if (v[i]->c != C) oc_error("vertical dimensions mismatch (%s vs %s)", oc_dims_str(v[first]), oc_dims_str(v[i]));
+      R += v[i]->r;
+    }
+  }
+  if (first < 0) return oc_struct_new(0, 0);
+  res = oc_struct_new(R, C);
+  for (f = 0; f < v[first]->nf; f++) oc_struct_addfield(res, v[first]->fn[f]);
+  for (i = 0; i < n; i++) {
+    OV *x = v[i];
+    oc_idx xn;
+    if (x->cls != OC_STRUCT || oc_numel(x) == 0) continue;
+    if (x->nf != res->nf) oc_error("concatenation of structs requires same field names");
+    xn = oc_numel(x);
+    for (f = 0; f < res->nf; f++) {
+      int xf = oc_struct_findfield(x, res->fn[f]);
+      if (xf < 0) oc_error("concatenation of structs requires same field names");
+      if (horiz) {
+        for (e = 0; e < xn; e++) oc_set(&res->sv[f * R * C + off + e], oc_ref(x->sv[xf * xn + e]));
+      } else {
+        oc_idx rr, cc;
+        for (cc = 0; cc < x->c; cc++)
+          for (rr = 0; rr < x->r; rr++)
+            oc_set(&res->sv[f * R * C + (off + rr) + cc * R], oc_ref(x->sv[xf * xn + rr + cc * x->r]));
+      }
+    }
+    off += horiz ? xn : x->r;
+  }
+  return res;
+}
+
+OV *oc_horzcat(int n, OV **v) {
+  int i, cls, cplx, first = -1;
+  oc_idx R = 0, C = 0, off;
+  OV *res;
+  if (n == 0) return oc_empty();
+  if (n == 1) return oc_ref(v[0]);
+  cls = op_concat_class(n, v, &cplx);
+  if (cls == OC_STRUCT) return op_struct_concat(n, v, 1);
+  for (i = 0; i < n; i++) {
+    if (op_skip(v[i])) continue;
+    if (first < 0) {
+      first = i;
+      R = v[i]->r;
+      C = v[i]->c;
+    } else {
+      if (v[i]->r != R) {
+        if (oc_numel(v[i]) == 0 && v[i]->c == 0) continue;
+        oc_error("horizontal dimensions mismatch (%s vs %s)", oc_dims_str(v[first]), oc_dims_str(v[i]));
+      }
+      C += v[i]->c;
+    }
+  }
+  if (first < 0) {
+    if (cls == OC_CELL) return oc_cell_new(0, 0);
+    res = oc_alloc((oc_class)cls, 0, 0);
+    return res;
+  }
+  if (cls == OC_CELL) {
+    res = oc_cell_new(R, C);
+    off = 0;
+    for (i = 0; i < n; i++) {
+      oc_idx k, xn;
+      if (op_skip(v[i]) || v[i]->cls != OC_CELL || v[i]->r != R) continue;
+      xn = oc_numel(v[i]);
+      for (k = 0; k < xn; k++) oc_set(&res->cell[off + k], oc_ref(v[i]->cell[k]));
+      off += xn;
+    }
+    return res;
+  }
+  res = cplx ? oc_alloc_cplx((oc_class)cls, R, C) : oc_alloc((oc_class)cls, R, C);
+  off = 0;
+  for (i = 0; i < n; i++) {
+    OV *x = v[i];
+    oc_idx k, xn;
+    if (op_skip(x) || x->r != R) continue;
+    xn = oc_numel(x);
+    if (x->cls == cls && !oc_isint_cls(cls)) memcpy(res->re + off, x->re, sizeof(double) * (size_t)xn);
+    else
+      for (k = 0; k < xn; k++) res->re[off + k] = oc_saturate(cls, x->re[k]);
+    if (cplx && x->im) memcpy(res->im + off, x->im, sizeof(double) * (size_t)xn);
+    if (x->dq) res->dq = 1;
+    off += xn;
+  }
+  return res;
+}
+
+OV *oc_vertcat(int n, OV **v) {
+  int i, cls, cplx, first = -1;
+  oc_idx R = 0, C = 0, roff;
+  OV *res;
+  if (n == 0) return oc_empty();
+  if (n == 1) return oc_ref(v[0]);
+  cls = op_concat_class(n, v, &cplx);
+  if (cls == OC_STRUCT) return op_struct_concat(n, v, 0);
+  for (i = 0; i < n; i++) {
+    if (op_skip(v[i])) continue;
+    if (first < 0) {
+      first = i;
+      R = v[i]->r;
+      C = v[i]->c;
+    } else {
+      if (v[i]->c != C) {
+        if (oc_numel(v[i]) == 0 && v[i]->r == 0) continue;
+        if (cls == OC_CHAR) oc_error("vertical dimensions mismatch (%s vs %s)", oc_dims_str(v[first]), oc_dims_str(v[i]));
+        oc_error("vertical dimensions mismatch (%s vs %s)", oc_dims_str(v[first]), oc_dims_str(v[i]));
+      }
+      R += v[i]->r;
+    }
+  }
+  if (first < 0) {
+    if (cls == OC_CELL) return oc_cell_new(0, 0);
+    return oc_alloc((oc_class)cls, 0, 0);
+  }
+  if (cls == OC_CELL) {
+    res = oc_cell_new(R, C);
+    roff = 0;
+    for (i = 0; i < n; i++) {
+      OV *x = v[i];
+      oc_idx rr, cc;
+      if (op_skip(x) || x->cls != OC_CELL || x->c != C) continue;
+      for (cc = 0; cc < C; cc++)
+        for (rr = 0; rr < x->r; rr++) oc_set(&res->cell[(roff + rr) + cc * R], oc_ref(x->cell[rr + cc * x->r]));
+      roff += x->r;
+    }
+    return res;
+  }
+  res = cplx ? oc_alloc_cplx((oc_class)cls, R, C) : oc_alloc((oc_class)cls, R, C);
+  roff = 0;
+  for (i = 0; i < n; i++) {
+    OV *x = v[i];
+    oc_idx rr, cc;
+    if (op_skip(x) || x->c != C) continue;
+    for (cc = 0; cc < C; cc++)
+      for (rr = 0; rr < x->r; rr++) {
+        res->re[(roff + rr) + cc * R] = oc_saturate(cls, x->re[rr + cc * x->r]);
+        if (cplx && x->im) res->im[(roff + rr) + cc * R] = x->im[rr + cc * x->r];
+      }
+    if (x->dq) res->dq = 1;
+    roff += x->r;
+  }
+  return res;
+}
+
+/* ------------------------------------------------------------------ */
+/* Index lists                                                         */
+/* ------------------------------------------------------------------ */
+typedef struct {
+  oc_idx *p;     /* 0-based positions (NULL when colon) */
+  oc_idx n;      /* count */
+  int colon;
+  int logical;
+  oc_idx r, c;   /* shape of the index expression */
+  oc_idx maxp;   /* max position + 1 */
+  oc_idx sbuf;   /* storage for single index */
+} op_ix;
+
+static int op_is_colon(const OV *v) { return v->magic == 1 || (v->cls == OC_CHAR && oc_numel(v) == 1 && v->re[0] == ':'); }
+
+/* Name of the variable being indexed (for Octave-style error messages). */
+static const char *op_ixname = NULL;
+static const OV *op_ixval = NULL;
+
+static void op_pos_str(char *buf, size_t bs, const char *val, int pos, int npos) {
+  if (npos <= 1) snprintf(buf, bs, "(%s)", val);
+  else if (pos == 0) snprintf(buf, bs, "(%s,_)", val);
+  else snprintf(buf, bs, "(_,%s)", val);
+}
+static OC_NORETURN void op_oob(oc_idx val, int pos, int npos, oc_idx extent) {
+  char v[48], p[64];
+  snprintf(v, sizeof(v), "%lld", (long long)val);
+  op_pos_str(p, sizeof(p), v, pos, npos);
+  if (op_ixval)
+    oc_error_id("Octave:index-out-of-bounds", "%s%s: out of bound %lld (dimensions are %s)",
+                op_ixname ? op_ixname : "index ", p, (long long)extent, oc_dims_str(op_ixval));
+  oc_error_id("Octave:index-out-of-bounds", "%s%s: out of bound; value %lld out of bound %lld",
+              op_ixname ? op_ixname : "index ", p, (long long)val, (long long)extent);
+}
+static OC_NORETURN void op_badidx(double val, int pos, int npos) {
+  char v[48], p[64];
+  snprintf(v, sizeof(v), "%.15g", val);
+  op_pos_str(p, sizeof(p), v, pos, npos);
+  oc_error_id("Octave:invalid-index", "%s%s: subscripts must be either integers 1 to (2^63)-1 or logicals",
+              op_ixname ? op_ixname : "index ", p);
+}
+
+static void op_ix_free(op_ix *ix) {
+  if (ix->p && ix->p != &ix->sbuf) free(ix->p);
+}
+
+/* Build an index list for one subscript position. `extent` is the size of
+ * the dimension (or numel for linear indexing). When `grow` is 0, indices
+ * beyond extent are errors. */
+static void op_ix_make(const OV *v, oc_idx extent, op_ix *ix, int pos, int npos, int grow) {
+  oc_idx k, n;
+  memset(ix, 0, sizeof(*ix));
+  if (op_is_colon(v)) {
+    ix->colon = 1;
+    ix->n = extent;
+    ix->r = extent;
+    ix->c = 1;
+    ix->maxp = extent;
+    return;
+  }
+  if (v->cls == OC_LOGICAL) {
+    oc_idx cnt = 0, nn = oc_numel(v);
+    for (k = 0; k < nn; k++)
+      if (v->re[k] != 0) cnt++;
+    ix->logical = 1;
+    ix->p = cnt <= 1 ? &ix->sbuf : (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)cnt);
+    ix->n = 0;
+    for (k = 0; k < nn; k++)
+      if (v->re[k] != 0) {
+        if (!grow && k >= extent) {
+          op_ix_free(ix);
+          op_oob(k + 1, pos, npos, extent);
+        }
+        ix->p[ix->n++] = k;
+        if (k + 1 > ix->maxp) ix->maxp = k + 1;
+      }
+    if (v->r == 1) {
+      ix->r = 1;
+      ix->c = ix->n;
+    } else {
+      ix->r = ix->n;
+      ix->c = 1;
+    }
+    return;
+  }
+  if (v->cls > OC_UINT64) oc_error("subscript indices must be either positive integers or logicals");
+  n = oc_numel(v);
+  ix->p = n <= 1 ? &ix->sbuf : (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)n);
+  ix->n = n;
+  ix->r = v->r;
+  ix->c = v->c;
+  for (k = 0; k < n; k++) {
+    double d = v->re[k];
+    oc_idx q;
+    if (d != floor(d) || d < 1) {
+      op_ix_free(ix);
+      op_badidx(d, pos, npos);
+    }
+    q = (oc_idx)d - 1;
+    if (!grow && q >= extent) {
+      op_ix_free(ix);
+      op_oob(q + 1, pos, npos, extent);
+    }
+    ix->p[k] = q;
+    if (q + 1 > ix->maxp) ix->maxp = q + 1;
+  }
+}
+
+static oc_idx op_ixat(const op_ix *ix, oc_idx k) { return ix->colon ? k : ix->p[k]; }
+
+/* Copy element `src` of x into element `dst` of res (same class family). */
+static void op_copy_elem(OV *res, oc_idx dst, const OV *x, oc_idx src) {
+  if (x->cls <= OC_UINT64) {
+    res->re[dst] = x->re[src];
+    if (res->im) res->im[dst] = x->im ? x->im[src] : 0;
+  } else if (x->cls == OC_CELL) {
+    oc_set(&res->cell[dst], oc_ref(x->cell[src]));
+  } else if (x->cls == OC_STRUCT) {
+    int f;
+    oc_idx xn = oc_numel(x), rn = oc_numel(res);
+    for (f = 0; f < x->nf; f++) oc_set(&res->sv[f * rn + dst], oc_ref(x->sv[f * xn + src]));
+  }
+}
+
+static OV *op_alloc_like(const OV *x, oc_idx r, oc_idx c) {
+  OV *res;
+  if (x->cls == OC_CELL) return oc_cell_new(r, c);
+  if (x->cls == OC_STRUCT) {
+    int f;
+    res = oc_struct_new(r, c);
+    for (f = 0; f < x->nf; f++) oc_struct_addfield(res, x->fn[f]);
+    return res;
+  }
+  res = x->im ? oc_alloc_cplx((oc_class)x->cls, r, c) : oc_alloc((oc_class)x->cls, r, c);
+  res->dq = x->dq;
+  return res;
+}
+
+static OV *op_index_impl(OV *x, int n, OV **idx);
+
+OV *oc_index(OV *x, int n, OV **idx) {
+  op_ixname = NULL;
+  op_ixval = x;
+  return op_index_impl(x, n, idx);
+}
+
+OV *oc_index_named(OV *x, int n, OV **idx, const char *name) {
+  OV *r;
+  if (x->cls == OC_FUNC) return oc_index(x, n, idx);
+  op_ixname = name;
+  op_ixval = x;
+  r = op_index_impl(x, n, idx);
+  op_ixname = NULL;
+  return r;
+}
+
+static OV *op_index_impl(OV *x, int n, OV **idx) {
+  OV *res;
+  if (x->cls == OC_FUNC) {
+    OV *out[1] = {NULL};
+    oc_call(x, n, idx, 1, out);
+    if (!out[0]) oc_error("value on right hand side of assignment undefined");
+    return out[0];
+  }
+  if (n == 0) return oc_ref(x);
+  /* fast path: scalar numeric index into numeric array */
+  if (n == 1 && x->cls <= OC_UINT64 && idx[0]->cls == OC_DOUBLE && idx[0]->r == 1 && idx[0]->c == 1 && !idx[0]->im &&
+      idx[0]->magic != 1) {
+    double d = idx[0]->re[0];
+    oc_idx q = (oc_idx)d;
+    if ((double)q == d && q >= 1 && q <= oc_numel(x)) {
+      if (x->im) {
+        res = oc_complex(x->re[q - 1], x->im[q - 1]);
+        res->cls = x->cls;
+        return res;
+      }
+      res = oc_scalar(x->re[q - 1]);
+      res->cls = x->cls;
+      return res;
+    }
+  }
+  if (n == 2 && x->cls <= OC_UINT64 && idx[0]->cls == OC_DOUBLE && idx[1]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 &&
+      oc_numel(idx[1]) == 1 && idx[0]->magic != 1 && idx[1]->magic != 1) {
+    double d0 = idx[0]->re[0], d1 = idx[1]->re[0];
+    oc_idx i0 = (oc_idx)d0, i1 = (oc_idx)d1;
+    if ((double)i0 == d0 && (double)i1 == d1 && i0 >= 1 && i1 >= 1 && i0 <= x->r && i1 <= x->c) {
+      oc_idx k = (i0 - 1) + (i1 - 1) * x->r;
+      res = x->im ? oc_complex(x->re[k], x->im[k]) : oc_scalar(x->re[k]);
+      res->cls = x->cls;
+      return res;
+    }
+  }
+  if (n == 1) {
+    op_ix ix;
+    oc_idx N = oc_numel(x), k, rr, rc;
+    op_ix_make(idx[0], N, &ix, 0, 1, 0);
+    if (ix.colon) {
+      rr = N;
+      rc = 1;
+    } else {
+      int idx_vec = ix.r == 1 || ix.c == 1;
+      int x_vec = (x->r == 1 || x->c == 1) && N != 1;
+      if (idx_vec && x_vec && !(ix.logical && 0)) {
+        if (x->r == 1) {
+          rr = 1;
+          rc = ix.n;
+        } else {
+          rr = ix.n;
+          rc = 1;
+        }
+      } else {
+        rr = ix.r;
+        rc = ix.c;
+      }
+      if (ix.logical && !(x->r == 1 && N > 0) && !(idx[0]->r == 1 && x->r == 1)) {
+        /* logical mask: column unless both row */
+        if (!(x->r == 1 && idx[0]->r == 1)) {
+          if (x->r == 1 && N > 1) {
+            rr = 1;
+            rc = ix.n;
+          } else {
+            rr = ix.n;
+            rc = 1;
+          }
+        }
+      }
+    }
+    res = op_alloc_like(x, rr, rc);
+    for (k = 0; k < ix.n; k++) op_copy_elem(res, k, x, op_ixat(&ix, k));
+    op_ix_free(&ix);
+    if (res->im) oc_narrow(res);
+    return res;
+  }
+  {
+    op_ix ir, ic;
+    oc_idx i, j;
+    int k;
+    for (k = 2; k < n; k++) {
+      if (!op_is_colon(idx[k])) {
+        oc_idx q = oc_numel(idx[k]) == 1 ? (oc_idx)idx[k]->re[0] : -1;
+        if (q != 1) oc_error_id("Octave:index-out-of-bounds", "index (_,_,%lld): out of bound; value %lld out of bound 1",
+                                (long long)q, (long long)q);
+      }
+    }
+    op_ix_make(idx[0], x->r, &ir, 0, 2, 0);
+    op_ix_make(idx[1], x->c, &ic, 1, 2, 0);
+    res = op_alloc_like(x, ir.n, ic.n);
+    for (j = 0; j < ic.n; j++) {
+      oc_idx cj = op_ixat(&ic, j) * x->r;
+      for (i = 0; i < ir.n; i++) op_copy_elem(res, i + j * ir.n, x, op_ixat(&ir, i) + cj);
+    }
+    op_ix_free(&ir);
+    op_ix_free(&ic);
+    if (res->im) oc_narrow(res);
+    return res;
+  }
+}
+
+int oc_brace_list(OV *x, int n, OV **idx, OV ***out) {
+  OV *sub;
+  oc_idx k, m;
+  if (x->cls != OC_CELL) {
+    if (x->cls == OC_FUNC) oc_error("'{' undefined for arguments of type 'function_handle'");
+    if (x->cls == OC_STRUCT) oc_error("scalar struct cannot be indexed with {");
+    oc_error("%s cannot be indexed with {", oc_numel(x) == 1 ? "scalar" : "matrix");
+  }
+  sub = n == 0 ? oc_ref(x) : oc_index(x, n, idx);
+  m = oc_numel(sub);
+  *out = (OV **)oc_malloc(sizeof(OV *) * (size_t)(m ? m : 1));
+  for (k = 0; k < m; k++) (*out)[k] = oc_ref(sub->cell[k]);
+  oc_unref(sub);
+  return (int)m;
+}
+
+OV *oc_brace(OV *x, int n, OV **idx) {
+  OV **lst;
+  int m, k;
+  OV *r;
+  if (x->cls == OC_CELL && n == 1 && idx[0]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 && idx[0]->magic != 1) {
+    double d = idx[0]->re[0];
+    oc_idx q = (oc_idx)d;
+    if ((double)q == d && q >= 1 && q <= oc_numel(x)) return oc_ref(x->cell[q - 1]);
+  }
+  m = oc_brace_list(x, n, idx, &lst);
+  if (m == 0) {
+    free(lst);
+    oc_error("indexing produces no results");
+  }
+  r = lst[0];
+  for (k = 1; k < m; k++) oc_unref(lst[k]);
+  free(lst);
+  return r;
+}
+
+int oc_struct_findfield(const OV *s, const char *name) {
+  int i;
+  for (i = 0; i < s->nf; i++)
+    if (strcmp(s->fn[i], name) == 0) return i;
+  return -1;
+}
+
+int oc_struct_addfield(OV *s, const char *name) {
+  oc_idx n = oc_numel(s), e;
+  int f = oc_struct_findfield(s, name);
+  OV **nsv;
+  if (f >= 0) return f;
+  if (s->nf == s->fcap) {
+    s->fcap = s->fcap ? s->fcap * 2 : 4;
+    s->fn = (char **)oc_realloc(s->fn, sizeof(char *) * (size_t)s->fcap);
+  }
+  s->fn[s->nf] = oc_strdup(name);
+  nsv = (OV **)oc_malloc(sizeof(OV *) * (size_t)((s->nf + 1) * n + 1));
+  if (s->nf * n) memcpy(nsv, s->sv, sizeof(OV *) * (size_t)(s->nf * n));
+  for (e = 0; e < n; e++) nsv[s->nf * n + e] = oc_empty();
+  free(s->sv);
+  s->sv = nsv;
+  return s->nf++;
+}
+
+OV *oc_struct_get(const OV *s, oc_idx e, const char *name) {
+  int f;
+  if (s->cls != OC_STRUCT) return NULL;
+  f = oc_struct_findfield(s, name);
+  if (f < 0 || e >= oc_numel(s)) return NULL;
+  return s->sv[f * oc_numel(s) + e];
+}
+
+void oc_struct_set(OV *s, oc_idx e, const char *name, OV *v) {
+  int f = oc_struct_addfield(s, name);
+  oc_set(&s->sv[f * oc_numel(s) + e], v);
+}
+
+OV *oc_field(OV *x, const char *name) {
+  int f;
+  if (x->cls != OC_STRUCT) {
+    if (x->cls == OC_FUNC) oc_error("invalid use of a function handle");
+    oc_error("%s cannot be indexed with .", oc_numel(x) == 1 ? "scalar" : "matrix");
+  }
+  f = oc_struct_findfield(x, name);
+  if (f < 0) oc_error_id("Octave:invalid-indexing", "structure has no member '%s'", name);
+  if (oc_numel(x) < 1) oc_error("index (_): out of bound; value 1 out of bound 0");
+  return oc_ref(x->sv[f * oc_numel(x)]);
+}
+
+int oc_field_list(OV *x, const char *name, OV ***out) {
+  int f;
+  oc_idx n, e;
+  if (x->cls != OC_STRUCT) oc_error("%s cannot be indexed with .", oc_numel(x) == 1 ? "scalar" : "matrix");
+  f = oc_struct_findfield(x, name);
+  if (f < 0) oc_error("invalid use of undefined value");
+  n = oc_numel(x);
+  *out = (OV **)oc_malloc(sizeof(OV *) * (size_t)(n ? n : 1));
+  for (e = 0; e < n; e++) (*out)[e] = oc_ref(x->sv[f * n + e]);
+  return (int)n;
+}
+
+OV *oc_dynfield_name(OV *namev) {
+  if (namev->cls != OC_CHAR || namev->r > 1) oc_error("dynamic structure field names must be strings");
+  return oc_ref(namev);
+}
+
+OV *oc_end(OV *x, int k, int n) {
+  if (!x) return oc_scalar(0);
+  if (x->cls == OC_FUNC) oc_error("'end': nonconformant arguments");
+  if (n == 1) return oc_scalar((double)oc_numel(x));
+  if (k == 0) return oc_scalar((double)x->r);
+  if (k == 1) return oc_scalar((double)x->c);
+  return oc_scalar(1);
+}
+
+/* ------------------------------------------------------------------ */
+/* Assignment                                                          */
+/* ------------------------------------------------------------------ */
+static int op_is_fresh(const OV *v) { return !v || (v->cls == OC_DOUBLE && v->r == 0 && v->c == 0); }
+
+/* Resize data/cell/struct value in place to R x C (must be unique). */
+static void op_resize(OV *v, oc_idx R, oc_idx C) {
+  oc_idx oR = v->r, oC = v->c, on = oR * oC, nn = R * C, i, j;
+  if (R == oR && C == oC) return;
+  if (v->cls <= OC_UINT64) {
+    if (R == oR || (oR <= 1 && R <= 1) || (oC <= 1 && C == 1 && oC == 1) || on == 0) {
+      if (on == 0 || R == oR || (oC == 1 && C == 1) || (oR == 1 && R == 1)) {
+        /* contiguous growth */
+        oc_ensure_cap(v, nn);
+        for (i = on; i < nn; i++) {
+          v->re[i] = 0;
+          if (v->im) v->im[i] = 0;
+        }
+        v->r = R;
+        v->c = C;
+        return;
+      }
+    }
+    {
+      double *nre = (double *)oc_calloc((size_t)(nn ? nn : 1), sizeof(double));
+      double *nim = v->im ? (double *)oc_calloc((size_t)(nn ? nn : 1), sizeof(double)) : NULL;
+      for (j = 0; j < oC && j < C; j++)
+        for (i = 0; i < oR && i < R; i++) {
+          nre[i + j * R] = v->re[i + j * oR];
+          if (nim) nim[i + j * R] = v->im[i + j * oR];
+        }
+      if (v->re != v->sbuf) free(v->re);
+      if (v->im && v->im != v->sbuf + 1) free(v->im);
+      v->re = nre;
+      v->im = nim;
+      v->cap = nn ? nn : 1;
+      v->r = R;
+      v->c = C;
+    }
+    return;
+  }
+  if (v->cls == OC_CELL) {
+    if (on == 0 || R == oR || (oC == 1 && C == 1) || (oR == 1 && R == 1)) {
+      oc_ensure_cap(v, nn);
+      for (i = on; i < nn; i++) v->cell[i] = oc_empty();
+      v->r = R;
+      v->c = C;
+      return;
+    }
+    {
+      OV **nc = (OV **)oc_malloc(sizeof(OV *) * (size_t)(nn ? nn : 1));
+      for (i = 0; i < nn; i++) nc[i] = NULL;
+      for (j = 0; j < oC; j++)
+        for (i = 0; i < oR; i++) {
+          if (i < R && j < C) nc[i + j * R] = v->cell[i + j * oR];
+          else oc_unref(v->cell[i + j * oR]);
+        }
+      for (i = 0; i < nn; i++)
+        if (!nc[i]) nc[i] = oc_empty();
+      free(v->cell);
+      v->cell = nc;
+      v->cap = nn;
+      v->r = R;
+      v->c = C;
+    }
+    return;
+  }
+  if (v->cls == OC_STRUCT) {
+    int f;
+    OV **nsv = (OV **)oc_malloc(sizeof(OV *) * (size_t)(v->nf * nn + 1));
+    for (f = 0; f < v->nf; f++) {
+      for (i = 0; i < nn; i++) nsv[f * nn + i] = NULL;
+      for (j = 0; j < oC; j++)
+        for (i = 0; i < oR; i++) {
+          OV *e = v->sv[f * on + i + j * oR];
+          if (i < R && j < C) nsv[f * nn + i + j * R] = e;
+          else oc_unref(e);
+        }
+      for (i = 0; i < nn; i++)
+        if (!nsv[f * nn + i]) nsv[f * nn + i] = oc_empty();
+    }
+    free(v->sv);
+    v->sv = nsv;
+    v->r = R;
+    v->c = C;
+  }
+}
+
+/* Convert data value in place to class cls (unique). */
+static void op_recast(OV *v, int cls) {
+  oc_idx n = oc_numel(v), i;
+  if (v->cls == cls) return;
+  for (i = 0; i < n; i++) v->re[i] = oc_saturate(cls, v->re[i]);
+  v->cls = (uint8_t)cls;
+}
+
+static int op_assign_class(const OV *base, const OV *rhs) {
+  int bc = base->cls, rc = rhs->cls;
+  if (bc == rc) return bc;
+  if (oc_isint_cls(bc)) return bc;
+  if (oc_isint_cls(rc)) return rc;
+  if (bc == OC_SINGLE || rc == OC_SINGLE) return OC_SINGLE;
+  return OC_DOUBLE;
+}
+
+static void op_struct_merge_fields(OV *base, const OV *rhs) {
+  int f;
+  for (f = 0; f < rhs->nf; f++) oc_struct_addfield(base, rhs->fn[f]);
+}
+
+/* Set element dst of base from element src of rhs (classes already reconciled). */
+static void op_put_elem(OV *base, oc_idx dst, const OV *rhs, oc_idx src) {
+  if (base->cls <= OC_UINT64) {
+    base->re[dst] = (base->cls == rhs->cls) ? rhs->re[src] : oc_saturate(base->cls, rhs->re[src]);
+    if (base->im) base->im[dst] = rhs->im ? rhs->im[src] : 0;
+  } else if (base->cls == OC_CELL) {
+    oc_set(&base->cell[dst], oc_ref(rhs->cell[src]));
+  } else if (base->cls == OC_STRUCT) {
+    int f;
+    oc_idx bn = oc_numel(base), rn = oc_numel(rhs);
+    for (f = 0; f < base->nf; f++) {
+      int rf = oc_struct_findfield(rhs, base->fn[f]);
+      oc_set(&base->sv[f * bn + dst], rf >= 0 ? oc_ref(rhs->sv[rf * rn + src]) : oc_empty());
+    }
+  }
+}
+
+static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
+  OV *base;
+  oc_idx K, rn = oc_numel(rhs);
+  op_ixname = NULL;
+  op_ixval = NULL;
+  if (rhs->cls == OC_DOUBLE && rhs->r == 0 && rhs->c == 0 && *slot && !op_is_fresh(*slot)) {
+    OV *nv = oc_delete_elements(*slot, n, idx);
+    oc_set(slot, nv);
+    return;
+  }
+  if (rhs->cls == OC_DOUBLE && rhs->r == 0 && rhs->c == 0 && op_is_fresh(*slot)) {
+    if (!*slot) *slot = oc_empty();
+    return;
+  }
+  /* fast path: scalar into numeric by scalar index */
+  base = *slot;
+  if (base && base->refc == 1 && base->cls <= OC_UINT64 && rhs->cls == base->cls && rn == 1 && !rhs->im &&
+      !base->im && n == 1 && idx[0]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 && idx[0]->magic != 1) {
+    double d = idx[0]->re[0];
+    oc_idx q = (oc_idx)d;
+    if ((double)q == d && q >= 1 && q <= oc_numel(base)) {
+      base->re[q - 1] = rhs->re[0];
+      base->magic = 0;
+      return;
+    }
+  }
+  if (base && base->refc == 1 && base->cls <= OC_UINT64 && rhs->cls == base->cls && rn == 1 && !rhs->im &&
+      !base->im && n == 2 && idx[0]->cls == OC_DOUBLE && idx[1]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 &&
+      oc_numel(idx[1]) == 1 && idx[0]->magic != 1 && idx[1]->magic != 1) {
+    double d0 = idx[0]->re[0], d1 = idx[1]->re[0];
+    oc_idx i0 = (oc_idx)d0, i1 = (oc_idx)d1;
+    if ((double)i0 == d0 && (double)i1 == d1 && i0 >= 1 && i1 >= 1 && i0 <= base->r && i1 <= base->c) {
+      base->re[(i0 - 1) + (i1 - 1) * base->r] = rhs->re[0];
+      base->magic = 0;
+      return;
+    }
+  }
+  /* establish base class */
+  if (op_is_fresh(*slot)) {
+    OV *nb;
+    if (rhs->cls == OC_CELL) nb = oc_cell_new(0, 0);
+    else if (rhs->cls == OC_STRUCT) {
+      nb = oc_struct_new(0, 0);
+      op_struct_merge_fields(nb, rhs);
+    } else if (rhs->cls == OC_FUNC) {
+      if (n >= 1 && oc_numel(idx[0]) == 1 && idx[0]->re && idx[0]->re[0] == 1 && (n == 1 || (oc_numel(idx[1]) == 1 && idx[1]->re[0] == 1))) {
+        oc_set(slot, oc_ref(rhs));
+        return;
+      }
+      oc_error("operator = undefined for 'matrix' by 'function handle' operations");
+    } else {
+      nb = oc_alloc((oc_class)rhs->cls, 0, 0);
+      if (rhs->im) oc_make_complex(nb);
+    }
+    oc_set(slot, nb);
+  }
+  base = oc_unique(slot);
+  base->magic = 0;
+  if (base->cls == OC_CELL) {
+    if (rhs->cls != OC_CELL) oc_error("conversion to cell array from %s is not possible; use '{' instead of '('",
+                                      oc_class_name(rhs->cls));
+  } else if (base->cls == OC_STRUCT) {
+    if (rhs->cls != OC_STRUCT) oc_error("invalid assignment to struct array element");
+    op_struct_merge_fields(base, rhs);
+  } else if (base->cls == OC_FUNC) {
+    oc_error("invalid use of a function handle in indexed assignment");
+  } else {
+    if (rhs->cls > OC_UINT64) {
+      if (oc_numel(base) == 0) {
+        OV *nb = rhs->cls == OC_CELL ? oc_cell_new(base->r, base->c) : oc_struct_new(base->r, base->c);
+        if (rhs->cls == OC_STRUCT) op_struct_merge_fields(nb, rhs);
+        oc_set(slot, nb);
+        base = nb;
+      } else {
+        oc_error("operator = undefined for '%s' by '%s' operations", op_type_desc(base), op_type_desc(rhs));
+      }
+    } else {
+      int cls = op_assign_class(base, rhs);
+      op_recast(base, cls);
+      if (rhs->im && !base->im) oc_make_complex(base);
+    }
+  }
+  if (n == 1) {
+    op_ix ix;
+    oc_idx N = oc_numel(base), k, newN;
+    op_ix_make(idx[0], N, &ix, 0, 1, 1);
+    K = ix.n;
+    if (rn != 1 && rn != K) {
+      op_ix_free(&ix);
+      oc_error_id("Octave:nonconformant-args", "=: nonconformant arguments (op1 is 1x%lld, op2 is %s)", (long long)K,
+                  oc_dims_str(rhs));
+    }
+    newN = ix.maxp;
+    if (newN > N) {
+      if (base->r == 0 && base->c == 0) op_resize(base, 1, newN);
+      else if (base->c == 1 && base->r != 1) op_resize(base, newN, 1);
+      else if (base->r == 1) op_resize(base, 1, newN);
+      else if (base->r == 0 || base->c == 0) op_resize(base, rhs->r > 1 && rhs->c == 1 ? newN : 1, rhs->r > 1 && rhs->c == 1 ? 1 : newN);
+      else {
+        op_ix_free(&ix);
+        oc_error_id("Octave:index-out-of-bounds", "Octave:index out of bound; value %lld out of bound %lld",
+                    (long long)newN, (long long)N);
+      }
+    }
+    for (k = 0; k < K; k++) op_put_elem(base, op_ixat(&ix, k), rhs, rn == 1 ? 0 : k);
+    op_ix_free(&ix);
+  } else {
+    op_ix ir, ic;
+    oc_idx i, j, R, C;
+    int k;
+    for (k = 2; k < n; k++)
+      if (!op_is_colon(idx[k]) && !(oc_numel(idx[k]) == 1 && idx[k]->re[0] == 1))
+        oc_error("N-dimensional indexed assignment is not supported by octc");
+    if (op_is_colon(idx[0]) && base->r == 0)
+      op_ix_make(idx[0], (rn == 1) ? 1 : (op_is_colon(idx[1]) ? rhs->r : (oc_numel(idx[1]) == 1 ? rn : rhs->r)), &ir,
+                 0, 2, 1);
+    else op_ix_make(idx[0], base->r, &ir, 0, 2, 1);
+    if (op_is_colon(idx[1]) && base->c == 0)
+      op_ix_make(idx[1], (rn == 1) ? 1 : (ir.n == 1 && rhs->r == 1 ? rn : (ir.n == rn ? 1 : rhs->c)), &ic, 1, 2, 1);
+    else op_ix_make(idx[1], base->c, &ic, 1, 2, 1);
+    K = ir.n * ic.n;
+    if (rn != 1 && rn != K) {
+      op_ix_free(&ir);
+      op_ix_free(&ic);
+      oc_error_id("Octave:nonconformant-args", "=: nonconformant arguments (op1 is %lldx%lld, op2 is %s)",
+                  (long long)ir.n, (long long)ic.n, oc_dims_str(rhs));
+    }
+    R = ir.maxp > base->r ? ir.maxp : base->r;
+    C = ic.maxp > base->c ? ic.maxp : base->c;
+    if (R != base->r || C != base->c) op_resize(base, R, C);
+    for (j = 0; j < ic.n; j++) {
+      oc_idx cj = op_ixat(&ic, j) * base->r;
+      for (i = 0; i < ir.n; i++) op_put_elem(base, op_ixat(&ir, i) + cj, rhs, rn == 1 ? 0 : i + j * ir.n);
+    }
+    op_ix_free(&ir);
+    op_ix_free(&ic);
+  }
+  if (base->im) oc_narrow(base);
+}
+
+/* Resolve a single element position for brace/struct-element assignment,
+ * growing the container as needed. */
+static oc_idx op_single_pos(OV *base, int n, OV **idx) {
+  op_ixname = NULL;
+  op_ixval = NULL;
+  if (n == 1) {
+    op_ix ix;
+    oc_idx N = oc_numel(base), p;
+    op_ix_make(idx[0], N, &ix, 0, 1, 1);
+    if (ix.n != 1) {
+      op_ix_free(&ix);
+      oc_error("invalid number of elements in indexed assignment; a single element is required");
+    }
+    p = op_ixat(&ix, 0);
+    op_ix_free(&ix);
+    if (p >= N) {
+      if (base->r == 0 && base->c == 0) op_resize(base, 1, p + 1);
+      else if (base->c == 1 && base->r != 1) op_resize(base, p + 1, 1);
+      else if (base->r <= 1) op_resize(base, 1, p + 1);
+      else oc_error("Octave:index out of bound; value %lld out of bound %lld", (long long)(p + 1), (long long)N);
+    }
+    return p;
+  } else {
+    op_ix ir, ic;
+    oc_idx pr, pc, R, C;
+    op_ix_make(idx[0], base->r, &ir, 0, 2, 1);
+    op_ix_make(idx[1], base->c, &ic, 1, 2, 1);
+    if (ir.n != 1 || ic.n != 1) {
+      op_ix_free(&ir);
+      op_ix_free(&ic);
+      oc_error("invalid number of elements in indexed assignment; a single element is required");
+    }
+    pr = op_ixat(&ir, 0);
+    pc = op_ixat(&ic, 0);
+    op_ix_free(&ir);
+    op_ix_free(&ic);
+    R = pr + 1 > base->r ? pr + 1 : base->r;
+    C = pc + 1 > base->c ? pc + 1 : base->c;
+    if (R != base->r || C != base->c) op_resize(base, R, C);
+    return pr + pc * base->r;
+  }
+}
+
+static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs);
+
+static void op_leaf(OV **slot, const oc_sub *s, OV *rhs) {
+  OV *base;
+  if (s->kind == OC_SUB_PAREN) {
+    if (*slot && (*slot)->cls == OC_FUNC && !op_is_fresh(*slot)) oc_error("invalid use of a function handle in indexed assignment");
+    op_paren_assign(slot, s->n, s->idx, rhs);
+    return;
+  }
+  if (s->kind == OC_SUB_BRACE) {
+    oc_idx p;
+    if (op_is_fresh(*slot)) oc_set(slot, oc_cell_new(0, 0));
+    base = oc_unique(slot);
+    if (base->cls != OC_CELL) oc_error("matrix cannot be indexed with {");
+    if (s->n == 0) oc_error("invalid empty index list");
+    p = op_single_pos(base, s->n, s->idx);
+    oc_set(&base->cell[p], oc_ref(rhs));
+    return;
+  }
+  /* FIELD */
+  if (op_is_fresh(*slot)) oc_set(slot, oc_struct_new(1, 1));
+  base = oc_unique(slot);
+  if (base->cls != OC_STRUCT) {
+    if (base->cls == OC_CELL) oc_error("invalid use of a N_-D array in indexed assignment");
+    oc_error("invalid use of a N_-D array in indexed assignment");
+  }
+  if (oc_numel(base) != 1) {
+    if (oc_numel(base) == 0) {
+      op_resize(base, 1, 1);
+    } else {
+      oc_error("invalid number of output arguments for expression X.name");
+    }
+  }
+  oc_struct_set(base, 0, s->name, oc_ref(rhs));
+}
+
+static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
+  OV *base, *sub;
+  if (depth == 1) {
+    op_leaf(slot, s, rhs);
+    return;
+  }
+  switch (s->kind) {
+  case OC_SUB_FIELD: {
+    int f;
+    if (op_is_fresh(*slot)) oc_set(slot, oc_struct_new(1, 1));
+    base = oc_unique(slot);
+    if (base->cls != OC_STRUCT) oc_error("scalar cannot be indexed with .");
+    if (oc_numel(base) == 0) op_resize(base, 1, 1);
+    if (oc_numel(base) != 1) oc_error("invalid use of a N_-D array in indexed assignment");
+    f = oc_struct_addfield(base, s->name);
+    sub = base->sv[f];
+    base->sv[f] = NULL;
+    op_assign_rec(&sub, depth - 1, s + 1, rhs);
+    base->sv[f] = sub;
+    return;
+  }
+  case OC_SUB_BRACE: {
+    oc_idx p;
+    if (op_is_fresh(*slot)) oc_set(slot, oc_cell_new(0, 0));
+    base = oc_unique(slot);
+    if (base->cls != OC_CELL) oc_error("matrix cannot be indexed with {");
+    p = op_single_pos(base, s->n, s->idx);
+    sub = base->cell[p];
+    base->cell[p] = NULL;
+    op_assign_rec(&sub, depth - 1, s + 1, rhs);
+    if (!sub) sub = oc_empty();
+    base->cell[p] = sub;
+    return;
+  }
+  default: { /* PAREN followed by more */
+    oc_idx p, bn;
+    int f;
+    if (op_is_fresh(*slot)) {
+      if (s[1].kind == OC_SUB_FIELD) oc_set(slot, oc_struct_new(0, 0));
+      else if (s[1].kind == OC_SUB_BRACE) oc_set(slot, oc_cell_new(0, 0));
+    }
+    base = oc_unique(slot);
+    if (base->cls == OC_CELL && s[1].kind == OC_SUB_BRACE) {
+      /* c(i){...} is invalid in Octave, but treat as c{i}{...} is wrong; error */
+      oc_error("'()' indexing of a cell followed by '{' is invalid in assignment");
+    }
+    if (base->cls != OC_STRUCT) {
+      if (base->cls == OC_FUNC) oc_error("invalid use of a function handle");
+      oc_error("scalar cannot be indexed with .");
+    }
+    p = op_single_pos(base, s->n, s->idx);
+    bn = oc_numel(base);
+    sub = oc_struct_new(1, 1);
+    for (f = 0; f < base->nf; f++) {
+      oc_struct_addfield(sub, base->fn[f]);
+      oc_set(&sub->sv[f], oc_ref(base->sv[f * bn + p]));
+    }
+    op_assign_rec(&sub, depth - 1, s + 1, rhs);
+    op_struct_merge_fields(base, sub);
+    bn = oc_numel(base);
+    for (f = 0; f < base->nf; f++) {
+      int sf = oc_struct_findfield(sub, base->fn[f]);
+      if (sf >= 0) oc_set(&base->sv[f * bn + p], oc_ref(sub->sv[sf]));
+    }
+    oc_unref(sub);
+    return;
+  }
+  }
+}
+
+void oc_assign(OV **slot, int depth, const oc_sub *subs, OV *rhs) {
+  if (depth == 0) {
+    oc_set(slot, oc_ref(rhs));
+    return;
+  }
+  op_assign_rec(slot, depth, subs, rhs);
+}
+
+OV *oc_peek(OV *x, int depth, const oc_sub *subs) {
+  int d;
+  OV *cur = x ? oc_ref(x) : NULL;
+  for (d = 0; d < depth && cur; d++) {
+    const oc_sub *s = &subs[d];
+    OV *nx = NULL;
+    if (s->kind == OC_SUB_FIELD) {
+      if (cur->cls == OC_STRUCT && oc_numel(cur) == 1) {
+        OV *v = oc_struct_get(cur, 0, s->name);
+        nx = v ? oc_ref(v) : NULL;
+      }
+    } else if (s->kind == OC_SUB_BRACE) {
+      if (cur->cls == OC_CELL) {
+        oc_idx p = -1;
+        if (s->n == 1 && oc_numel(s->idx[0]) == 1 && !op_is_colon(s->idx[0])) p = (oc_idx)s->idx[0]->re[0] - 1;
+        else if (s->n == 2 && oc_numel(s->idx[0]) == 1 && oc_numel(s->idx[1]) == 1)
+          p = ((oc_idx)s->idx[0]->re[0] - 1) + ((oc_idx)s->idx[1]->re[0] - 1) * cur->r;
+        if (p >= 0 && p < oc_numel(cur) && (s->n == 1 || ((oc_idx)s->idx[0]->re[0] <= cur->r)))
+          nx = oc_ref(cur->cell[p]);
+      }
+    } else {
+      if (cur->cls == OC_STRUCT) {
+        oc_idx p = -1;
+        if (s->n == 1 && oc_numel(s->idx[0]) == 1 && !op_is_colon(s->idx[0])) p = (oc_idx)s->idx[0]->re[0] - 1;
+        if (p >= 0 && p < oc_numel(cur)) {
+          int f;
+          nx = oc_struct_new(1, 1);
+          for (f = 0; f < cur->nf; f++) oc_struct_set(nx, 0, cur->fn[f], oc_ref(cur->sv[f * oc_numel(cur) + p]));
+        }
+      } else {
+        nx = NULL;
+      }
+    }
+    oc_unref(cur);
+    cur = nx;
+  }
+  return cur ? cur : oc_empty();
+}
+
+OV *oc_delete_elements(OV *x, int n, OV **idx) {
+  OV *res;
+  op_ixname = NULL;
+  op_ixval = x;
+  if (n == 1) {
+    op_ix ix;
+    oc_idx N = oc_numel(x), k, m = 0;
+    char *del;
+    op_ix_make(idx[0], N, &ix, 0, 1, 0);
+    if (ix.colon) {
+      op_ix_free(&ix);
+      return op_alloc_like(x, 0, 0);
+    }
+    del = (char *)oc_calloc((size_t)(N ? N : 1), 1);
+    for (k = 0; k < ix.n; k++) del[ix.p[k]] = 1;
+    for (k = 0; k < N; k++)
+      if (!del[k]) m++;
+    if (x->c == 1 && x->r != 1) res = op_alloc_like(x, m, 1);
+    else res = op_alloc_like(x, 1, m);
+    m = 0;
+    for (k = 0; k < N; k++)
+      if (!del[k]) op_copy_elem(res, m++, x, k);
+    free(del);
+    op_ix_free(&ix);
+    return res;
+  }
+  {
+    op_ix ir, ic;
+    oc_idx i, j, m;
+    char *del;
+    int rows_all, cols_all;
+    op_ix_make(idx[0], x->r, &ir, 0, 2, 0);
+    op_ix_make(idx[1], x->c, &ic, 1, 2, 0);
+    rows_all = ir.colon;
+    cols_all = ic.colon;
+    if (!rows_all) {
+      char *seen = (char *)oc_calloc((size_t)(x->r ? x->r : 1), 1);
+      oc_idx cnt = 0;
+      for (i = 0; i < ir.n; i++)
+        if (!seen[ir.p[i]]) {
+          seen[ir.p[i]] = 1;
+          cnt++;
+        }
+      rows_all = cnt == x->r;
+      free(seen);
+    }
+    if (!cols_all) {
+      char *seen = (char *)oc_calloc((size_t)(x->c ? x->c : 1), 1);
+      oc_idx cnt = 0;
+      for (j = 0; j < ic.n; j++)
+        if (!seen[ic.p[j]]) {
+          seen[ic.p[j]] = 1;
+          cnt++;
+        }
+      cols_all = cnt == x->c;
+      free(seen);
+    }
+    if (rows_all) {
+      del = (char *)oc_calloc((size_t)(x->c ? x->c : 1), 1);
+      for (j = 0; j < ic.n; j++) del[op_ixat(&ic, j)] = 1;
+      m = 0;
+      for (j = 0; j < x->c; j++)
+        if (!del[j]) m++;
+      res = op_alloc_like(x, x->r, m);
+      m = 0;
+      for (j = 0; j < x->c; j++)
+        if (!del[j]) {
+          for (i = 0; i < x->r; i++) op_copy_elem(res, i + m * x->r, x, i + j * x->r);
+          m++;
+        }
+    } else if (cols_all) {
+      del = (char *)oc_calloc((size_t)(x->r ? x->r : 1), 1);
+      for (i = 0; i < ir.n; i++) del[op_ixat(&ir, i)] = 1;
+      m = 0;
+      for (i = 0; i < x->r; i++)
+        if (!del[i]) m++;
+      res = op_alloc_like(x, m, x->c);
+      for (j = 0; j < x->c; j++) {
+        oc_idx q = 0;
+        for (i = 0; i < x->r; i++)
+          if (!del[i]) op_copy_elem(res, (q++) + j * m, x, i + j * x->r);
+      }
+    } else {
+      op_ix_free(&ir);
+      op_ix_free(&ic);
+      oc_error("a null assignment can only have one non-colon index");
+    }
+    free(del);
+    op_ix_free(&ir);
+    op_ix_free(&ic);
+    return res;
+  }
+}

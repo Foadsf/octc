@@ -1,0 +1,17 @@
+s = 7
+p = 12
+s2 = 30
+f = 3628800
+10 20 30
+101
+3
+show got 5 args
+double
+char
+cell
+logical
+int8
+min=4 avg=18.0000
+counter=3
+126
+fib(20)=6765

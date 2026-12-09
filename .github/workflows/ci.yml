@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ZIG_VERSION: 0.15.1
+
+jobs:
+  # Build octc natively on every major OS/architecture and run the Octave conformance
+  # suite with both the platform's own C compiler and Zig.
+  native:
+    name: native ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build octc
+        run: cmake --build build --config Release --parallel
+      - name: Locate octc
+        shell: bash
+        run: |
+          OCTC=$(find build -type f \( -name octc -o -name octc.exe \) | head -n1)
+          echo "OCTC=$OCTC" >> "$GITHUB_ENV"
+          "$OCTC" version
+          "$OCTC" doctor || true
+      - name: Conformance (zig cc)
+        shell: bash
+        run: python tests/run_tests.py --octc "$OCTC" --cc zig
+      - name: Conformance (system C compiler)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: python tests/run_tests.py --octc "$OCTC" --cc cc
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Conformance (MSVC cl)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python tests/run_tests.py --octc "$OCTC" --cc cl
+      - name: emit-c is self-contained
+        shell: bash
+        run: |
+          "$OCTC" emit-c examples/hello.m -o hello.c
+          zig cc -std=c11 -O2 -w hello.c -o hello_c -lm
+          ./hello_c
+
+  # From a single Linux host, cross-compile every test program to every target with
+  # Zig, then execute the foreign-architecture binaries under QEMU and diff the output.
+  cross:
+    name: cross-compile matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Install QEMU user-mode emulators
+        run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+      - name: Build octc
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
+      - name: Build for every target
+        run: |
+          for t in linux-x64 linux-arm64 linux-riscv64 linux-armv7 windows-x64 windows-arm64 macos-arm64 macos-x64; do
+            echo "::group::$t"
+            python3 tests/run_tests.py --octc build/octc --target "$t" --build-only
+            echo "::endgroup::"
+          done
+      - name: Run linux-x64 (static musl) binaries
+        run: python3 tests/run_tests.py --octc build/octc --target linux-x64
+      - name: Run linux-arm64 binaries under QEMU
+        run: python3 tests/run_tests.py --octc build/octc --target linux-arm64 --runner qemu-aarch64-static
+      - name: Run linux-riscv64 binaries under QEMU
+        run: python3 tests/run_tests.py --octc build/octc --target linux-riscv64 --runner qemu-riscv64-static
+      - name: Run linux-armv7 binaries under QEMU
+        run: python3 tests/run_tests.py --octc build/octc --target linux-armv7 --runner qemu-arm-static
+      - name: Static-linkage check
+        run: |
+          build/octc build examples/hello.m --target linux-arm64 -o hello-arm64
+          file hello-arm64 | tee /dev/stderr | grep -q "statically linked"
+
+  # Differential check against the reference interpreter on Linux.
+  octave-oracle:
+    name: oracle vs GNU Octave
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GNU Octave and build tools
+        run: sudo apt-get update && sudo apt-get install -y octave-cli cmake g++
+      - name: Build octc
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
+      - name: Regenerate expectations with the distro Octave and compare
+        run: |
+          octave-cli --version | head -n1
+          python3 tests/run_tests.py --regen --octave octave-cli
+          python3 tests/run_tests.py --octc build/octc --cc gcc
+          git diff --stat tests/expected || true

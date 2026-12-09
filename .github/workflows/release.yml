@@ -1,0 +1,148 @@
+name: Release
+
+# Builds the octc compiler as a single monolithic executable for every major
+# platform, verifies each binary, and publishes them on tag pushes (v*).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ZIG_VERSION: 0.15.1
+
+jobs:
+  build-zig:
+    name: octc ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64,     triple: x86_64-linux-musl,      exe: octc }
+          - { target: linux-arm64,   triple: aarch64-linux-musl,     exe: octc }
+          - { target: linux-armv7,   triple: arm-linux-musleabihf,   exe: octc }
+          - { target: linux-riscv64, triple: riscv64-linux-musl,     exe: octc }
+          - { target: windows-x64,   triple: x86_64-windows-gnu,     exe: octc.exe }
+          - { target: windows-arm64, triple: aarch64-windows-gnu,    exe: octc.exe }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Cross-compile octc
+        run: sh scripts/build-octc-zig.sh ${{ matrix.triple }} dist/${{ matrix.target }}/${{ matrix.exe }}
+      - name: Smoke test (native or QEMU)
+        if: startsWith(matrix.target, 'linux')
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-user-static
+          BIN=dist/${{ matrix.target }}/octc
+          file "$BIN"
+          case "${{ matrix.target }}" in
+            linux-x64) RUN="" ;;
+            linux-arm64) RUN=qemu-aarch64-static ;;
+            linux-armv7) RUN=qemu-arm-static ;;
+            linux-riscv64) RUN=qemu-riscv64-static ;;
+          esac
+          $RUN "$BIN" version
+          $RUN "$BIN" emit-c examples/hello.m -o /tmp/hello.c
+          zig cc -std=c11 -w /tmp/hello.c -o /tmp/hello -lm && /tmp/hello
+      - name: Package
+        run: |
+          cp README.md LICENSE dist/${{ matrix.target }}/
+          cd dist
+          if [ "${{ matrix.exe }}" = "octc.exe" ]; then
+            zip -r ../octc-${{ github.ref_name }}-${{ matrix.target }}.zip ${{ matrix.target }}
+          else
+            tar czf ../octc-${{ github.ref_name }}-${{ matrix.target }}.tar.gz ${{ matrix.target }}
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: octc-${{ matrix.target }}
+          path: octc-${{ github.ref_name }}-${{ matrix.target }}.*
+
+  build-macos:
+    name: octc macos-universal
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build universal (arm64 + x86_64) binary
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build --parallel
+          mkdir -p dist/macos-universal
+          cp build/octc dist/macos-universal/octc
+          strip -x dist/macos-universal/octc
+          lipo -info dist/macos-universal/octc
+          dist/macos-universal/octc version
+      - name: Package
+        run: |
+          cp README.md LICENSE dist/macos-universal/
+          cd dist && tar czf ../octc-${{ github.ref_name }}-macos-universal.tar.gz macos-universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: octc-macos-universal
+          path: octc-${{ github.ref_name }}-macos-universal.tar.gz
+
+  # Run the full conformance suite with the *released* binaries on real hardware.
+  verify:
+    name: verify ${{ matrix.artifact }} on ${{ matrix.os }}
+    needs: [build-zig, build-macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    artifact: linux-x64,       exe: octc }
+          - { os: ubuntu-24.04-arm, artifact: linux-arm64,     exe: octc }
+          - { os: windows-latest,   artifact: windows-x64,     exe: octc.exe }
+          - { os: windows-11-arm,   artifact: windows-arm64,   exe: octc.exe }
+          - { os: macos-latest,     artifact: macos-universal, exe: octc }
+          - { os: macos-15-intel,   artifact: macos-universal, exe: octc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: octc-${{ matrix.artifact }}
+      - name: Unpack
+        shell: bash
+        run: |
+          for f in octc-*; do
+            case "$f" in *.zip) unzip -o "$f" ;; *.tar.gz) tar xzf "$f" ;; esac
+          done
+          chmod +x ${{ matrix.artifact }}/${{ matrix.exe }} || true
+      - name: Conformance with released binary
+        shell: bash
+        run: python tests/run_tests.py --octc "${{ matrix.artifact }}/${{ matrix.exe }}" --cc zig
+      - name: Cross-compile from this host to every target
+        shell: bash
+        run: |
+          OCTC="${{ matrix.artifact }}/${{ matrix.exe }}"
+          "$OCTC" build examples/hello.m --target all -o hello
+          ls -l hello-*
+
+  publish:
+    name: publish release
+    needs: verify
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: cd artifacts && sha256sum octc-* > SHA256SUMS && cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
