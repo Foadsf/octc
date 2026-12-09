@@ -207,6 +207,10 @@ OCB(cast) {
 OCB(class) {
   OC_BI_PROLOGUE;
   if (nin != 1) oc_error("Invalid call to class");
+  if (in[0]->cls == OC_OBJECT) {
+    oc_obj_bi_class(out, in[0]);
+    return;
+  }
   out[0] = sx_sz(oc_class_name(in[0]->cls));
 }
 
@@ -231,7 +235,8 @@ OCB(isa) {
     return;
   }
   cn = sx_arg_str(in[1], "isa", "CLASSNAME");
-  if (!strcmp(cn, "numeric")) r = oc_isnumeric_cls(c);
+  if (c == OC_OBJECT) r = oc_obj_bi_isa(in[0], cn);
+  else if (!strcmp(cn, "numeric")) r = oc_isnumeric_cls(c);
   else if (!strcmp(cn, "float")) r = oc_isfloat_cls(c);
   else if (!strcmp(cn, "integer")) r = oc_isint_cls(c);
   else r = !strcmp(cn, oc_class_name(c));
@@ -462,6 +467,10 @@ OCB(fieldnames) {
   OC_BI_PROLOGUE;
   if (nin != 1) oc_error("Invalid call to fieldnames");
   s = in[0];
+  if (s->cls == OC_OBJECT) {
+    out[0] = oc_obj_bi_fieldnames(s);
+    return;
+  }
   if (s->cls != OC_STRUCT) oc_error("fieldnames: Invalid input argument");
   c = oc_cell_new(s->nf, 1);
   for (f = 0; f < s->nf; f++) oc_set(&c->cell[f], sx_sz(s->fn[f]));

@@ -112,7 +112,7 @@ void oc_free(OV *v) {
     for (i = 0; i < n; i++) oc_unref(v->cell[i]);
     free(v->cell);
   }
-  if (v->cls == OC_STRUCT) {
+  if (v->cls == OC_STRUCT || v->cls == OC_OBJECT) {
     oc_idx tot = (oc_idx)v->nf * n;
     for (i = 0; i < tot; i++) oc_unref(v->sv[i]);
     free(v->sv);
@@ -289,6 +289,7 @@ static OFunc *cr_func_dup(const OFunc *f) {
 OV *oc_copy(const OV *v) {
   OV *w;
   oc_idx n = oc_numel(v), i;
+  if (v->cls == OC_OBJECT) return oc_obj_copy(v);
   if (v->cls <= OC_UINT64) {
     w = v->im ? oc_alloc_cplx((oc_class)v->cls, v->r, v->c) : oc_alloc((oc_class)v->cls, v->r, v->c);
     if (n) memcpy(w->re, v->re, sizeof(double) * (size_t)n);
@@ -367,8 +368,8 @@ void oc_undefined(const char *name) { oc_error_id("Octave:undefined-function", "
 /* Classes                                                             */
 /* ================================================================== */
 static const char *cr_class_names[] = {"double", "single", "logical", "char", "int8", "uint8", "int16", "uint16",
-                                       "int32", "uint32", "int64", "uint64", "cell", "struct", "function_handle"};
-const char *oc_class_name(int cls) { return (cls >= 0 && cls <= OC_FUNC) ? cr_class_names[cls] : "unknown"; }
+                                       "int32", "uint32", "int64", "uint64", "cell", "struct", "function_handle", "object"};
+const char *oc_class_name(int cls) { return (cls >= 0 && cls <= OC_OBJECT) ? cr_class_names[cls] : "unknown"; }
 int oc_class_from_name(const char *name) {
   int i;
   for (i = 0; i <= OC_FUNC; i++)
@@ -558,6 +559,7 @@ static int cr_field_order_eq(const OV *a, const OV *b, int *map) {
 
 int oc_isequal(const OV *a, const OV *b) {
   oc_idx n, i;
+  if (a->cls == OC_OBJECT || b->cls == OC_OBJECT) return a == b;
   if (a->r != b->r || a->c != b->c) return 0;
   n = oc_numel(a);
   if (a->cls <= OC_UINT64 && b->cls <= OC_UINT64) {
@@ -1419,6 +1421,9 @@ void oc_print_value(OV *v, const char *name, int ind) {
       putchar('\n');
     }
     return;
+  case OC_OBJECT:
+    oc_obj_print(v, name, ind);
+    return;
   case OC_FUNC:
     cr_pad(ind);
     if (v->f->text) printf("%s =\n\n%s\n\n", name, v->f->text);
@@ -1494,6 +1499,9 @@ void oc_disp(OV *v) {
     }
     return;
   }
+  case OC_OBJECT:
+    oc_obj_disp(v);
+    return;
   case OC_FUNC:
     printf("%s\n", v->f->text ? v->f->text : v->f->name);
     return;

@@ -373,6 +373,23 @@ struct Parser {
       }
       case T::Id: {
         Token n = next();
+        if (isOp("@") && !cur().sb && ahead().kind == T::Id && !ahead().sb) {
+          // name@Super(args): superclass constructor / method call inside a classdef
+          next();
+          std::string sup = next().text;
+          while (isOp(".") && ahead().kind == T::Id) {
+            next();
+            sup += "." + next().text;
+          }
+          ExprP e = mk(EK::SuperCall, n);
+          e->name = n.text;
+          e->str = sup;
+          if (is(T::LParen) && !(inMatrix() && cur().sb)) {
+            next();
+            e->args = parseArgs(T::RParen);
+          }
+          return e;
+        }
         ExprP e = mk(EK::Id, n);
         e->name = n.text;
         return e;
@@ -858,8 +875,8 @@ struct Parser {
     return s;
   }
 
-  FunctionP parseFunction(int fileId) {
-    Token t = next();  // function
+  FunctionP parseFunction(int fileId, bool decl = false) {
+    Token t = decl ? cur() : next();  // function (declaration-only: first token of the signature)
     auto f = std::make_shared<Function>();
     f->file = file;
     f->fileId = fileId;
@@ -931,6 +948,11 @@ struct Parser {
     for (auto &n : f->outs) vars.insert(n);
     if (f->varargin) vars.insert("varargin");
     if (f->varargout) vars.insert("varargout");
+    if (decl) {
+      f->declOnly = true;
+      vars.swap(saveVars);
+      return f;
+    }
     fnStack.push_back(f.get());
     f->body = parseBlock({"end", "endfunction"});
     fnStack.pop_back();
@@ -961,6 +983,167 @@ struct Parser {
     return anyFn && depth == 0;
   }
 
+  // ---------------------------------------------------------------- classdef
+  using Attrs = std::map<std::string, std::string>;
+
+  Attrs parseAttrs() {
+    Attrs a;
+    if (!is(T::LParen)) return a;
+    next();
+    while (!is(T::Eof)) {
+      while (is(T::Comma) || is(T::Newline)) next();
+      if (is(T::RParen)) {
+        next();
+        break;
+      }
+      std::string nm;
+      if (isOp("~") || isOp("!")) {
+        next();
+        nm = "~";
+      }
+      if (!(is(T::Id) || is(T::Kw))) fail("parse error in attribute list near '" + cur().text + "'");
+      nm += next().text;
+      std::string val = "true";
+      if (isOp("=")) {
+        next();
+        val.clear();
+        int d = 0;
+        while (!is(T::Eof)) {
+          if (d == 0 && (is(T::Comma) || is(T::RParen))) break;
+          if (is(T::LBrace) || is(T::LParen) || is(T::LBrack)) d++;
+          if (is(T::RBrace) || is(T::RParen) || is(T::RBrack)) d--;
+          val += cur().text;
+          next();
+        }
+      }
+      if (nm[0] == '~') {
+        nm = nm.substr(1);
+        val = "false";
+      }
+      a[nm] = val;
+    }
+    return a;
+  }
+  static bool attrTrue(const Attrs &a, const char *k) {
+    auto it = a.find(k);
+    return it != a.end() && it->second != "false" && it->second != "0";
+  }
+  bool atBlockEnd(const char *alt) const { return isKw("end") || (is(T::Id) && cur().text == alt); }
+
+  void parsePropsBlock(ClassDef &cd) {
+    next();  // properties
+    Attrs a = parseAttrs();
+    std::string acc = a.count("Access") ? a["Access"] : "public";
+    std::string getA = a.count("GetAccess") ? a["GetAccess"] : acc, setA = a.count("SetAccess") ? a["SetAccess"] : acc;
+    for (;;) {
+      skipNewlines();
+      if (is(T::Eof)) fail("parse error: unterminated properties block");
+      if (atBlockEnd("endproperties")) {
+        next();
+        break;
+      }
+      if (!is(T::Id)) fail("parse error in properties block near '" + cur().text + "'");
+      PropDef p;
+      p.line = cur().line;
+      p.name = next().text;
+      int d = 0;
+      while (!is(T::Eof)) {  // skip property validation syntax up to '=' or the end of the entry
+        if (d == 0 && (is(T::Newline) || is(T::Semi) || is(T::Comma) || isOp("="))) break;
+        if (is(T::LBrace) || is(T::LParen) || is(T::LBrack)) d++;
+        if (is(T::RBrace) || is(T::RParen) || is(T::RBrack)) d--;
+        next();
+      }
+      if (isOp("=")) {
+        next();
+        p.init = parseExpr();
+      }
+      p.constant = attrTrue(a, "Constant");
+      p.dependent = attrTrue(a, "Dependent");
+      p.hidden = attrTrue(a, "Hidden");
+      p.transient = attrTrue(a, "Transient");
+      p.getAccess = getA;
+      p.setAccess = setA;
+      cd.props.push_back(p);
+      if (is(T::Semi) || is(T::Comma)) next();
+    }
+  }
+
+  void parseMethodsBlock(ClassDef &cd, int id) {
+    next();  // methods
+    Attrs a = parseAttrs();
+    bool st = attrTrue(a, "Static"), abs = attrTrue(a, "Abstract"), hid = attrTrue(a, "Hidden");
+    std::string acc = a.count("Access") ? a["Access"] : "public";
+    for (;;) {
+      skipNewlines();
+      if (is(T::Eof)) fail("parse error: unterminated methods block");
+      if (atBlockEnd("endmethods")) {
+        next();
+        break;
+      }
+      MethodDef m;
+      m.isStatic = st;
+      m.isAbstract = abs;
+      m.hidden = hid;
+      m.access = acc;
+      if (isKw("function")) m.fn = parseFunction(id);
+      else m.fn = parseFunction(id, true);  // signature only: body lives in @Class/name.m (or abstract)
+      m.fn->isStatic = st;
+      if (m.fn->name == cd.name) m.fn->isCtor = true;
+      cd.methods.push_back(m);
+    }
+  }
+
+  void skipBlockDecl(const char *alt) {
+    next();
+    parseAttrs();
+    while (!is(T::Eof) && !atBlockEnd(alt)) next();
+    if (!is(T::Eof)) next();
+  }
+
+  void parseClassdef(SourceFile &sf, int id) {
+    Token ct = next();  // classdef
+    auto cd = std::make_shared<ClassDef>();
+    cd->line = ct.line;
+    Attrs ca = parseAttrs();
+    cd->isAbstract = attrTrue(ca, "Abstract");
+    if (!is(T::Id)) fail("parse error: expected class name");
+    cd->name = next().text;
+    if (isOp("<")) {
+      next();
+      for (;;) {
+        if (!is(T::Id)) fail("parse error: expected superclass name");
+        std::string n = next().text;
+        while (isOp(".") && ahead().kind == T::Id) {
+          next();
+          n += "." + next().text;
+        }
+        cd->supers.push_back(n);
+        if (isOp("&")) {
+          next();
+          continue;
+        }
+        break;
+      }
+    }
+    for (;;) {
+      skipNewlines();
+      if (is(T::Eof)) fail("parse error: unterminated classdef");
+      if (atBlockEnd("endclassdef")) {
+        next();
+        break;
+      }
+      if (!is(T::Id)) fail("parse error in classdef near '" + cur().text + "'");
+      const std::string kw = cur().text;
+      if (kw == "properties") parsePropsBlock(*cd);
+      else if (kw == "methods") parseMethodsBlock(*cd, id);
+      else if (kw == "events") skipBlockDecl("endevents");
+      else if (kw == "enumeration") skipBlockDecl("endenumeration");
+      else fail("parse error in classdef near '" + kw + "'");
+    }
+    for (auto &m : cd->methods) m.fn->ownerClass = cd->name;
+    sf.cls = cd;
+  }
+
   SourceFile parseFileTop(int id) {
     SourceFile sf;
     sf.path = file;
@@ -969,9 +1152,21 @@ struct Parser {
     size_t q = 0;
     while (q < toks.size() && (toks[q].kind == T::Newline || toks[q].kind == T::Semi)) q++;
     bool funcFile = q < toks.size() && toks[q].kind == T::Kw && toks[q].text == "function";
-    sf.isScript = !funcFile;
+    bool classFile = q < toks.size() && toks[q].kind == T::Id && toks[q].text == "classdef";
+    sf.isScript = !funcFile && !classFile;
     curFileId = id;
-    terminated = filePrescanTerminated();
+    terminated = classFile || filePrescanTerminated();
+    if (classFile) {
+      p = q;
+      parseClassdef(sf, id);
+      for (;;) {  // local functions after the classdef block
+        skipNewlines();
+        if (is(T::Eof)) break;
+        if (!isKw("function")) fail("parse error: unexpected statement after classdef near '" + cur().text + "'");
+        sf.funcs.push_back(parseFunction(id));
+      }
+      return sf;
+    }
     auto script = std::make_shared<Function>();
     script->file = file;
     script->fileId = id;
@@ -1069,6 +1264,15 @@ std::string unparse(const ExprP &e) {
       break;
     }
     case EK::FHandle: r = "@" + e->name; break;
+    case EK::SuperCall: {
+      r = e->name + "@" + e->str;
+      if (!e->args.empty() || true) {
+        r += " (";
+        for (size_t i = 0; i < e->args.size(); i++) r += (i ? ", " : "") + unparse(e->args[i]);
+        r += ")";
+      }
+      break;
+    }
   }
   if (e->paren) r = "(" + r + ")";
   return r;

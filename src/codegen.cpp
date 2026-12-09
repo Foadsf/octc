@@ -20,7 +20,23 @@ Diag gDiag;
 
 void Diag::warn(const std::string &file, int line, int col, const std::string &msg) {
   warnings++;
-  if (!quiet) std::cerr << file << ":" << line << ":" << col << ": warning: " << msg << "\n";
+  if (quiet) return;
+  std::string m = file + ":" + std::to_string(line) + ":" + std::to_string(col) + ": warning: " + msg + "\n";
+  if (deferring) deferred.push_back(m);
+  else std::cerr << m;
+}
+void Diag::deferBegin() {
+  deferring = true;
+  deferred.clear();
+}
+void Diag::deferFlush() {
+  deferring = false;
+  for (auto &m : deferred) std::cerr << m;
+  deferred.clear();
+}
+void Diag::deferDiscard() {
+  deferring = false;
+  deferred.clear();
 }
 
 static const char *kBuiltinNames[] = {
@@ -152,6 +168,10 @@ struct FnGen {
     return false;
   }
   std::vector<std::string> imports;               // import pkg.* / import pkg.f (compile-time)
+  bool isMethodCallForm(const ExprP &e) const;
+  std::string genMethodOrIndex(const ExprP &e);
+  std::string genSuperCall(const ExprP &e);
+  bool inCtor() const { return F && F->isCtor && !F->outs.empty(); }
   void rewritePkgExpr(const ExprP &e, std::set<std::string> &bound);
   void rewritePkg(const Block &b);
   void scanImports(const Block &b);
@@ -251,7 +271,31 @@ struct FnRef {
   const Function *f;
   std::string cname;
   int fileId;
+  bool isClass = false;  // constructor of a classdef class
 };
+
+// A classdef class known to the compiler.
+struct ClassInfo {
+  std::string full, pkg;
+  int fileId = 0;
+  ClassDef *def = nullptr;
+  std::vector<std::string> supers;  // as written in the classdef line
+  FunctionP ctor;
+  std::string ctorC;
+  std::vector<FunctionP> keep;      // synthesized functions (property initializers, default constructor)
+  std::string reg;                  // registration code (octc_entry)
+  bool finalized = false, emitted = false;
+};
+
+static bool isBuiltinClass(const std::string &n) {
+  return n == "handle" || n == "matlab.mixin.Copyable" || n == "matlab.mixin.SetGet" || n == "dynamicprops";
+}
+
+static std::string mangleName(const std::string &s) {
+  std::string o;
+  for (char c : s) o += (std::isalnum((unsigned char)c) || c == '_') ? c : '_';
+  return o;
+}
 
 // Variable-sharing facts of one function taking part in nesting.
 struct NestInfo {
@@ -273,30 +317,245 @@ struct Gen {
   std::map<std::string, std::string> constPool;
   int constN = 0, anonN = 0;
   std::set<std::string> missingWarned;
+  // classdef support
+  std::vector<std::unique_ptr<ClassInfo>> classes;
+  std::map<std::string, ClassInfo *> classByFull;
+  std::vector<ClassInfo *> pendingClasses;
+  std::set<std::string> methodNames;                // names of all class methods (instance and static)
+  std::map<std::string, std::string> wrappers;      // dispatch wrappers: key -> C name
 
   Gen(Program &p, const CodegenOptions &o) : prog(p), opt(o) {}
 
   void registerFile(int idx) {
-    SourceFile &sf = prog.files[idx];
     if ((int)fileFns.size() <= idx) fileFns.resize(idx + 1);
-    for (size_t i = 0; i < sf.funcs.size(); i++) {
-      auto &f = sf.funcs[i];
-      std::string cn = "F" + std::to_string(sf.id) + "_" + f->name;
-      for (auto &ch : cn)
-        if (ch == '.') ch = '_';
-      f->cname = cn;
-      FnRef r{f.get(), cn, sf.id};
-      fileFns[idx][f->name] = r;
-      // public: first function of a function file, or any function defined in a script
-      if (sf.isScript || i == 0) {
-        std::string key = (sf.pkg.empty() ? "" : sf.pkg + ".") + f->name;
-        if (!publicFns.count(key)) publicFns[key] = r;
+    {
+      SourceFile &sf = prog.files[idx];
+      for (size_t i = 0; i < sf.funcs.size(); i++) {
+        auto &f = sf.funcs[i];
+        std::string cn = "F" + std::to_string(sf.id) + "_" + f->name;
+        for (auto &ch : cn)
+          if (ch == '.') ch = '_';
+        f->cname = cn;
+        FnRef r{f.get(), cn, sf.id};
+        fileFns[idx][f->name] = r;
+        // public: first function of a function file, or any function defined in a script
+        if ((sf.isScript || i == 0) && !sf.cls && sf.methodOf.empty()) {
+          std::string key = (sf.pkg.empty() ? "" : sf.pkg + ".") + f->name;
+          if (!publicFns.count(key)) publicFns[key] = r;
+        }
+      }
+      if (sf.script) {
+        sf.script->cname = "S" + std::to_string(sf.id) + "_script";
+        sf.script->name = fs::path(sf.path).stem().string();
       }
     }
-    if (sf.script) {
-      sf.script->cname = "S" + std::to_string(sf.id) + "_script";
-      sf.script->name = fs::path(sf.path).stem().string();
+    if (prog.files[idx].cls) registerClass(idx);
+  }
+
+  // ---- classdef ------------------------------------------------------------------
+  int loadSideFile(const fs::path &p, const std::string &pkg, const std::string &methodOf) {
+    std::error_code ec;
+    for (auto &f : prog.files)
+      if (fs::equivalent(fs::path(f.path), p, ec)) return f.id;
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    int id = (int)prog.files.size();
+    SourceFile sf = parseFile(p.string(), ss.str(), id);
+    sf.pkg = pkg;
+    sf.methodOf = methodOf;
+    prog.files.push_back(std::move(sf));
+    registerFile(id);
+    return id;
+  }
+
+  FunctionP synthFn(ClassInfo &ci, const std::string &name, const std::string &cname, const std::string &file, int line) {
+    auto f = std::make_shared<Function>();
+    f->name = name;
+    f->cname = cname;
+    f->file = file;
+    f->fileId = ci.fileId;
+    f->line = line;
+    f->ownerClass = ci.full;
+    ci.keep.push_back(f);
+    return f;
+  }
+
+  void registerClass(int idx) {
+    ClassInfo *ci;
+    {
+      SourceFile &sf = prog.files[idx];
+      auto up = std::make_unique<ClassInfo>();
+      ci = up.get();
+      ci->def = sf.cls.get();
+      ci->fileId = sf.id;
+      ci->pkg = sf.pkg;
+      ci->full = (sf.pkg.empty() ? "" : sf.pkg + ".") + sf.cls->name;
+      ci->supers = sf.cls->supers;
+      classes.push_back(std::move(up));
+      classByFull[ci->full] = ci;
     }
+    ClassDef &cd = *ci->def;
+    std::string classPath = prog.files[idx].path, pkg = ci->pkg;
+    const std::string mang = mangleName(ci->full);
+    // methods defined in separate files of an @Class folder
+    fs::path dir = fs::path(classPath).parent_path();
+    if (dir.filename().string() == "@" + cd.name) {
+      for (auto &m : cd.methods) {
+        if (!m.fn->declOnly) continue;
+        fs::path mp = dir / (m.fn->name + ".m");
+        std::error_code ec;
+        if (!fs::exists(mp, ec)) continue;
+        int sid = loadSideFile(mp, pkg, ci->full);
+        SourceFile &msf = prog.files[sid];
+        if (msf.funcs.empty()) continue;
+        FunctionP fn = msf.funcs[0];
+        fn->isStatic = m.isStatic;
+        fn->isCtor = m.fn->isCtor;
+        m.fn = fn;
+      }
+      std::error_code ec;
+      for (auto &it : fs::directory_iterator(dir, ec)) {
+        if (it.path().extension() != ".m") continue;
+        std::string stem = it.path().stem().string();
+        if (stem == cd.name) continue;
+        bool known = false;
+        for (auto &m : cd.methods)
+          if (m.fn->name == stem) known = true;
+        if (known) continue;
+        int sid = loadSideFile(it.path(), pkg, ci->full);
+        SourceFile &msf = prog.files[sid];
+        if (msf.funcs.empty() || msf.isScript) continue;
+        MethodDef md;
+        md.fn = msf.funcs[0];
+        cd.methods.push_back(md);
+      }
+    }
+    // methods
+    for (auto &m : cd.methods) {
+      if (m.fn->declOnly) continue;  // abstract declaration
+      Function &f = *m.fn;
+      f.ownerClass = ci->full;
+      if (f.name == cd.name) f.isCtor = true;
+      f.isStatic = m.isStatic;
+      f.cname = (f.isCtor ? "CT" : "M") + std::to_string(f.fileId) + "_" + mang + "_" + mangleName(f.name);
+      f.cname += f.isCtor ? "" : "";
+      if (f.isCtor) {
+        ci->ctor = m.fn;
+        ci->ctorC = f.cname;
+        worklist.push_back({&f, f.cname, f.fileId});
+      } else {
+        worklist.push_back({&f, f.cname, f.fileId});
+        if (f.name.find('.') == std::string::npos) methodNames.insert(f.name);
+        if (f.isStatic) publicFns[ci->full + "." + f.name] = FnRef{&f, f.cname, f.fileId};
+      }
+    }
+    if (!ci->ctor) {  // default constructor
+      auto f = synthFn(*ci, cd.name, "CT" + std::to_string(ci->fileId) + "_" + mang, classPath, cd.line);
+      f->isCtor = true;
+      f->outs.push_back("obj");
+      ci->ctor = f;
+      ci->ctorC = f->cname;
+      worklist.push_back({f.get(), f->cname, ci->fileId});
+    }
+    publicFns[ci->full] = FnRef{ci->ctor.get(), ci->ctorC, ci->ctor->fileId, true};
+    // properties: default value / constant initializers
+    for (auto &pd : cd.props) {
+      std::string pc = "PI" + std::to_string(ci->fileId) + "_" + mang + "_" + mangleName(pd.name);
+      if (pd.init || pd.constant) {
+        auto f = synthFn(*ci, "property " + pd.name, pc, classPath, pd.line);
+        f->outs.push_back("v");
+        auto st = std::make_shared<Stmt>(SK::Assign);
+        st->line = pd.line;
+        auto lhs = std::make_shared<Expr>(EK::Id);
+        lhs->name = "v";
+        st->lhs.push_back(lhs);
+        if (pd.init) st->e = pd.init;
+        else st->e = std::make_shared<Expr>(EK::Matrix);
+        f->body.push_back(st);
+        worklist.push_back({f.get(), pc, ci->fileId});
+        if (pd.constant) publicFns[ci->full + "." + pd.name] = FnRef{f.get(), pc, ci->fileId};
+      }
+    }
+    pendingClasses.push_back(ci);
+  }
+
+  // Resolve superclasses (loading them), then build the registration code of every pending class.
+  void finalizeClasses() {
+    while (!pendingClasses.empty()) {
+      ClassInfo *ci = pendingClasses.back();
+      pendingClasses.pop_back();
+      if (ci->finalized) continue;
+      ci->finalized = true;
+      for (auto &s : ci->supers) {
+        if (isBuiltinClass(s) || classByFull.count(s)) continue;
+        findFn(s, ci->fileId);
+        if (!classByFull.count(s))
+          throw CompileError(prog.files[ci->fileId].path, ci->def->line, 1,
+                             "superclass '" + s + "' of class '" + ci->full + "' not found");
+      }
+    }
+  }
+
+  static std::string cflags(const std::string &acc, bool hidden) {
+    std::string f;
+    if (acc == "private") f += "|OC_ACC_PRIVATE";
+    else if (acc == "protected") f += "|OC_ACC_PROTECTED";
+    if (hidden) f += "|OC_ACC_HIDDEN";
+    return f;
+  }
+
+  void emitClass(ClassInfo *ci, std::ostringstream &o) {
+    if (ci->emitted) return;
+    ci->emitted = true;
+    std::string sup;
+    for (auto &s : ci->supers) {
+      auto it = classByFull.find(s);
+      if (it != classByFull.end()) emitClass(it->second, o);
+      sup += (sup.empty() ? "" : ";") + s;
+    }
+    o << "  { OClass *c_ = oc_class_register(" << cstr(ci->full) << ", " << (ci->def->isAbstract ? 1 : 0) << ", "
+      << (sup.empty() ? "NULL" : cstr(sup)) << ", " << ci->ctorC << ");\n";
+    const std::string mang = mangleName(ci->full);
+    for (auto &pd : ci->def->props) {
+      std::string pc = "PI" + std::to_string(ci->fileId) + "_" + mang + "_" + mangleName(pd.name);
+      std::string fl = "0";
+      if (pd.constant) fl += "|OC_PROP_CONSTANT";
+      if (pd.dependent) fl += "|OC_PROP_DEPENDENT";
+      if (pd.hidden) fl += "|OC_PROP_HIDDEN";
+      if (pd.transient) fl += "|OC_PROP_TRANSIENT";
+      if (pd.getAccess == "private") fl += "|OC_PROP_GET_PRIVATE";
+      else if (pd.getAccess == "protected") fl += "|OC_PROP_GET_PROTECTED";
+      if (pd.setAccess == "private" || pd.setAccess == "immutable") fl += "|OC_PROP_SET_PRIVATE";
+      else if (pd.setAccess == "protected") fl += "|OC_PROP_SET_PROTECTED";
+      o << "    oc_class_prop(c_, " << cstr(pd.name) << ", " << ((pd.init || pd.constant) ? pc : "NULL") << ", " << fl
+        << ");\n";
+    }
+    for (auto &m : ci->def->methods) {
+      if (m.fn->declOnly || m.fn->isCtor) continue;
+      std::string fl = "0";
+      if (m.fn->isStatic) fl += "|OC_METH_STATIC";
+      if (m.isAbstract) fl += "|OC_METH_ABSTRACT";
+      if (m.hidden) fl += "|OC_METH_HIDDEN";
+      if (m.access == "private") fl += "|OC_METH_PRIVATE";
+      else if (m.access == "protected") fl += "|OC_METH_PROTECTED";
+      o << "    oc_class_method(c_, " << cstr(m.fn->name) << ", " << m.fn->cname << ", " << fl << ");\n";
+    }
+    o << "  }\n";
+  }
+
+  // Function wrapper that dispatches on class-object arguments (method call syntax method(obj, ...)).
+  std::string dispatchWrapper(const std::string &name, const std::string &fallback) {
+    std::string key = name + "|" + fallback;
+    auto it = wrappers.find(key);
+    if (it != wrappers.end()) return it->second;
+    std::string cn = "D" + std::to_string(wrappers.size() + 1) + "_" + mangleName(name);
+    wrappers[key] = cn;
+    protos << "static void " << cn << "(OV *const *caps, int nin, OV **in, int nout, OV **out);\n";
+    defs << "static void " << cn << "(OV *const *caps, int nin, OV **in, int nout, OV **out) {\n"
+         << "  (void)caps; oc_dispatch(" << cstr(name) << ", " << (fallback.empty() ? "NULL" : fallback)
+         << ", nin, in, nout, out);\n}\n\n";
+    return cn;
   }
 
   // ---- compile-time evaluation of addpath(...) -------------------------------------
@@ -517,6 +776,11 @@ struct Gen {
           return false;
         }
         scanAddpath(id);
+        if (nf.cls) {
+          for (auto &f : nf.funcs) worklist.push_back(fileFns[id][f->name]);
+          finalizeClasses();
+          return true;
+        }
         if (!publicFns.count(name)) publicFns[name] = fileFns[id][nf.funcs[0]->name];
         for (auto &f : nf.funcs) worklist.push_back(fileFns[id][f->name]);
         return true;
@@ -549,6 +813,7 @@ struct Gen {
   }
 
   void genFunction(const Function &f, int fileId, FnGen *parentG = nullptr);
+  bool hasClasses() const { return !classes.empty(); }
   void analyzeNest(const Function &f);
   void resolveNest(const Function &f);
   std::string run();
@@ -570,9 +835,10 @@ std::string FnGen::resolveFn(const std::string &name, int line, int col) {
       return cn;
     }
   }
+  const bool isMethodName = G.methodNames.count(name) > 0;
   const FnRef *r = G.findFn(name, fileId);
-  if (r) return r->cname;
-  if (!imports.empty() && name.find('.') == std::string::npos && !isBuiltin(name)) {
+  if (r) return (isMethodName && !r->isClass) ? G.dispatchWrapper(name, r->cname) : r->cname;
+  if (!imports.empty() && name.find('.') == std::string::npos) {
     for (auto &im : imports) {
       std::string cand;
       if (im.size() > 2 && im.compare(im.size() - 2, 2, ".*") == 0) cand = im.substr(0, im.size() - 1) + name;
@@ -585,8 +851,9 @@ std::string FnGen::resolveFn(const std::string &name, int line, int col) {
   }
   if (isBuiltin(name)) {
     if (isGuiBuiltin(name)) G.prog.usesGui = true;
-    return "oc_bi_" + name;
+    return isMethodName ? G.dispatchWrapper(name, "oc_bi_" + name) : "oc_bi_" + name;
   }
+  if (isMethodName) return G.dispatchWrapper(name, "");
   if (!G.missingWarned.count(name)) {
     G.missingWarned.insert(name);
     gDiag.warn(F ? F->file : G.prog.files[fileId].path, line, col,
@@ -594,7 +861,6 @@ std::string FnGen::resolveFn(const std::string &name, int line, int col) {
   }
   return "";
 }
-
 // ---------------------------------------------------------------- packages
 // `pkg.sub.f` where pkg is a +pkg folder: collapse the field chain into one dotted identifier
 // so that it resolves like any other function name (calls, handles, feval).
@@ -620,7 +886,10 @@ void FnGen::rewritePkgExpr(const ExprP &e, std::set<std::string> &bound) {
     r = r->a;
   }
   if (!r || r->k != EK::Id || isVar(r->name) || bound.count(r->name)) return;
-  if (!G.isPackageRoot(r->name)) return;
+  if (r->name.find('.') == std::string::npos && !G.isPackageRoot(r->name)) {
+    const FnRef *cr = G.findFn(r->name, fileId);  // Class.staticMethod / Class.CONSTANT
+    if (!cr || !cr->isClass) return;
+  }
   dotted = r->name + dotted;
   const FnRef *ref = G.findFn(dotted, fileId);
   if (!ref) return;
@@ -912,7 +1181,74 @@ std::string FnGen::specialValue(const std::string &name, const std::vector<ExprP
   return "";
 }
 
+static bool hasEndNode(const ExprP &x) {
+  if (!x) return false;
+  if (x->k == EK::End) return true;
+  if (hasEndNode(x->a) || hasEndNode(x->b) || hasEndNode(x->c)) return true;
+  for (auto &y : x->args)
+    if (hasEndNode(y)) return true;
+  for (auto &r : x->rows)
+    for (auto &y : r)
+      if (hasEndNode(y)) return true;
+  return false;
+}
+
+// obj.method(args): when `method` is the name of some class method the call form is chosen at run time.
+bool FnGen::isMethodCallForm(const ExprP &e) const {
+  if (e->k != EK::Index || e->brk != '(' || e->paren || !e->a || e->a->k != EK::Field || e->a->paren) return false;
+  if (!G.methodNames.count(e->a->name)) return false;
+  for (auto &a : e->args)
+    if (hasEndNode(a)) return false;
+  return true;
+}
+
+std::string FnGen::genMethodOrIndex(const ExprP &e) {
+  ExprP fld = e->a;
+  std::string base = gx(fld->a);
+  std::string arr, cnt, ln;
+  genArgsInto(e->args, "", arr, cnt, ln);
+  std::string t = tmp();
+  sc("if (oc_is_method_call(" + base + ", " + cstr(fld->name) + ")) {");
+  sc(t + " = oc_obj_call1(" + base + ", " + cstr(fld->name) + ", " + cnt + ", " + arr + ");");
+  sc("} else {");
+  sc("OV *fv_ = oc_field(" + base + ", " + cstr(fld->name) + "); " + t + " = oc_index(fv_, " + cnt + ", " + arr +
+     "); oc_unref(fv_);");
+  sc("}");
+  if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  return t;
+}
+
+// name@Super(args): superclass constructor (inside a constructor, name = the object) or method call.
+std::string FnGen::genSuperCall(const ExprP &e) {
+  std::string arr, cnt, ln;
+  std::string t = tmp();
+  if (inCtor() && e->name == F->outs[0]) {
+    if (isBuiltinClass(e->str)) {
+      genArgsInto(e->args, "", arr, cnt, ln);
+      sc(t + " = oc_ref(" + vars[e->name].lv + ");");
+      if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+      return t;
+    }
+    auto it = G.classByFull.find(e->str);
+    if (it == G.classByFull.end()) {
+      G.findFn(e->str, fileId);
+      it = G.classByFull.find(e->str);
+    }
+    if (it == G.classByFull.end()) fail(e, "superclass '" + e->str + "' not found");
+    genArgsInto(e->args, "", arr, cnt, ln);
+    sc("{ OV *sc_[1] = {" + vars[e->name].lv + "}; " + t + " = oc_call1c(" + it->second->ctorC + ", sc_, " +
+       cstr(e->str) + ", " + cnt + ", " + arr + "); }");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+    return t;
+  }
+  genArgsInto(e->args, "", arr, cnt, ln);
+  sc(t + " = oc_super_call1(" + cstr(e->str) + ", " + cstr(e->name) + ", " + cnt + ", " + arr + ");");
+  if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  return t;
+}
+
 std::string FnGen::genIndexValue(const ExprP &e) {
+  if (isMethodCallForm(e)) return genMethodOrIndex(e);
   // e->k == EK::Index
   ExprP base = e->a;
   if (base->k == EK::Id && !isVar(base->name)) {
@@ -1097,6 +1433,7 @@ std::string FnGen::gx(const ExprP &e) {
       return t;
     }
     case EK::Anon: return genAnon(e);
+    case EK::SuperCall: return genSuperCall(e);
     case EK::FHandle: {
       std::string t = tmp();
       std::string fn = resolveFn(e->name, e->line, e->col);
@@ -1307,7 +1644,21 @@ void FnGen::genMultiAssign(const StmtP &s) {
     }
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
   };
-  if (r->k == EK::Id && !isVar(r->name)) {
+  if (isMethodCallForm(r)) {
+    ExprP fld = r->a;
+    std::string base = gx(fld->a);
+    std::string arr, cnt, ln;
+    genArgsInto(r->args, "", arr, cnt, ln);
+    sc("if (oc_is_method_call(" + base + ", " + cstr(fld->name) + ")) oc_obj_calln(" + base + ", " + cstr(fld->name) + ", " +
+       cnt + ", " + arr + ", " + ns + ", " + o + "); else { OV *fv_ = oc_field(" + base + ", " + cstr(fld->name) + "); " + o +
+       "[0] = oc_index(fv_, " + cnt + ", " + arr + "); oc_unref(fv_); }");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  } else if (r->k == EK::SuperCall && !(inCtor() && r->name == F->outs[0])) {
+    std::string arr, cnt, ln;
+    genArgsInto(r->args, "", arr, cnt, ln);
+    sc("oc_super_calln(" + cstr(r->str) + ", " + cstr(r->name) + ", " + cnt + ", " + arr + ", " + ns + ", " + o + ");");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+  } else if (r->k == EK::Id && !isVar(r->name)) {
     callNamed(r->name, {}, r);
   } else if (r->k == EK::Index && r->brk == '(' && r->a->k == EK::Id && !isVar(r->a->name)) {
     callNamed(r->a->name, r->args, r);
@@ -1473,6 +1824,28 @@ void FnGen::genExprStmt(const StmtP &s) {
     return;
   }
   std::string ans = vars["ans"].lv;
+  if (e->k == EK::SuperCall && inCtor() && e->name == F->outs[0]) {
+    // obj@Super(args);  initializes the superclass part of the object under construction
+    std::string t = gx(e);
+    sc("oc_set(&" + vars[e->name].lv + ", " + t + "); " + t + " = NULL;");
+    endScope();
+    return;
+  }
+  if (isMethodCallForm(e)) {
+    ExprP fld = e->a;
+    std::string base = gx(fld->a);
+    std::string arr, cnt, ln;
+    genArgsInto(e->args, "", arr, cnt, ln);
+    std::string t = tmp();
+    sc("if (oc_is_method_call(" + base + ", " + cstr(fld->name) + ")) { OV *o_[1] = {0}; oc_obj_call(" + base + ", " +
+       cstr(fld->name) + ", " + cnt + ", " + arr + ", 0, o_); " + t + " = o_[0]; } else { OV *fv_ = oc_field(" + base +
+       ", " + cstr(fld->name) + "); " + t + " = oc_index(fv_, " + cnt + ", " + arr + "); oc_unref(fv_); }");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+    sc("if (" + t + ") { oc_set(&" + ans + ", oc_ref(" + t + "));" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
+       " }");
+    endScope();
+    return;
+  }
   if (e->k == EK::Index && e->brk == '(' && !e->paren) {
     // x(...) where x may hold a function handle: call with nargout = 0
     std::string b = gx(e->a);
@@ -1963,6 +2336,33 @@ void Gen::resolveNest(const Function &f) {
   for (auto &k : f.nested) resolveNest(*k);
 }
 
+static void visitExpr(const ExprP &e, const std::function<void(const ExprP &)> &fn) {
+  if (!e) return;
+  fn(e);
+  visitExpr(e->a, fn);
+  visitExpr(e->b, fn);
+  visitExpr(e->c, fn);
+  for (auto &x : e->args) visitExpr(x, fn);
+  for (auto &r : e->rows)
+    for (auto &x : r) visitExpr(x, fn);
+}
+
+static void visitBlockExprs(const Block &b, const std::function<void(const ExprP &)> &fn) {
+  for (auto &s : b) {
+    if (!s) continue;
+    visitExpr(s->e, fn);
+    for (auto &l : s->lhs) visitExpr(l, fn);
+    for (auto &i : s->inits) visitExpr(i, fn);
+    for (auto &cl : s->clauses) {
+      visitExpr(cl.first, fn);
+      visitBlockExprs(cl.second, fn);
+    }
+    visitBlockExprs(s->body, fn);
+    visitBlockExprs(s->elseb, fn);
+    visitBlockExprs(s->catchb, fn);
+  }
+}
+
 // ---------------------------------------------------------------- functions
 void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   FnGen g(*this, &f, fileId);
@@ -2067,6 +2467,26 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
          << " : 0, in + (nin > " << np << " ? " << np << " : nin), 1);\n";
     }
   }
+  if (f.isCtor && !f.outs.empty()) {
+    // constructor: the object is created (or handed in by a subclass constructor) before the body runs
+    const std::string objLv = g.vars[f.outs[0]].lv;
+    fo << "  { static OClass *kc_ = NULL; if (!kc_) kc_ = oc_class_get(" << cstr(f.ownerClass) << ");\n";
+    fo << "    " << objLv << " = (caps && caps[0]) ? oc_ref(caps[0]) : oc_obj_new(kc_); }\n";
+    auto cit = classByFull.find(f.ownerClass);
+    if (cit != classByFull.end()) {
+      std::set<std::string> explicitSupers;
+      visitBlockExprs(f.body, [&](const ExprP &x) {
+        if (x->k == EK::SuperCall && x->name == f.outs[0]) explicitSupers.insert(x->str);
+      });
+      for (auto &s : cit->second->supers) {
+        if (isBuiltinClass(s) || explicitSupers.count(s)) continue;
+        auto sit = classByFull.find(s);
+        if (sit == classByFull.end()) continue;
+        fo << "  { OV *sc_[1] = {" << objLv << "}; OV *so_[1] = {0}; " << sit->second->ctorC
+           << "(sc_, 0, NULL, 1, so_); if (so_[0]) oc_set(&" << objLv << ", so_[0]); }\n";
+      }
+    }
+  }
   fo << g.body.str();
   fo << "  goto " << g.retLabel << ";\n" << g.retLabel << ":\n";
   if (!f.isScript) {
@@ -2097,12 +2517,15 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
 
 std::string Gen::run() {
   for (size_t i = 0; i < prog.files.size(); i++) registerFile((int)i);
+  finalizeClasses();
   for (size_t i = 0; i < prog.files.size(); i++) scanAddpath((int)i);
   // NOTE: prog.files grows while generating (functions loaded from the search path),
   // so never hold references into it across generation.
   size_t initialFiles = prog.files.size();
-  for (size_t i = 0; i < initialFiles; i++)
+  for (size_t i = 0; i < initialFiles; i++) {
+    if (!prog.files[i].methodOf.empty()) continue;  // class methods are queued by registerClass
     for (auto &f : prog.files[i].funcs) worklist.push_back(fileFns[i][f->name]);
+  }
   FunctionP entryScript = prog.files[prog.entryFile].script;
   if (entryScript) genFunction(*entryScript, prog.files[prog.entryFile].id);
   while (!worklist.empty()) {
@@ -2125,10 +2548,14 @@ std::string Gen::run() {
   o << statics.str() << "\n" << protos.str() << "\n" << defs.str();
   o << "static void octc_entry(void) {\n";
   o << consts.str();
+  for (auto &ci : classes) emitClass(ci.get(), o);
   for (auto &kv : publicFns) o << "  oc_register_fn(" << cstr(kv.first) << ", " << kv.second.cname << ");\n";
-  for (size_t i = 0; i < fileFns.size(); i++)
+  for (size_t i = 0; i < fileFns.size(); i++) {
+    if (i < prog.files.size() && (!prog.files[i].pkg.empty() || prog.files[i].cls || !prog.files[i].methodOf.empty()))
+      continue;  // package functions / class files are reachable only by their qualified names
     for (auto &kv : fileFns[i])
       if (!publicFns.count(kv.first)) o << "  oc_register_fn(" << cstr(kv.first) << ", " << kv.second.cname << ");\n";
+  }
   if (entry.script) {
     o << "  { OV *o_[1] = {0}; " << entry.script->cname << "(NULL, 0, NULL, 0, o_); oc_unref(o_[0]); }\n";
   } else {
@@ -2146,8 +2573,30 @@ std::string Gen::run() {
 }
 
 std::string generateC(Program &prog, const CodegenOptions &opt) {
-  Gen g(prog, opt);
-  return g.run();
+  // Pass 1 discovers every classdef class reachable from the program (they are loaded lazily when
+  // first named); pass 2 then knows all method names, so calls such as method(obj, ...) can be
+  // compiled with class dispatch. Programs without classes are done after pass 1.
+  gDiag.deferBegin();
+  std::set<std::string> methods;
+  std::string out;
+  bool any = false;
+  try {
+    Gen g1(prog, opt);
+    out = g1.run();
+    any = g1.hasClasses();
+    methods = g1.methodNames;
+  } catch (...) {
+    gDiag.deferDiscard();
+    throw;
+  }
+  if (!any) {
+    gDiag.deferFlush();
+    return out;
+  }
+  gDiag.deferDiscard();
+  Gen g2(prog, opt);
+  g2.methodNames = methods;
+  return g2.run();
 }
 
 }  // namespace octc

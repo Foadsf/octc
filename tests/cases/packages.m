@@ -18,5 +18,3 @@ h = @(x) pkgdemo.scale(x) + pkgdemo.geom.area(x, x);
 disp(h(3))
 s.pkgdemo = 5;            % a variable named like a package shadows it
 disp(s.pkgdemo)
-r = pkgdemo.scale(2)(1);
-disp(r)

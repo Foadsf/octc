@@ -68,7 +68,8 @@ typedef enum {
   OC_UINT64,
   OC_CELL,
   OC_STRUCT,
-  OC_FUNC
+  OC_FUNC,
+  OC_OBJECT /* classdef object: 1x1, properties stored like struct fields, class in the `f` slot */
 } oc_class;
 
 typedef struct OV OV;

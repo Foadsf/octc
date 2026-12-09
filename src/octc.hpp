@@ -24,7 +24,12 @@ struct CompileError : std::runtime_error {
 struct Diag {
   bool quiet = false;
   int warnings = 0;
+  bool deferring = false;
+  std::vector<std::string> deferred;
   void warn(const std::string &file, int line, int col, const std::string &msg);
+  void deferBegin();
+  void deferFlush();
+  void deferDiscard();
 };
 extern Diag gDiag;
 
@@ -51,7 +56,8 @@ std::vector<Token> lex(const std::string &src, const std::string &file);
 // ---------------------------------------------------------------- AST
 enum class EK {
   Num, Str, Id, Colon, End, Bin, Un, Postfix, AndAnd, OrOr,
-  Index, Field, DynField, Matrix, Cell, Range, Anon, FHandle
+  Index, Field, DynField, Matrix, Cell, Range, Anon, FHandle,
+  SuperCall  // name@Super(args): superclass constructor (name = object variable) or method call (name = method)
 };
 
 // binary operator codes match runtime OC_OP_* values
@@ -120,15 +126,47 @@ struct Function {
   std::string cname;  // mangled C name
   Function *parent = nullptr;          // enclosing function (nested functions only)
   std::vector<std::shared_ptr<Function>> nested;  // functions defined inside this one
+  // classdef roles
+  bool isCtor = false;                 // class constructor (output = the object)
+  bool isStatic = false;               // static method
+  bool declOnly = false;               // method declared in the classdef block, defined in @Class/name.m
+  std::string ownerClass;              // full class name for methods/constructors/property initializers
 };
 using FunctionP = std::shared_ptr<Function>;
+
+// ---------------------------------------------------------------- classdef
+struct PropDef {
+  std::string name;
+  ExprP init;                // default value expression (may be null)
+  bool constant = false, dependent = false, hidden = false, transient = false;
+  std::string getAccess = "public", setAccess = "public";
+  int line = 0;
+};
+
+struct MethodDef {
+  FunctionP fn;
+  bool isStatic = false, isAbstract = false, hidden = false;
+  std::string access = "public";
+};
+
+struct ClassDef {
+  std::string name;                   // simple name as written after 'classdef'
+  std::vector<std::string> supers;    // superclass names as written (may be dotted)
+  bool isAbstract = false;
+  std::vector<PropDef> props;
+  std::vector<MethodDef> methods;
+  int line = 0;
+};
+using ClassDefP = std::shared_ptr<ClassDef>;
 
 struct SourceFile {
   std::string path;
   std::string src;
   int id = 0;
   bool isScript = false;
+  std::string methodOf;          // full class name when this file defines one method of a classdef class
   std::string pkg;               // package prefix of a file under +pkg folders ("a.b"), else empty
+  ClassDefP cls;                 // classdef file
   std::vector<FunctionP> funcs;  // for function files funcs[0] is the public function
   FunctionP script;              // script body (scripts only)
 };
