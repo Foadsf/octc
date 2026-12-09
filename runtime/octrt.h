@@ -42,6 +42,72 @@
 #include <stdlib.h> /* ... free, malloc */
 #include <string.h> /* ... memcpy, strcmp */
 
+/* Octave for Windows takes its inexact libm functions from the UCRT (ucrtbase.dll); other Windows
+   toolchains link their own libm (or a static UCRT of another version), whose last bits differ.
+   Route those functions through a table oc_init points at ucrtbase.dll, so results match Octave
+   bit for bit. */
+#if defined(_WIN32)
+double oc_m_acos(double); double oc_m_asin(double); double oc_m_atan(double); double oc_m_acosh(double); double oc_m_asinh(double); double oc_m_atanh(double); double oc_m_cbrt(double); double oc_m_cos(double); double oc_m_cosh(double); double oc_m_erf(double); double oc_m_erfc(double); double oc_m_exp(double); double oc_m_exp2(double); double oc_m_expm1(double); double oc_m_log(double); double oc_m_log10(double); double oc_m_log1p(double); double oc_m_log2(double); double oc_m_sin(double); double oc_m_sinh(double); double oc_m_tan(double); double oc_m_tanh(double); double oc_m_tgamma(double);
+double oc_m_atan2(double, double); double oc_m_hypot(double, double); double oc_m_pow(double, double);
+float oc_m_acosf(float); float oc_m_asinf(float); float oc_m_atanf(float); float oc_m_acoshf(float); float oc_m_asinhf(float); float oc_m_atanhf(float); float oc_m_cbrtf(float); float oc_m_cosf(float); float oc_m_coshf(float); float oc_m_erff(float); float oc_m_erfcf(float); float oc_m_expf(float); float oc_m_exp2f(float); float oc_m_expm1f(float); float oc_m_logf(float); float oc_m_log10f(float); float oc_m_log1pf(float); float oc_m_log2f(float); float oc_m_sinf(float); float oc_m_sinhf(float); float oc_m_tanf(float); float oc_m_tanhf(float); float oc_m_tgammaf(float);
+float oc_m_atan2f(float, float); float oc_m_powf(float, float);
+#define acos(x) oc_m_acos(x)
+#define asin(x) oc_m_asin(x)
+#define atan(x) oc_m_atan(x)
+#define acosh(x) oc_m_acosh(x)
+#define asinh(x) oc_m_asinh(x)
+#define atanh(x) oc_m_atanh(x)
+#define cbrt(x) oc_m_cbrt(x)
+#define cos(x) oc_m_cos(x)
+#define cosh(x) oc_m_cosh(x)
+#define erf(x) oc_m_erf(x)
+#define erfc(x) oc_m_erfc(x)
+#define exp(x) oc_m_exp(x)
+#define exp2(x) oc_m_exp2(x)
+#define expm1(x) oc_m_expm1(x)
+#define log(x) oc_m_log(x)
+#define log10(x) oc_m_log10(x)
+#define log1p(x) oc_m_log1p(x)
+#define log2(x) oc_m_log2(x)
+#define sin(x) oc_m_sin(x)
+#define sinh(x) oc_m_sinh(x)
+#define tan(x) oc_m_tan(x)
+#define tanh(x) oc_m_tanh(x)
+#define tgamma(x) oc_m_tgamma(x)
+#define acosf(x) oc_m_acosf(x)
+#define asinf(x) oc_m_asinf(x)
+#define atanf(x) oc_m_atanf(x)
+#define acoshf(x) oc_m_acoshf(x)
+#define asinhf(x) oc_m_asinhf(x)
+#define atanhf(x) oc_m_atanhf(x)
+#define cbrtf(x) oc_m_cbrtf(x)
+#define cosf(x) oc_m_cosf(x)
+#define coshf(x) oc_m_coshf(x)
+#define erff(x) oc_m_erff(x)
+#define erfcf(x) oc_m_erfcf(x)
+#define expf(x) oc_m_expf(x)
+#define exp2f(x) oc_m_exp2f(x)
+#define expm1f(x) oc_m_expm1f(x)
+#define logf(x) oc_m_logf(x)
+#define log10f(x) oc_m_log10f(x)
+#define log1pf(x) oc_m_log1pf(x)
+#define log2f(x) oc_m_log2f(x)
+#define sinf(x) oc_m_sinf(x)
+#define sinhf(x) oc_m_sinhf(x)
+#define tanf(x) oc_m_tanf(x)
+#define tanhf(x) oc_m_tanhf(x)
+#define tgammaf(x) oc_m_tgammaf(x)
+#define atan2(x, y) oc_m_atan2(x, y)
+#define hypot(x, y) oc_m_hypot(x, y)
+#define pow(x, y) oc_m_pow(x, y)
+#define atan2f(x, y) oc_m_atan2f(x, y)
+#define powf(x, y) oc_m_powf(x, y)
+#define OC_UCRT_LIBM 1
+#define OC_LM(f) oc_m_##f /* the routed function, where one is passed by name */
+#else
+#define OC_LM(f) f
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -168,6 +234,9 @@ OV *oc_magic_colon(void);                             /* new ref to magic colon 
 /* Read a variable: errors "'name' undefined" when v is NULL. Returns new ref. */
 OV *oc_var(OV *v, const char *name);
 OC_NORETURN void oc_undefined(const char *name);
+OC_NORETURN void oc_undefined_at(const char *name, int line, int col); /* "... undefined near line L, column C" */
+OV *oc_var_at(OV *v, const char *name, int line, int col);             /* oc_var naming the source position */
+OV *oc_call_named_at(const char *name, int nin, OV **in, int line, int col);
 
 /* ------------------------------------------------------------------ */
 /* Type predicates and conversions                                     */
@@ -201,10 +270,22 @@ int oc_str_ieq(const OV *v, const char *s);              /* case-insensitive */
 /* ------------------------------------------------------------------ */
 /* Errors, warnings, try/catch, frames                                 */
 /* ------------------------------------------------------------------ */
+/* Call-stack positions for Octave's "error: called from" / "warning: called from" traceback and
+ * err.stack: each compiled user function links a record while it runs and stores the line and column
+ * of the statement it is executing (Octave's convention: an assignment's first target, a condition's
+ * leftmost token, a for/switch keyword). line 0 = no statement started yet (shown without a position). */
+typedef struct oc_tbf {
+  const char *name;
+  int line, col;
+  struct oc_tbf *prev;
+} oc_tbf;
+extern oc_tbf *oc_tb_top;
+
 typedef struct oc_try {
   jmp_buf jb;
   struct oc_try *prev;
   int fdepth;
+  oc_tbf *tb;
 } oc_try;
 
 OC_NORETURN void oc_error(const char *fmt, ...);
@@ -252,6 +333,8 @@ const char *oc_op_name(int op);
 /* Linear algebra kernels used by operators (implemented in octrt_lib.c). */
 OV *oc_matmul(const OV *a, const OV *b);
 OV *oc_mldivide(const OV *a, const OV *b);             /* a \ b */
+oc_idx oc_lu_getrf(double *a, oc_idx n, oc_idx *piv);  /* LU as Octave's LAPACK rounds it; INFO */
+void oc_lu_getrs(const double *lu, oc_idx n, const oc_idx *piv, double *b);
 OV *oc_mrdivide(const OV *a, const OV *b);             /* a / b */
 OV *oc_mpower(const OV *a, const OV *b);               /* a ^ b (matrix) */
 OV *oc_inv(const OV *a, int warn);
@@ -304,7 +387,10 @@ void oc_calln(oc_fn f, const char *name, int nin, OV **in, int nout, OV **out); 
 OV *oc_fhandle(oc_fn f, const char *name);
 OV *oc_anon(oc_fn f, const char *text, int ncap, OV **caps); /* caps borrowed (ref'd internally) */
 oc_fn oc_lookup_fn(const char *name);                  /* user functions then builtins; NULL if none */
-void oc_register_fn(const char *name, oc_fn f);        /* user function registry (feval, str2func) */
+extern int (*oc_pkg_load_hook)(const char *name); /* set by programs that pkg load Forge packages */
+void oc_register_fn(const char *name, oc_fn f);
+void oc_register_arity(const char *name, int nin, int nout); /* declared counts, negative = varargin/varargout */
+OV *oc_nargin_of(const OV *fcn, int out);              /* nargin (FCN) / nargout (FCN) */        /* user function registry (feval, str2func) */
 OV *oc_call_named(const char *name, int nin, OV **in); /* feval by name, single result */
 
 /* ------------------------------------------------------------------ */
@@ -374,7 +460,8 @@ void *oc_realloc(void *p, size_t n);
 char *oc_strdup(const char *s);
 int oc_dims_match(const OV *a, const OV *b);
 const char *oc_dims_str(const OV *v);          /* "2x3" (static rotating buffer) */
-double oc_now(void);                           /* wall-clock seconds */
+double oc_now(void);                           /* monotonic seconds */
+double oc_wall(void);                          /* wall-clock seconds since the Unix epoch */
 
 
 void oc_twiddle(oc_idx k, oc_idx n, double *c, double *s);   /* cos and sin of 2*pi*k/n, exact at the special angles (octrt_num.c) */

@@ -908,7 +908,7 @@ static void gui_defaults(gui_obj *o) {
     break;
   case GT_FIGURE:
     gui_defs(o, gui_def_figure);
-    gui_put(o, "Colormap", gui_viridis(64));
+    gui_put(o, "Colormap", gui_viridis(256));
     break;
   case GT_UIPANEL:
   case GT_UIBUTTONGROUP:
@@ -1047,15 +1047,20 @@ static void gui_reparent(gui_obj *o, gui_obj *np) {
 
 /* Screen resolution in octc pixels (logical px) per physical inch, x/y averaged as
    Octave does; 96 without a display or when the screen size is unknown. */
+/* ScreenPixelsPerInch as Octave's Qt toolkit reports it (the toolkit of octave/octave-gui and the one
+ * that prints without a display): device pixels per physical inch, x/y averaged. With display scaling
+ * (125 % on Windows) that is the logical density times the scale; octave-cli's fltk reports the
+ * logical one, but print sizes (PaperPosition x resolution) of real Octave sessions follow Qt's. */
 static double gui_sppi(void) {
   int w = 1920, h = 1080;
-  double mw = 0, mh = 0;
+  double mw = 0, mh = 0, s = 1;
   gui_init();
   if (gui_display == 1) {
     gb_screen_size(&w, &h);
     gb_screen_mm(&mw, &mh);
+    s = gb_screen_scale();
   }
-  if (mw > 0 && mh > 0 && w > 0 && h > 0) return (w / mw + h / mh) / 2 * 25.4;
+  if (mw > 0 && mh > 0 && w > 0 && h > 0) return (w * s / mw + h * s / mh) / 2 * 25.4;
   return 96;
 }
 
@@ -3577,7 +3582,9 @@ static void gui_render_offscreen(gui_obj *fig, double scale, uint32_t **pix, int
   fig->menu_open = saved_menu;
 }
 
-static void gui_print_fig(gui_obj *fig, const char *file, const char *fmt, double dpi) {
+/* canvas[0..1] > 0: -S<w>,<h>, the size in pixels the figure is laid out at; Octave's Qt print then
+ * renders it at the device pixel ratio of the screen. */
+static void gui_print_fig(gui_obj *fig, const char *file, const char *fmt, double dpi, const double *canvas) {
   uint32_t *pix;
   int w, h, rc;
   double scale = dpi > 0 ? dpi / 96.0 : 1.0, sppi = gui_sppi();
@@ -3590,7 +3597,18 @@ static void gui_print_fig(gui_obj *fig, const char *file, const char *fmt, doubl
        figure is laid out at the paper size: give a pixel-unit figure that size while rendering. */
     double pp[4], k = gui_paper_per_inch(fig);
     if (dpi > 0) scale = dpi / sppi;
-    if (gui_is(fig, "PaperPositionMode", "manual") && !gui_is(fig, "PaperUnits", "normalized") &&
+    if (canvas && canvas[0] > 0 && canvas[1] > 0) {
+      double x, y, fw, fh, pos[4];
+      OV *p = gui_get(fig, "Position");
+      gui_rect(fig, &x, &y, &fw, &fh);
+      saved_pos = p ? oc_ref(p) : NULL;
+      pos[0] = x;
+      pos[1] = y;
+      pos[2] = canvas[0];
+      pos[3] = canvas[1];
+      if (gui_is(fig, "Units", "pixels")) gui_put(fig, "Position", gui_vecv(4, pos));
+      scale = gui_display == 1 ? gb_screen_scale() : 1.0;
+    } else if (gui_is(fig, "PaperPositionMode", "manual") && !gui_is(fig, "PaperUnits", "normalized") &&
         gui_vec(fig, "PaperPosition", pp, 4) == 4 && pp[2] > 0 && pp[3] > 0) {
       double pos[4];
       if (gui_is(fig, "Units", "pixels") && gui_vec(fig, "Position", pos, 4) == 4) {
@@ -3645,7 +3663,7 @@ OCB(print) {
   gui_obj *fig = NULL;
   char *file = NULL;
   char fmt[32] = "";
-  double dpi = 150;
+  double dpi = 150, canvas[2] = {0, 0};
   int k;
   OC_BI_PROLOGUE;
   gui_hooks_install();
@@ -3658,8 +3676,10 @@ OCB(print) {
       char *s = oc_to_cstr(in[k]);
       if (s[0] == '-' && s[1] == 'd') snprintf(fmt, sizeof fmt, "%s", s + 2);
       else if (s[0] == '-' && s[1] == 'r') dpi = atof(s + 2);
-      else if (s[0] == '-') {
-        /* -S<w>,<h>, -color, -painters, ... : accepted */
+      else if (s[0] == '-' && s[1] == 'S') {
+        if (sscanf(s + 2, "%lf,%lf", &canvas[0], &canvas[1]) != 2) canvas[0] = canvas[1] = 0;
+      } else if (s[0] == '-') {
+        /* -color, -painters, ... : accepted */
       } else {
         free(file);
         file = s;
@@ -3682,7 +3702,7 @@ OCB(print) {
     file = (char *)oc_realloc(file, l + 5);
     strcpy(file + l, ".png");
   }
-  gui_print_fig(fig, file, fmt, dpi);
+  gui_print_fig(fig, file, fmt, dpi, canvas);
   free(file);
 }
 
@@ -3702,7 +3722,7 @@ OCB(saveas) {
     const char *dot = strrchr(file, '.');
     snprintf(fmt, sizeof fmt, "%s", dot && gui_has_ext(file) ? dot + 1 : "png");
   }
-  gui_print_fig(o, file, fmt, 150);
+  gui_print_fig(o, file, fmt, 150, NULL);
   free(file);
 }
 

@@ -14,6 +14,7 @@ For every tests/cases/*.m program:
 import argparse
 import difflib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,13 @@ def main():
     failed, passed = [], 0
     with tempfile.TemporaryDirectory() as tmp:
         for c in cases:
+            # cases that load Forge packages run only where the packages are installed (or OCTC_FORGE_PATH)
+            if re.search(r"^\s*pkg\s+load\b", c.read_text(encoding="utf-8"), re.M):
+                chk = subprocess.run([args.octc, "check", str(c)], capture_output=True, text=True)
+                miss = re.findall(r"Forge package '([^']+)' is not installed", chk.stderr + chk.stdout)
+                if miss:
+                    print(f"SKIP {c.stem}: Forge package {', '.join(sorted(set(miss)))} not installed")
+                    continue
             exe = Path(tmp) / c.stem
             cmd = [args.octc, "build", str(c), "-o", str(exe), "-q"]
             if args.target:

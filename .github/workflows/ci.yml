@@ -157,17 +157,25 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++
           docker pull gnuoctave/octave:11.3.0
-          mkdir -p "$RUNNER_TEMP/bin"
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/octave-home"
+          # the container's HOME persists between runs (Forge packages), at the same path as on the host
+          echo "OCTAVE_HOME_DIR=$RUNNER_TEMP/octave-home" >> "$GITHUB_ENV"
           cat > "$RUNNER_TEMP/bin/octave-cli" <<'EOF'
           #!/bin/sh
-          exec docker run --rm -i -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" --entrypoint octave-cli gnuoctave/octave:11.3.0 "$@"
+          exec docker run --rm -i -u "$(id -u):$(id -g)" -e HOME="$OCTAVE_HOME_DIR" -v "$OCTAVE_HOME_DIR:$OCTAVE_HOME_DIR" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$PWD" --entrypoint octave-cli gnuoctave/octave:11.3.0 "$@"
           EOF
           chmod +x "$RUNNER_TEMP/bin/octave-cli"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install the Forge packages the conformance cases load
+        run: |
+          octave-cli -qf --eval 'pkg install -forge struct image; pkg list'
+          # octc reads the installed packages (NAME-VERSION folders) through OCTC_FORGE_PATH
+          echo "OCTC_FORGE_PATH=$(ls -d "$OCTAVE_HOME_DIR"/.local/share/octave/*/packages | head -n1)" >> "$GITHUB_ENV"
       - name: Build octc
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
       - name: Regenerate expectations with GNU Octave 11.3 and compare
         run: |
+          echo "OCTC_FORGE_PATH=$OCTC_FORGE_PATH"
           octave-cli --version | head -n1
           python3 tests/run_tests.py --regen --octave octave-cli
           python3 tests/run_tests.py --octc build/octc --cc gcc

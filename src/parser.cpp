@@ -254,7 +254,7 @@ struct Parser {
     if (!is(close)) {
       for (;;) {
         while (is(T::Newline)) next();
-        args.push_back(parseExpr());
+        args.push_back(parseValueOrAssign());
         while (is(T::Newline)) next();
         if (is(T::Comma)) {
           next();
@@ -270,6 +270,28 @@ struct Parser {
     return args;
   }
 
+  // Inside parentheses Octave accepts an assignment as a value: if (! iscell (x = f ())) ...
+  ExprP parseValueOrAssign() {
+    ExprP e = parseExpr();
+    bool multi = e && e->k == EK::Matrix && e->rows.size() == 1 && !e->rows[0].empty();
+    if (multi)
+      for (auto &x : e->rows[0])
+        if (!x || !isLvalue(x)) multi = false;
+    if (e && !e->paren && isOp("=") && (isLvalue(e) || multi)) {
+      // ([a, b] = f ()) yields the first output
+      Token t = next();
+      ExprP x = mk(EK::AssignExpr, t);
+      x->a = e;
+      if (multi)
+        for (auto &l : e->rows[0]) noteAssigned(l);
+      else
+        noteAssigned(e);
+      x->b = parseValueOrAssign();
+      return x;
+    }
+    return e;
+  }
+
   ExprP parsePostfix() { return parsePostfixTail(parsePrimary()); }
 
   ExprP parsePostfixTail(ExprP e) {
@@ -279,6 +301,8 @@ struct Parser {
         Token t = next();
         ExprP x = mk(EK::Index, t);
         x->a = e;
+        x->line = e->line;  // an index/call is positioned at its base, as Octave reports it
+        x->col = e->col;
         x->brk = '(';
         x->args = parseArgs(T::RParen);
         e = x;
@@ -289,6 +313,8 @@ struct Parser {
         Token t = next();
         ExprP x = mk(EK::Index, t);
         x->a = e;
+        x->line = e->line;
+        x->col = e->col;
         x->brk = '{';
         x->args = parseArgs(T::RBrace);
         e = x;
@@ -398,7 +424,7 @@ struct Parser {
         Token n = next();
         ctx.push_back('P');
         int saveIdx = indexDepth;
-        ExprP e = parseExpr();
+        ExprP e = parseValueOrAssign();
         indexDepth = saveIdx;
         ctx.pop_back();
         expect(T::RParen, "')'");
@@ -723,7 +749,7 @@ struct Parser {
       ctx.pop_back();
       next();       // ]
       expectOp("=");
-      s->e = parseExpr();
+      s->e = parseValueOrAssign();
       for (auto &l : s->lhs)
         if (l) noteAssigned(l);
       s->print = endStmt();
@@ -735,7 +761,7 @@ struct Parser {
       next();
       auto s = mks(SK::Assign, t);
       s->lhs.push_back(e);
-      s->e = parseExpr();
+      s->e = parseValueOrAssign();
       noteAssigned(e);
       s->print = endStmt();
       return s;
@@ -1244,6 +1270,7 @@ std::string unparse(const ExprP &e) {
     }
     case EK::Field: r = unparse(e->a) + "." + e->name; break;
     case EK::DynField: r = unparse(e->a) + ".(" + unparse(e->b) + ")"; break;
+    case EK::AssignExpr: r = unparse(e->a) + " = " + unparse(e->b); break;
     case EK::Matrix:
     case EK::Cell: {
       r = e->k == EK::Matrix ? "[" : "{";

@@ -1,0 +1,10 @@
+inner failed with 4
+err_stack>inner_fn 43 5
+err_stack>outer_fn 38 3
+err_stack 4 5
+   3   1
+'undefined_thing_xyz' undefined near line 14, column 13
+v(5): out of bound 2 (dimensions are 1x2)
+err_stack>@<anonymous>
+my:id | value 7 too large
+literal %d text

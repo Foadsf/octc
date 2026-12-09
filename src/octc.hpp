@@ -57,7 +57,8 @@ std::vector<Token> lex(const std::string &src, const std::string &file);
 enum class EK {
   Num, Str, Id, Colon, End, Bin, Un, Postfix, AndAnd, OrOr,
   Index, Field, DynField, Matrix, Cell, Range, Anon, FHandle,
-  SuperCall  // name@Super(args): superclass constructor (name = object variable) or method call (name = method)
+  SuperCall,  // name@Super(args): superclass constructor (name = object variable) or method call (name = method)
+  AssignExpr  // (x = expr) used as a value, as Octave allows: a = target (Id), b = value
 };
 
 // binary operator codes match runtime OC_OP_* values

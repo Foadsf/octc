@@ -1722,6 +1722,106 @@ OCB(typecast) {
   out[0] = res;
 }
 
+/* num2hex / hex2num: the bytes of each element, most significant first */
+static const char *sx_cls_errname(const OV *x) {
+  switch (x->cls) {
+  case OC_LOGICAL: return oc_numel(x) == 1 ? "bool" : "bool matrix";
+  case OC_CELL: return "cell";
+  case OC_STRUCT: return oc_numel(x) == 1 ? "scalar struct" : "struct";
+  default: return oc_class_name(x->cls);
+  }
+}
+OCB(num2hex) {
+  OV *x, *res;
+  int sz, asCell = 0;
+  oc_idx n, i, k;
+  unsigned char b[8];
+  static const char hx[] = "0123456789abcdef";
+  OC_BI_PROLOGUE;
+  if (nin < 1 || nin > 2) oc_error("Invalid call to num2hex");
+  x = in[0];
+  if (nin == 2) {
+    char *o = sx_arg_str(in[1], "num2hex", "CELL");
+    asCell = strcmp(o, "cell") == 0;
+    free(o);
+  }
+  if (!oc_isnumeric_cls(x->cls) && x->cls != OC_CHAR) oc_error("num2hex: wrong type argument '%s'", sx_cls_errname(x));
+  if (x->cplx) oc_error("num2hex: N must be real");
+  sz = sx_csize(x->cls);
+  n = oc_numel(x);
+  if (asCell) {
+    res = oc_alloc(OC_CELL, x->r, x->c);
+    for (i = 0; i < n; i++) {
+      char s[17];
+      sx_put_native(b, x->cls, x->re[i]);
+      for (k = 0; k < sz; k++) {
+        s[2 * k] = hx[b[sz - 1 - k] >> 4];
+        s[2 * k + 1] = hx[b[sz - 1 - k] & 15];
+      }
+      s[2 * sz] = 0;
+      res->cell[i] = oc_str(s);
+    }
+  } else {
+    res = oc_alloc(OC_CHAR, n, n ? 2 * sz : 0);
+    for (i = 0; i < n; i++) {
+      sx_put_native(b, x->cls, x->re[i]);
+      for (k = 0; k < sz; k++) {
+        res->re[i + (2 * k) * n] = hx[b[sz - 1 - k] >> 4];
+        res->re[i + (2 * k + 1) * n] = hx[b[sz - 1 - k] & 15];
+      }
+    }
+  }
+  out[0] = res;
+}
+OCB(hex2num) {
+  OV *s, *res;
+  int to = OC_DOUBLE, sz, cellIn;
+  oc_idx n, i, k, len;
+  OC_BI_PROLOGUE;
+  if (nin < 1 || nin > 2) oc_error("Invalid call to hex2num");
+  s = in[0];
+  if (nin == 2) {
+    char *cn = sx_arg_str(in[1], "hex2num", "CLASS");
+    to = oc_class_from_name(cn);
+    if (to < 0 || to == OC_LOGICAL || !(oc_isnumeric_cls(to) || to == OC_CHAR)) {
+      oc_error("hex2num: unrecognized CLASS '%s'", cn);
+    }
+    free(cn);
+  }
+  cellIn = s->cls == OC_CELL;
+  if (!cellIn && s->cls != OC_CHAR)
+    oc_error("octave_base_value::cellstr_value(): wrong type argument '%s'",
+             s->cls == OC_LOGICAL ? sx_cls_errname(s) : (oc_numel(s) == 1 ? "scalar" : "matrix"));
+  sz = sx_csize(to);
+  n = cellIn ? oc_numel(s) : s->r;
+  res = cellIn ? oc_alloc((oc_class)to, s->r, s->c) : oc_alloc((oc_class)to, n, 1);
+  for (i = 0; i < n; i++) {
+    unsigned char b[8] = {0};
+    char *str;
+    if (cellIn) {
+      if (s->cell[i]->cls != OC_CHAR) oc_error("hex2num: S must be a string or cellstring");
+      str = oc_to_cstr(s->cell[i]);
+    } else {
+      str = (char *)oc_malloc((size_t)s->c + 1);
+      for (k = 0; k < s->c; k++) str[k] = (char)s->re[i + k * s->r];
+      str[s->c] = 0;
+    }
+    len = (oc_idx)strlen(str);
+    if (len > 2 * sz) oc_error("hex2num: S must be no more than %d characters", 2 * sz);
+    for (k = 0; k < len; k++) {
+      int c = (unsigned char)str[k], v;
+      if (c >= '0' && c <= '9') v = c - '0';
+      else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+      else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+      else oc_error("hex2num: invalid character '%c' found in string S", c);
+      b[sz - 1 - k / 2] |= (unsigned char)(k % 2 ? v : v << 4);
+    }
+    free(str);
+    res->re[i] = sx_get_native(b, to);
+  }
+  out[0] = res;
+}
+
 /* ================================================================== */
 /* Regular expressions (compact backtracking engine)                   */
 /* ================================================================== */
@@ -2465,7 +2565,7 @@ OCB(regexprep) {
 static double sx_tic_t = -1;
 
 OCB(tic) {
-  double t = oc_now();
+  double t = oc_wall();
   OC_BI_PROLOGUE;
   if (nout > 0) out[0] = oc_typed_scalar(OC_UINT64, floor(t * 1e6));
   else sx_tic_t = t;
@@ -2479,7 +2579,7 @@ OCB(toc) {
     if (sx_tic_t < 0) oc_error("toc: function called before timer initialization with tic()");
     start = sx_tic_t;
   }
-  el = oc_now() - start;
+  el = oc_wall() - start;
   if (nout > 0) out[0] = oc_scalar(el);
   else fprintf(oc_fid_file(1), "Elapsed time is %g seconds.\n", el);
 }
@@ -2492,7 +2592,7 @@ static struct tm sx_localtime(double t) {
   return r;
 }
 OCB(clock) {
-  double t = oc_now();
+  double t = oc_wall();
   struct tm tm = sx_localtime(t);
   OV *v = oc_alloc(OC_DOUBLE, 1, 6);
   OC_BI_PROLOGUE;
@@ -2511,7 +2611,7 @@ OCB(cputime) {
   if (nout > 1) out[1] = oc_scalar(t);
   if (nout > 2) out[2] = oc_scalar(0);
 }
-OCB(time) { OC_BI_PROLOGUE; out[0] = oc_scalar(oc_now()); }
+OCB(time) { OC_BI_PROLOGUE; out[0] = oc_scalar(oc_wall()); }
 
 static const char *const sx_mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 static const char *const sx_monl[] = {"January", "February", "March", "April", "May", "June", "July",
@@ -2545,7 +2645,7 @@ static void sx_datevec(double dn, double *v) {
   v[5] = secs - v[3] * 3600 - v[4] * 60;
 }
 static double sx_now_dn(void) {
-  double t = oc_now();
+  double t = oc_wall();
   struct tm tm = sx_localtime(t);
   return sx_datenum(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday) +
          (tm.tm_hour * 3600.0 + tm.tm_min * 60.0 + tm.tm_sec + (t - floor(t))) / 86400.0;
@@ -2822,5 +2922,33 @@ OCB(nproc) {
 /* ================================================================== */
 OCB(clc) { OC_BI_PROLOGUE; }
 OCB(more) { OC_BI_PROLOGUE; }
-OCB(pkg) { OC_BI_PROLOGUE; }
+/* pkg load NAME...: the program installs a hook that knows the Forge packages compiled into it (their
+ * functions were resolved at compile time) and replays their PKG_ADD registrations once */
+int (*oc_pkg_load_hook)(const char *name);
+OCB(pkg) {
+  char *verb;
+  int k;
+  OC_BI_PROLOGUE;
+  if (nin < 1 || in[0]->cls != OC_CHAR) return;
+  verb = oc_to_cstr(in[0]);
+  if (!strcmp(verb, "load")) {
+    for (k = 1; k < nin; k++) {
+      char *nm;
+      if (in[k]->cls != OC_CHAR) continue;
+      nm = oc_to_cstr(in[k]);
+      if (nm[0] == '-' || (oc_pkg_load_hook && oc_pkg_load_hook(nm))) {
+        free(nm);
+        continue;
+      }
+      {
+        char msg[256];
+        snprintf(msg, sizeof msg, "package %s is not installed", nm);
+        free(nm);
+        free(verb);
+        oc_error("%s", msg);
+      }
+    }
+  }
+  free(verb);
+}
 OCB(beep) { OC_BI_PROLOGUE; }

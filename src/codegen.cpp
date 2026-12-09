@@ -143,6 +143,7 @@ struct FnGen {
   std::vector<EndCtx> endStack;
   std::vector<std::string> paramNames;
   bool isAnon = false;
+  bool tb = false;         // the C function links an oc_tbf record TB_ (traceback positions)
   std::string retLabel;
   // nested functions
   FnGen *parentG = nullptr;                       // generator of the enclosing function
@@ -255,6 +256,9 @@ struct FnGen {
   std::string genAnon(const ExprP &e);
   void genStmt(const StmtP &s);
   void genBlock(const Block &b);
+  void tbAt(int l, int c);
+  void tbAtExpr(const ExprP &e);
+  std::string undef(const std::string &name, int l, int c);
   void genAssign(const StmtP &s);
   void genMultiAssign(const StmtP &s);
   void genExprStmt(const StmtP &s);
@@ -686,6 +690,181 @@ struct Gen {
     }
   }
 
+  // ---- Forge packages: `pkg load NAME` puts the installed package's directory on the search path, as
+  // in Octave. Packages are found in OCTC_FORGE_PATH (directories holding NAME-VERSION folders, or the
+  // package folders themselves) and in the package directories of installed GNU Octave versions.
+  std::map<std::string, std::string> forgeIndex;  // package name -> directory (newest version)
+  bool forgeScanned = false;
+  // packages loaded by the program: functions their PKG_ADD registers with __all_opts__, and dependencies
+  std::map<std::string, std::vector<std::string>> pkgOptFns, pkgDeps;
+
+  static int cmpVersion(const std::string &a, const std::string &b) {
+    size_t i = 0, j = 0;
+    while (i < a.size() || j < b.size()) {
+      long x = 0, y = 0;
+      while (i < a.size() && std::isdigit((unsigned char)a[i])) x = x * 10 + (a[i++] - '0');
+      while (j < b.size() && std::isdigit((unsigned char)b[j])) y = y * 10 + (b[j++] - '0');
+      if (x != y) return x < y ? -1 : 1;
+      if (i < a.size()) i++;
+      if (j < b.size()) j++;
+    }
+    return 0;
+  }
+
+  void forgeAddRoot(const fs::path &root, std::map<std::string, std::string> &ver) {
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) return;
+    auto consider = [&](const fs::path &d) {
+      std::string n = d.filename().string();
+      size_t dash = n.rfind('-');
+      if (dash == std::string::npos || dash == 0 || dash + 1 >= n.size() || !std::isdigit((unsigned char)n[dash + 1]))
+        return false;
+      if (!fs::exists(d / "packinfo", ec) && !fs::exists(d / "PKG_ADD", ec)) return false;
+      std::string name = n.substr(0, dash), v = n.substr(dash + 1);
+      if (!forgeIndex.count(name) || cmpVersion(ver[name], v) < 0) {
+        forgeIndex[name] = d.string();
+        ver[name] = v;
+      }
+      return true;
+    };
+    if (consider(root)) return;
+    for (auto &it : fs::directory_iterator(root, ec))
+      if (it.is_directory(ec)) consider(it.path());
+  }
+
+  void scanForge() {
+    if (forgeScanned) return;
+    forgeScanned = true;
+    std::map<std::string, std::string> ver;
+    std::error_code ec;
+    if (const char *e = std::getenv("OCTC_FORGE_PATH")) {
+      std::string s = e, cur;
+#ifdef _WIN32
+      const char sep = ';';
+#else
+      const char sep = ':';
+#endif
+      for (size_t i = 0; i <= s.size(); i++)
+        if (i == s.size() || s[i] == sep) {
+          if (!cur.empty()) forgeAddRoot(cur, ver);
+          cur.clear();
+        } else
+          cur += s[i];
+      if (!forgeIndex.empty()) return;  // an explicit Forge path replaces the auto-detected installations
+    }
+    std::vector<fs::path> octRoots;
+#ifdef _WIN32
+    for (const char *ev : {"LOCALAPPDATA", "ProgramFiles", "ProgramW6432"})
+      if (const char *b = std::getenv(ev)) {
+        fs::path base = fs::path(b) / (std::string(ev) == "LOCALAPPDATA" ? "Programs/GNU Octave" : "GNU Octave");
+        if (fs::is_directory(base, ec))
+          for (auto &it : fs::directory_iterator(base, ec)) octRoots.push_back(it.path() / "mingw64/share/octave/packages");
+      }
+    if (const char *a = std::getenv("APPDATA")) octRoots.push_back(fs::path(a) / "octave");
+#else
+    for (const char *d : {"/usr/share/octave/packages", "/usr/local/share/octave/packages",
+                          "/opt/homebrew/share/octave/packages", "/opt/local/share/octave/packages"})
+      octRoots.push_back(d);
+    if (const char *h = std::getenv("HOME")) {
+      fs::path u = fs::path(h) / ".local/share/octave";
+      if (fs::is_directory(u, ec))
+        for (auto &it : fs::directory_iterator(u, ec)) octRoots.push_back(it.path() / "packages");
+    }
+#endif
+    // newest Octave installation last, so its package versions win ties
+    std::sort(octRoots.begin(), octRoots.end());
+    for (auto &r : octRoots) forgeAddRoot(r, ver);
+  }
+
+  void loadForgePackage(const std::string &name, const std::string &file) {
+    scanForge();
+    auto it = forgeIndex.find(name);
+    if (it == forgeIndex.end()) {
+      gDiag.warn(file, 1, 1, "Forge package '" + name + "' is not installed (set OCTC_FORGE_PATH)");
+      return;
+    }
+    std::error_code ec;
+    std::string ds = fs::weakly_canonical(it->second, ec).string();
+    if (std::find(prog.searchPath.begin(), prog.searchPath.end(), ds) != prog.searchPath.end()) return;
+    prog.searchPath.insert(prog.searchPath.begin(), ds);  // pkg load prepends, like addpath
+    {
+      std::vector<std::string> &reg = pkgOptFns[name];
+      std::ifstream pa(fs::path(it->second) / "PKG_ADD");
+      std::string ln;
+      while (std::getline(pa, ln)) {
+        size_t a = ln.find("__all_opts__");
+        if (a == std::string::npos) continue;
+        size_t q1 = ln.find('"', a), q2 = q1 == std::string::npos ? q1 : ln.find('"', q1 + 1);
+        if (q2 != std::string::npos) reg.push_back(ln.substr(q1 + 1, q2 - q1 - 1));
+      }
+    }
+    // like pkg load, also load the packages named in DESCRIPTION's Depends: (except octave itself)
+    std::ifstream in(fs::path(it->second) / "packinfo" / "DESCRIPTION");
+    std::string line, deps;
+    bool inDeps = false;
+    while (std::getline(in, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.rfind("Depends:", 0) == 0) {
+        inDeps = true;
+        deps += line.substr(8);
+      } else if (inDeps && !line.empty() && (line[0] == ' ' || line[0] == '\t'))
+        deps += line;
+      else
+        inDeps = false;
+    }
+    std::string cur;
+    for (size_t i = 0; i <= deps.size(); i++) {
+      if (i == deps.size() || deps[i] == ',') {
+        size_t a = cur.find_first_not_of(" \t");
+        std::string nm;
+        for (size_t j = a == std::string::npos ? cur.size() : a; j < cur.size(); j++) {
+          char ch = cur[j];
+          if (!(std::isalnum((unsigned char)ch) || ch == '_' || ch == '-')) break;
+          nm += ch;
+        }
+        std::transform(nm.begin(), nm.end(), nm.begin(), ::tolower);
+        if (!nm.empty() && nm != "octave") {
+          pkgDeps[name].push_back(nm);
+          loadForgePackage(nm, file);
+        }
+        cur.clear();
+      } else
+        cur += deps[i];
+    }
+  }
+
+  // `pkg load NAME...` / pkg("load", ...): constant names load directly; names computed at run time
+  // (pkg("load", p{1}) in a loop) resolve to the installed packages named by string literals in the file.
+  void scanPkgLoad(const ExprP &call, const std::string &file, const Env &env) {
+    std::vector<std::string> names;
+    bool dynamic = false;
+    std::string verb;
+    if (call->args.empty() || !constStr(call->args[0], file, env, verb) || verb != "load") return;
+    for (size_t i = 1; i < call->args.size(); i++) {
+      std::string v;
+      if (constStr(call->args[i], file, env, v)) names.push_back(v);
+      else dynamic = true;
+    }
+    if (dynamic) {
+      scanForge();
+      std::ifstream in(file, std::ios::binary);
+      std::stringstream ss;
+      ss << in.rdbuf();
+      std::string src = ss.str();
+      for (size_t i = 0; i < src.size(); i++) {
+        char q = src[i];
+        if (q != '\'' && q != '"') continue;
+        size_t j = i + 1;
+        while (j < src.size() && (std::isalnum((unsigned char)src[j]) || src[j] == '_' || src[j] == '-')) j++;
+        if (j < src.size() && src[j] == q && j > i + 1) {
+          std::string w = src.substr(i + 1, j - i - 1);
+          if (forgeIndex.count(w)) names.push_back(w);
+        }
+      }
+    }
+    for (auto &n : names) loadForgePackage(n, file);
+  }
+
   void scanBlock(const Block &b, const std::string &file, Env &env) {
     for (auto &s : b) {
       if (!s) continue;
@@ -702,6 +881,9 @@ struct Gen {
           if (constStr(x, file, env, v)) addSearchDirs(v, file);
         }
       }
+      if ((s->k == SK::Expr || s->k == SK::Assign) && call && call->k == EK::Index && call->a &&
+          call->a->k == EK::Id && call->a->name == "pkg")
+        scanPkgLoad(call, file, env);
       for (auto &cl : s->clauses) scanBlock(cl.second, file, env);
       scanBlock(s->body, file, env);
       scanBlock(s->elseb, file, env);
@@ -710,6 +892,7 @@ struct Gen {
   }
 
   void scanAddpath(int idx) {
+    notePrivateScan(idx);
     SourceFile &sf = prog.files[idx];
     std::string path = sf.path;
     std::vector<FunctionP> fns = sf.funcs;
@@ -816,11 +999,69 @@ struct Gen {
     return true;
   }
 
+  // private/ functions: visible to the files of the directory that holds the private folder (and to the
+  // other files inside it). Octave's precedence puts them after subfunctions, before the path.
+  std::map<std::string, FnRef> privateFns;  // "<private dir>|name" -> function
+  std::set<std::string> privateMiss;
+  // files that look functions up by name at run time (str2func, feval): their whole private folder is
+  // compiled in and registered, since the name may be any of its functions
+  std::vector<std::pair<std::string, int>> privScan;
+  std::set<std::string> privScanned;
+
+  void notePrivateScan(int idx) {
+    const std::string &fp = prog.files[idx].path;
+    if (fp.rfind("<octc", 0) == 0) return;
+    std::error_code ec;
+    fs::path dir = fs::absolute(fs::path(fp), ec).parent_path();
+    fs::path pdir = dir.filename() == "private" ? dir : dir / "private";
+    if (privScanned.count(pdir.string()) || !fs::is_directory(pdir, ec)) return;
+    std::ifstream in(fp, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string src = ss.str();
+    if (src.find("str2func") == std::string::npos && src.find("feval") == std::string::npos) return;
+    privScanned.insert(pdir.string());
+    privScan.push_back({pdir.string(), idx});
+  }
+
+  const FnRef *findPrivate(const std::string &name, int fileId) {
+    if (fileId < 0 || fileId >= (int)prog.files.size() || name.find('.') != std::string::npos) return nullptr;
+    const std::string &fp = prog.files[fileId].path;
+    if (fp.rfind("<octc", 0) == 0) return nullptr;
+    std::error_code ec;
+    fs::path dir = fs::absolute(fs::path(fp), ec).parent_path();
+    fs::path pdir = dir.filename() == "private" ? dir : dir / "private";
+    std::string key = pdir.string() + "|" + name;
+    auto it = privateFns.find(key);
+    if (it != privateFns.end()) return &it->second;
+    if (privateMiss.count(key)) return nullptr;
+    fs::path p = pdir / (name + ".m");
+    if (!fs::exists(p, ec)) {
+      privateMiss.insert(key);
+      return nullptr;
+    }
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    int id = (int)prog.files.size();
+    prog.files.push_back(parseFile(p.string(), ss.str(), id));
+    registerFile(id);
+    if (prog.files[id].isScript || prog.files[id].cls || prog.files[id].funcs.empty()) {
+      privateMiss.insert(key);
+      return nullptr;
+    }
+    scanAddpath(id);
+    for (auto &f : prog.files[id].funcs) worklist.push_back(fileFns[id][f->name]);
+    privateFns[key] = fileFns[id][prog.files[id].funcs[0]->name];
+    return &privateFns[key];
+  }
+
   const FnRef *findFn(const std::string &name, int fileId) {
     if (fileId < (int)fileFns.size()) {
       auto it = fileFns[fileId].find(name);
       if (it != fileFns[fileId].end()) return &it->second;
     }
+    if (const FnRef *pr = findPrivate(name, fileId)) return pr;
     auto it = publicFns.find(name);
     if (it != publicFns.end()) return &it->second;
     if (!isBuiltin(name) && (loadFromPath(name) || loadFromStdlib(name))) {
@@ -970,8 +1211,38 @@ static std::string rootName(const ExprP &e) {
   return r && r->k == EK::Id ? r->name : "";
 }
 
+static void collectAssignExprs(const ExprP &e, std::vector<std::string> &out) {
+  if (!e) return;
+  if (e->k == EK::AssignExpr && e->a) {
+    const Expr *r = e->a.get();
+    std::vector<const Expr *> tg;
+    if (e->a->k == EK::Matrix && !e->a->rows.empty())
+      for (auto &x : e->a->rows[0]) tg.push_back(x.get());
+    else
+      tg.push_back(r);
+    for (const Expr *q : tg) {
+      while (q && (q->k == EK::Index || q->k == EK::Field || q->k == EK::DynField)) q = q->a.get();
+      if (q && q->k == EK::Id) out.push_back(q->name);
+    }
+  }
+  if (e->k == EK::Anon) return;  // an anonymous function body has its own workspace
+  collectAssignExprs(e->a, out);
+  collectAssignExprs(e->b, out);
+  collectAssignExprs(e->c, out);
+  for (auto &x : e->args) collectAssignExprs(x, out);
+  for (auto &r : e->rows)
+    for (auto &x : r) collectAssignExprs(x, out);
+}
+
 void FnGen::collectVars(const Block &b) {
   for (auto &s : b) {
+    {
+      std::vector<std::string> av;
+      collectAssignExprs(s->e, av);
+      for (auto &l : s->lhs) collectAssignExprs(l, av);
+      for (auto &cl : s->clauses) collectAssignExprs(cl.first, av);
+      for (auto &n : av) addVar(n);
+    }
     switch (s->k) {
       case SK::Assign:
       case SK::MultiAssign:
@@ -1139,7 +1410,10 @@ std::string FnGen::callFn(const std::string &fn, const std::string &name, const 
   std::string arr, cnt, ln;
   genArgsInto(args, "", arr, cnt, ln);
   std::string t = tmp();
-  if (fn.empty()) sc(t + " = oc_call_named(" + cstr(name) + ", " + cnt + ", " + arr + ");");
+  if (fn.empty() && tb && line > 0)
+    sc(t + " = oc_call_named_at(" + cstr(name) + ", " + cnt + ", " + arr + ", " + std::to_string(line) + ", " +
+       std::to_string(col) + ");");
+  else if (fn.empty()) sc(t + " = oc_call_named(" + cstr(name) + ", " + cnt + ", " + arr + ");");
   else if (capsArg(fn) != "NULL")
     sc(t + " = oc_call1c(" + fn + ", " + capsArg(fn) + ", " + cstr(name) + ", " + cnt + ", " + arr + ");");
   else sc(t + " = oc_call1(" + fn + ", " + cstr(name) + ", " + cnt + ", " + arr + ");");
@@ -1191,6 +1465,11 @@ std::string FnGen::specialValue(const std::string &name, const std::vector<ExprP
   if (name == "nargin" && args.empty()) {
     std::string t = tmp();
     sc(t + " = oc_scalar((double)nin);");
+    return t;
+  }
+  if ((name == "nargin" || name == "nargout") && args.size() == 1) {
+    std::string a = gx(args[0]), t = tmp();
+    sc(t + " = oc_nargin_of(" + a + ", " + (name == "nargout" ? "1" : "0") + ");");
     return t;
   }
   if (name == "nargout" && args.empty()) {
@@ -1365,7 +1644,11 @@ std::string FnGen::gx(const ExprP &e) {
     case EK::Id: {
       if (isVar(e->name)) {
         std::string t = tmp();
-        sc(t + " = oc_var(" + vars[e->name].lv + ", " + cstr(e->name) + ");");
+        if (tb && e->line > 0)
+          sc(t + " = oc_var_at(" + vars[e->name].lv + ", " + cstr(e->name) + ", " + std::to_string(e->line) + ", " +
+             std::to_string(e->col) + ");");
+        else
+          sc(t + " = oc_var(" + vars[e->name].lv + ", " + cstr(e->name) + ");");
         return t;
       }
       if (kCompilerSpecial.count(e->name) && !G.findFn(e->name, fileId)) {
@@ -1503,6 +1786,28 @@ std::string FnGen::gx(const ExprP &e) {
     }
     case EK::Anon: return genAnon(e);
     case EK::SuperCall: return genSuperCall(e);
+    case EK::AssignExpr: {
+      if (e->a->k == EK::Matrix) {
+        // ([a, b] = f (...)): the multiple assignment, then the first target's value
+        auto st = std::make_shared<Stmt>(SK::MultiAssign);
+        st->line = e->line;
+        st->col = e->col;
+        st->lhs = e->a->rows[0];
+        st->e = e->b;
+        genMultiAssign(st);
+        return gx(e->a->rows[0][0]);
+      }
+      // (x = value): assign, then use the value
+      std::string v = gx(e->b), t = tmp();
+      if (e->a->k == EK::Id) {
+        const std::string &lv = vars[e->a->name].lv;
+        sc("oc_set(&" + lv + ", oc_ref(" + v + ")); " + t + " = " + v + "; " + v + " = NULL;");
+      } else {
+        sc(t + " = oc_ref(" + v + ");");
+        assignTo(e->a, v, false);
+      }
+      return t;
+    }
     case EK::FHandle: {
       std::string t = tmp();
       std::string fn = resolveFn(e->name, e->line, e->col);
@@ -1698,11 +2003,17 @@ void FnGen::genMultiAssign(const StmtP &s) {
   // targets such as varargout{1:n} or c{:} receive as many outputs as the index selects
   std::vector<int> dynIdx;
   std::vector<std::string> dynVal(n), dynCnt(n);
+  std::vector<char> dynField(n, 0);  // [s.f] / [s.(name)]: one output per element of the struct array s
   for (int i = 0; i < n; i++) {
     const ExprP &l = s->lhs[i];
     if (l && l->k == EK::Index && l->brk == '{' && !l->paren && l->args.size() == 1 && l->a->k == EK::Id &&
         (l->args[0]->k == EK::Range || l->args[0]->k == EK::Colon))
       dynIdx.push_back(i);
+    else if (l && (l->k == EK::Field || l->k == EK::DynField) && !l->paren && l->a && l->a->k == EK::Id &&
+             isVar(l->a->name)) {
+      dynIdx.push_back(i);
+      dynField[i] = 1;
+    }
   }
   std::string ns = std::to_string(n);
   if (dynIdx.empty()) {
@@ -1712,6 +2023,14 @@ void FnGen::genMultiAssign(const StmtP &s) {
     sc("int " + nt + " = " + std::to_string(n - (int)dynIdx.size()) + ";");
     for (int i : dynIdx) {
       const ExprP &l = s->lhs[i];
+      if (dynField[i]) {
+        const std::string &bv = vars[l->a->name].lv;
+        dynVal[i] = l->k == EK::DynField ? gx(l->b) : "";
+        dynCnt[i] = uniq("cn");
+        sc("int " + dynCnt[i] + " = (" + bv + " && (" + bv + "->cls == OC_STRUCT || " + bv + "->cls == OC_OBJECT) && oc_numel(" +
+           bv + ") > 1) ? (int)oc_numel(" + bv + ") : 1; " + nt + " += " + dynCnt[i] + ";");
+        continue;
+      }
       std::string bt = tmp();
       sc(bt + " = " + vars[l->a->name].lv + " ? oc_ref(" + vars[l->a->name].lv + ") : oc_empty();");
       endStack.push_back({bt, 0, 1});
@@ -1729,7 +2048,7 @@ void FnGen::genMultiAssign(const StmtP &s) {
     std::string arr, cnt, ln;
     genArgsInto(args, "", arr, cnt, ln);
     if (fn.empty()) {
-      sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(name) + "); if (!f_) oc_undefined(" + cstr(name) + "); oc_calln(f_, " +
+      sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(name) + "); if (!f_) " + undef(name, at->line, at->col) + "; oc_calln(f_, " +
          cstr(name) + ", " + cnt + ", " + arr + ", " + ns + ", " + o + "); }");
     } else if (capsArg(fn) != "NULL") {
       sc("oc_callnc(" + fn + ", " + capsArg(fn) + ", " + cstr(name) + ", " + cnt + ", " + arr + ", " + ns + ", " + o +
@@ -1781,6 +2100,22 @@ void FnGen::genMultiAssign(const StmtP &s) {
   std::string posBase;  // symbolic offset into o[] accumulated over dynamic targets
   int k0 = 0;
   for (int i = 0; i < n; i++) {
+    if (dynField[i]) {
+      const ExprP &l = s->lhs[i];
+      const std::string lv = vars[l->a->name].lv;
+      std::string at = "(" + (posBase.empty() ? std::string("0") : posBase) + " + " + std::to_string(k0) + ")";
+      std::string nm = l->k == EK::DynField ? "fn_" : cstr(l->name);
+      sc("{ int q_; " + std::string(l->k == EK::DynField ? "char *fn_ = oc_to_cstr(" + dynVal[i] + "); " : "") +
+         "for (q_ = 0; q_ < " + dynCnt[i] + "; q_++) { OV *v_ = " + o + "[" + at + " + q_]; oc_sub sb_[2]; OV *ix_; " +
+         "if (!v_) oc_error(\"element number %d undefined in return list\", " + at + " + q_ + 1); ix_ = oc_scalar(q_ + 1); " +
+         "sb_[0].kind = OC_SUB_PAREN; sb_[0].n = 1; sb_[0].idx = &ix_; sb_[0].name = NULL; " +
+         "sb_[1].kind = OC_SUB_FIELD; sb_[1].n = 0; sb_[1].idx = NULL; sb_[1].name = " + nm + "; " +
+         "oc_assign(&" + lv + ", 2, sb_, v_); oc_unref(ix_); oc_unref(v_); " + o + "[" + at + " + q_] = NULL; }" +
+         std::string(l->k == EK::DynField ? " free(fn_);" : "") + " }");
+      posBase += (posBase.empty() ? "" : " + ") + dynCnt[i];
+      if (s->print) display(lv, l->a->name);
+      continue;
+    }
     if (!dynVal[i].empty()) {
       const std::string lv = vars[s->lhs[i]->a->name].lv;
       std::string at = "(" + (posBase.empty() ? std::string("0") : posBase) + " + " + std::to_string(k0) + ")";
@@ -1942,7 +2277,7 @@ void FnGen::genExprStmt(const StmtP &s) {
     std::string o = uniq("o");
     sc("OV *" + o + "[1] = {0};");
     if (fn.empty()) {
-      sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(fnName) + "); if (!f_) oc_undefined(" + cstr(fnName) + "); f_(NULL, " +
+      sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(fnName) + "); if (!f_) " + undef(fnName, e->line, e->col) + "; f_(NULL, " +
          cnt + ", " + arr + ", 0, " + o + "); }");
     } else {
       sc(fn + "(" + capsArg(fn) + ", " + cnt + ", " + arr + ", 0, " + o + ");");
@@ -2018,8 +2353,66 @@ void FnGen::genExprStmt(const StmtP &s) {
   endScope();
 }
 
+// Leftmost source position of an expression (Octave reports a condition's or anonymous body's
+// position as that of its first token, looking through parentheses and binary operators).
+static void exprStart(const ExprP &e, int &l, int &c) {
+  const Expr *x = e.get();
+  while (x && x->a && (x->k == EK::Bin || x->k == EK::AndAnd || x->k == EK::OrOr || x->k == EK::Range ||
+                       x->k == EK::Postfix || x->k == EK::Index || x->k == EK::Field || x->k == EK::DynField))
+    x = x->a.get();
+  l = x ? x->line : 0;
+  c = x ? x->col : 0;
+}
+
+// The name Octave's traceback shows for a function: the file's main function and classdef methods by
+// name, subfunctions and nested functions as file>name, a script by its file name. octc's embedded
+// library functions get no frame (in Octave most of them are builtins, which have none).
+static std::string tbName(const Function &f) {
+  if (f.file.rfind("<octc stdlib>", 0) == 0) return "";
+  std::string stem = fs::path(f.file).stem().string();
+  if (f.isScript) return stem;
+  if (!f.ownerClass.empty()) return f.name;
+  if (f.parent || f.name != stem) return stem + ">" + f.name;
+  return f.name;
+}
+static std::string tbAnonName(const Function *f) {
+  if (!f || f->isScript) return "@<anonymous>";
+  return f->name + ">@<anonymous>";
+}
+void FnGen::tbAt(int l, int c) {
+  if (tb && l > 0) line("TB_.line = " + std::to_string(l) + "; TB_.col = " + std::to_string(c) + ";");
+}
+// raising "undefined" for `name` (traced code names the identifier's position, as Octave does)
+std::string FnGen::undef(const std::string &name, int l, int c) {
+  if (tb && l > 0) return "oc_undefined_at(" + cstr(name) + ", " + std::to_string(l) + ", " + std::to_string(c) + ")";
+  return "oc_undefined(" + cstr(name) + ")";
+}
+void FnGen::tbAtExpr(const ExprP &e) {
+  int l, c;
+  if (!tb || !e) return;
+  exprStart(e, l, c);
+  tbAt(l, c);
+}
+
 void FnGen::genStmt(const StmtP &s) {
   if (G.opt.lineDirectives && F) line("#line " + std::to_string(s->line) + " " + cstr(F->file));
+  if (tb) switch (s->k) {  // the position Octave's traceback names for this statement
+      case SK::Expr:
+      case SK::Assign:
+      case SK::For:
+      case SK::Switch:
+      case SK::Global:
+      case SK::Persistent: tbAt(s->line, s->col); break;
+      case SK::MultiAssign: {
+        ExprP first;
+        for (auto &t : s->lhs)
+          if (t) { first = t; break; }
+        if (first) tbAtExpr(first);
+        else tbAt(s->line, s->col);
+        break;
+      }
+      default: break;
+    }
   switch (s->k) {
     case SK::NoOp: return;
     case SK::Expr: genExprStmt(s); return;
@@ -2028,6 +2421,7 @@ void FnGen::genStmt(const StmtP &s) {
     case SK::If: {
       int opened = 0;
       for (size_t i = 0; i < s->clauses.size(); i++) {
+        tbAtExpr(s->clauses[i].first);
         std::string c = condition(s->clauses[i].first);
         line("if (" + c + ") {");
         ind++;
@@ -2047,6 +2441,7 @@ void FnGen::genStmt(const StmtP &s) {
     case SK::While: {
       line("for (;;) {");
       ind++;
+      tbAtExpr(s->e);
       std::string c = condition(s->e);
       line("if (!" + c + ") break;");
       cstack.push_back({CleanupEntry::Loop, "", nullptr, false});
@@ -2065,6 +2460,7 @@ void FnGen::genStmt(const StmtP &s) {
       genBlock(s->body);
       cstack.pop_back();
       line(lbl + ": ;");
+      tbAtExpr(s->e);
       std::string c = condition(s->e);
       line("if (" + c + ") break;");
       ind--;
@@ -2296,6 +2692,7 @@ std::string FnGen::genAnon(const ExprP &e) {
   std::string cname = "A" + std::to_string(id);
   FnGen sub(G, F, fileId);
   sub.isAnon = true;
+  sub.tb = tb;  // positions in the body of an anonymous function of traced code
   sub.cname = cname;
   sub.fname = "@<anonymous>";
   sub.retLabel = "Lret_" + cname;
@@ -2314,8 +2711,8 @@ std::string FnGen::genAnon(const ExprP &e) {
     std::string arr, cnt, ln;
     sub.genArgsInto(b->args, "", arr, cnt, ln);
     if (fn.empty())
-      sub.sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(b->a->name) + "); if (!f_) oc_undefined(" + cstr(b->a->name) +
-             "); f_(NULL, " + cnt + ", " + arr + ", nout, out); }");
+      sub.sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(b->a->name) + "); if (!f_) " +
+             sub.undef(b->a->name, b->a->line, b->a->col) + "; f_(NULL, " + cnt + ", " + arr + ", nout, out); }");
     else sub.sc(fn + "(NULL, " + cnt + ", " + arr + ", nout, out);");
     if (!ln.empty()) sub.sc("oc_list_free(&" + ln + ");");
     passthrough = true;
@@ -2337,6 +2734,12 @@ std::string FnGen::genAnon(const ExprP &e) {
   sub.endScope();
   std::ostringstream fo;
   fo << "static void " << cname << "(OV *const *caps, int nin, OV **in, int nout, OV **out) {\n";
+  bool anonTb = tb;  // anonymous functions of traced code are traced at their body's position
+  if (anonTb) {
+    int bl, bc;
+    exprStart(e->a, bl, bc);
+    fo << "  oc_tbf TB_ = {" << cstr(tbAnonName(F)) << ", " << bl << ", " << bc << ", oc_tb_top}; oc_tb_top = &TB_;\n";
+  }
   fo << "  OV **L = oc_frame_push(" << sub.nslots << ");\n";
   fo << "  (void)caps; (void)nin; (void)in; (void)nout; (void)out;\n";
   int np = 0;
@@ -2352,6 +2755,7 @@ std::string FnGen::genAnon(const ExprP &e) {
   for (size_t i = 0; i < caps.size(); i++) fo << "  " << sub.vars[caps[i]].lv << " = oc_ref(caps[" << i << "]);\n";
   fo << sub.body.str();
   fo << "  goto " << sub.retLabel << ";\n" << sub.retLabel << ":\n";
+  if (anonTb) fo << "  oc_tb_top = TB_.prev;\n";
   fo << "  oc_frame_pop(L, " << sub.nslots << ");\n}\n\n";
   G.protos << "static void " << cname << "(OV *const *caps, int nin, OV **in, int nout, OV **out);\n";
   G.defs << fo.str();
@@ -2504,9 +2908,12 @@ static void visitBlockExprs(const Block &b, const std::function<void(const ExprP
 }
 
 // ---------------------------------------------------------------- functions
+
 void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   FnGen g(*this, &f, fileId);
   g.parentG = parentG;
+  std::string tbn = tbName(f);
+  g.tb = !tbn.empty();
   g.depth = parentG ? parentG->depth + 1 : 0;
   if (!parentG && !f.nested.empty()) {
     analyzeNest(f);
@@ -2578,6 +2985,7 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   for (auto &kv : g.vars)
     if (kv.second.persistent) statics << "static OV *" << kv.second.lv << " = NULL;\n";
   fo << "static " << sig << " {\n";
+  if (g.tb) fo << "  oc_tbf TB_ = {" << cstr(tbn) << ", 0, 0, oc_tb_top}; oc_tb_top = &TB_;\n";
   fo << "  OV **L = oc_frame_push(" << g.nslots << ");\n";
   fo << "  (void)caps; (void)nin; (void)in; (void)nout; (void)out;\n";
   for (int k = 1; k <= g.depth; k++)
@@ -2652,6 +3060,7 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
       fo << "    }\n  }\n";
     }
   }
+  if (g.tb) fo << "  oc_tb_top = TB_.prev;\n";
   fo << "  oc_frame_pop(L, " << g.nslots << ");\n}\n\n";
   defs << fo.str();
 }
@@ -2669,12 +3078,47 @@ std::string Gen::run() {
   }
   FunctionP entryScript = prog.files[prog.entryFile].script;
   if (entryScript) genFunction(*entryScript, prog.files[prog.entryFile].id);
-  while (!worklist.empty()) {
-    FnRef r = worklist.back();
-    worklist.pop_back();
-    if (generated.count(r.cname)) continue;
-    generated.insert(r.cname);
-    genFunction(*r.f, r.fileId);
+  std::set<std::string> regDone;
+  for (;;) {
+    while (!worklist.empty()) {
+      FnRef r = worklist.back();
+      worklist.pop_back();
+      if (generated.count(r.cname)) continue;
+      generated.insert(r.cname);
+      genFunction(*r.f, r.fileId);
+    }
+    // functions that loaded packages register with __all_opts__ (their PKG_ADD) are compiled in too
+    bool more = false;
+    for (auto &kv : pkgOptFns)
+      for (auto &fn : kv.second) {
+        std::string key = kv.first + "|" + fn;
+        if (regDone.count(key)) continue;
+        regDone.insert(key);
+        if (!findFn("__all_opts__", prog.entryFile)) continue;
+        try {
+          if (findFn(fn, prog.entryFile)) more = true;
+        } catch (CompileError &) {
+          gDiag.warn(prog.files[prog.entryFile].path, 1, 1, "'" + fn + "' (registered by package " + kv.first +
+                                                                    ") could not be compiled; its options are not registered");
+        }
+      }
+    while (!privScan.empty()) {
+      auto ps = privScan.back();
+      privScan.pop_back();
+      std::error_code ec;
+      std::vector<std::string> stems;
+      for (auto &it : fs::directory_iterator(ps.first, ec))
+        if (it.path().extension() == ".m") stems.push_back(it.path().stem().string());
+      std::sort(stems.begin(), stems.end());
+      for (auto &st : stems) {
+        try {
+          if (findPrivate(st, ps.second)) more = true;
+        } catch (CompileError &) {
+          gDiag.warn(ps.first, 1, 1, "private function '" + st + "' could not be compiled");
+        }
+      }
+    }
+    if (!more && worklist.empty()) break;
   }
   // names that are class methods are registered as dispatching wrappers (feval, cellfun('name', ...))
   std::map<std::string, std::string> methodWrapperFor;
@@ -2696,9 +3140,53 @@ std::string Gen::run() {
   o << runtimeSource() << "\n";
   o << "/* ======================= compiled program ======================= */\n";
   o << statics.str() << "\n" << protos.str() << "\n" << defs.str();
+  if (!pkgOptFns.empty()) {
+    // pkg load NAME at run time: known packages succeed once; their PKG_ADD option registrations replay
+    const FnRef *ao = publicFns.count("__all_opts__") ? &publicFns["__all_opts__"] : nullptr;
+    o << "static int octc_pkg_add(const char *p_);\nstatic int octc_pkg_add(const char *p_) {\n";
+    for (auto &kv : pkgOptFns) {
+      o << "  if (!strcmp(p_, " << cstr(kv.first) << ")) {\n    static int done_ = 0;\n    if (done_) return 1;\n    done_ = 1;\n";
+      for (auto &d : pkgDeps[kv.first]) o << "    octc_pkg_add(" << cstr(d) << ");\n";
+      std::vector<std::string> ok;
+      for (auto &fn : kv.second)
+        if (publicFns.count(fn)) ok.push_back(fn);
+      if (ao && !ok.empty()) {
+        o << "    { OV *a_[" << ok.size() << "]; OV *o_[1] = {0}; int i_;\n";
+        for (size_t i = 0; i < ok.size(); i++) o << "      a_[" << i << "] = oc_str(" << cstr(ok[i]) << ");\n";
+        o << "      " << ao->cname << "(NULL, " << ok.size() << ", a_, 0, o_);\n";
+        o << "      for (i_ = 0; i_ < " << ok.size() << "; i_++) oc_unref(a_[i_]);\n      if (o_[0]) oc_unref(o_[0]); }\n";
+      }
+      o << "    return 1;\n  }\n";
+    }
+    o << "  return 0;\n}\n";
+  }
   o << "static void octc_entry(void) {\n";
+  if (!pkgOptFns.empty()) o << "  oc_pkg_load_hook = octc_pkg_add;\n";
   o << consts.str();
   for (auto &ci : classes) emitClass(ci.get(), o);
+  {
+    auto arity = [](const Function &f, bool out) {
+      const std::vector<std::string> &v = out ? f.outs : f.params;
+      bool var = out ? f.varargout : f.varargin;
+      const char *vn = out ? "varargout" : "varargin";
+      int n = (int)v.size();
+      if (var && std::find(v.begin(), v.end(), vn) == v.end()) n++;
+      return var ? -n : n;
+    };
+    for (auto &kv : publicFns)
+      if (kv.second.f && !kv.second.isClass)
+        o << "  oc_register_arity(" << cstr(kv.first) << ", " << arity(*kv.second.f, false) << ", "
+          << arity(*kv.second.f, true) << ");\n";
+    // private functions reachable by name at run time (str2func / feval in their directory)
+    std::set<std::string> seen;
+    for (auto &kv : privateFns) {
+      std::string nm = kv.first.substr(kv.first.rfind('|') + 1);
+      if (publicFns.count(nm) || !seen.insert(nm).second || !kv.second.f) continue;
+      o << "  oc_register_fn(" << cstr(nm) << ", " << kv.second.cname << ");\n";
+      o << "  oc_register_arity(" << cstr(nm) << ", " << arity(*kv.second.f, false) << ", " << arity(*kv.second.f, true)
+        << ");\n";
+    }
+  }
   for (auto &kv : publicFns) {
     auto wit = methodWrapperFor.find(kv.first);
     o << "  oc_register_fn(" << cstr(kv.first) << ", "

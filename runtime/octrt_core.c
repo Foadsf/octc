@@ -421,6 +421,16 @@ OV *oc_var(OV *v, const char *name) {
   return v;
 }
 void oc_undefined(const char *name) { oc_error_id("Octave:undefined-function", "'%s' undefined", name); }
+/* in code compiled from a file Octave names the identifier's position */
+void oc_undefined_at(const char *name, int line, int col) {
+  if (line > 0) oc_error_id("Octave:undefined-function", "'%s' undefined near line %d, column %d", name, line, col);
+  oc_undefined(name);
+}
+OV *oc_var_at(OV *v, const char *name, int line, int col) {
+  if (!v) oc_undefined_at(name, line, col);
+  v->refc++;
+  return v;
+}
 
 /* ================================================================== */
 /* Classes                                                             */
@@ -664,7 +674,6 @@ int oc_isequal(const OV *a, const OV *b) {
 static oc_try *cr_try_top = NULL;
 static char *cr_err_msg = NULL;
 static char *cr_err_id = NULL;
-static OV *cr_err_stack = NULL;
 
 typedef struct {
   OV **f;
@@ -687,17 +696,74 @@ static char *cr_vformat(const char *fmt, va_list ap) {
   return s;
 }
 
+/* ---- traceback: the call stack captured when the current error was raised */
+oc_tbf *oc_tb_top = NULL;
+typedef struct {
+  char *name;
+  int line, col;
+} cr_tbent;
+static cr_tbent *cr_err_tb = NULL;
+static int cr_err_ntb = 0;
+
+static void cr_tb_clear(void) {
+  int i;
+  for (i = 0; i < cr_err_ntb; i++) free(cr_err_tb[i].name);
+  free(cr_err_tb);
+  cr_err_tb = NULL;
+  cr_err_ntb = 0;
+}
+static void cr_tb_snapshot(void) {
+  oc_tbf *f;
+  int n = 0;
+  cr_tb_clear();
+  for (f = oc_tb_top; f; f = f->prev) n++;
+  if (!n) return;
+  cr_err_tb = (cr_tbent *)oc_malloc(sizeof(cr_tbent) * (size_t)n);
+  for (f = oc_tb_top; f; f = f->prev, cr_err_ntb++) {
+    cr_err_tb[cr_err_ntb].name = oc_strdup(f->name);
+    cr_err_tb[cr_err_ntb].line = f->line;
+    cr_err_tb[cr_err_ntb].col = f->col;
+  }
+}
+static void cr_tb_print_live(FILE *o, const char *kind) {
+  oc_tbf *f;
+  if (!oc_tb_top) return;
+  fprintf(o, "%s: called from\n", kind);
+  for (f = oc_tb_top; f; f = f->prev)
+    if (f->line > 0) fprintf(o, "    %s at line %d column %d\n", f->name, f->line, f->col);
+    else fprintf(o, "    %s\n", f->name);
+}
+static void cr_tb_print_err(FILE *o) {
+  int i;
+  if (!cr_err_ntb) return;
+  fprintf(o, "error: called from\n");
+  for (i = 0; i < cr_err_ntb; i++)
+    if (cr_err_tb[i].line > 0) fprintf(o, "    %s at line %d column %d\n", cr_err_tb[i].name, cr_err_tb[i].line, cr_err_tb[i].col);
+    else fprintf(o, "    %s\n", cr_err_tb[i].name);
+}
+
 static void cr_set_error(const char *id, char *msg) {
   free(cr_err_msg);
   free(cr_err_id);
   cr_err_msg = msg;
   cr_err_id = oc_strdup(id ? id : "");
+  cr_tb_snapshot();
 }
 
+/* an uncaught error: Octave prints the message and where it was raised; a message ending in a
+ * newline is printed as it is, without the traceback */
 static OC_NORETURN void cr_raise(void) {
+  const char *m;
+  size_t len;
   if (cr_try_top) longjmp(cr_try_top->jb, 1);
   fflush(stdout);
-  fprintf(stderr, "error: %s\n", cr_err_msg ? cr_err_msg : "unknown error");
+  m = cr_err_msg ? cr_err_msg : "unknown error";
+  len = strlen(m);
+  if (len && m[len - 1] == '\n') fprintf(stderr, "error: %s", m);
+  else {
+    fprintf(stderr, "error: %s\n", m);
+    cr_tb_print_err(stderr);
+  }
   fflush(stderr);
   exit(1);
 }
@@ -730,6 +796,22 @@ void oc_throw_value(OV *err) {
   is = id && id->cls == OC_CHAR ? oc_to_cstr(id) : oc_strdup("");
   cr_set_error(is, ms);
   free(is);
+  /* rethrow(err) / error(err): the traceback is the one err.stack records, when it has one */
+  if (err->cls == OC_STRUCT && oc_numel(err) >= 1) {
+    OV *st = oc_struct_get(err, 0, "stack");
+    if (st && st->cls == OC_STRUCT && oc_numel(st) > 0) {
+      oc_idx i, n = oc_numel(st);
+      cr_tb_clear();
+      cr_err_tb = (cr_tbent *)oc_malloc(sizeof(cr_tbent) * (size_t)n);
+      for (i = 0; i < n; i++) {
+        OV *nm = oc_struct_get(st, i, "name"), *ln = oc_struct_get(st, i, "line"), *cl = oc_struct_get(st, i, "column");
+        cr_err_tb[i].name = nm && nm->cls == OC_CHAR ? oc_to_cstr(nm) : oc_strdup("");
+        cr_err_tb[i].line = ln && oc_numel(ln) == 1 && oc_hasdata_cls(ln->cls) ? (int)ln->re[0] : -1;
+        cr_err_tb[i].col = cl && oc_numel(cl) == 1 && oc_hasdata_cls(cl->cls) ? (int)cl->re[0] : -1;
+      }
+      cr_err_ntb = (int)n;
+    }
+  }
   cr_raise();
 }
 
@@ -786,6 +868,13 @@ static void cr_warning_set(const char *id, int off) {
   cr_wlist = w;
 }
 
+static int cr_backtrace_on(void) {
+  cr_wstate *w;
+  for (w = cr_wlist; w; w = w->next)
+    if (strcmp(w->id, "backtrace") == 0) return !w->off;
+  return 1;
+}
+
 static void cr_emit_warning(const char *id, char *msg) {
   if (!cr_warning_enabled(id)) {
     free(msg);
@@ -793,6 +882,12 @@ static void cr_emit_warning(const char *id, char *msg) {
   }
   fflush(stdout);
   fprintf(stderr, "warning: %s\n", msg);
+  /* Octave follows a warning raised in a function or script with where it came from (unless
+   * warning ("off", "backtrace")) and a blank line */
+  if (oc_tb_top && cr_backtrace_on()) {
+    cr_tb_print_live(stderr, "warning");
+    fputc('\n', stderr);
+  }
   fflush(stderr);
   free(cr_last_warn);
   cr_last_warn = msg;
@@ -813,6 +908,7 @@ void oc_warning_id(const char *id, const char *fmt, ...) {
 void oc_try_push(oc_try *t) {
   t->prev = cr_try_top;
   t->fdepth = cr_nframes;
+  t->tb = oc_tb_top;
   cr_try_top = t;
 }
 void oc_try_pop(void) {
@@ -820,6 +916,7 @@ void oc_try_pop(void) {
 }
 void oc_try_caught(oc_try *t) {
   cr_try_top = t->prev;
+  oc_tb_top = t->tb; /* the frames the error unwound are gone */
   while (cr_nframes > t->fdepth) {
     cr_frame *fr = &cr_frames[cr_nframes - 1];
     int i;
@@ -836,13 +933,21 @@ OV *oc_lasterror(void) {
   OV *st;
   oc_struct_set(s, 0, "message", oc_str(cr_err_msg ? cr_err_msg : ""));
   oc_struct_set(s, 0, "identifier", oc_str(cr_err_id ? cr_err_id : ""));
-  st = oc_struct_new(0, 1);
+  st = oc_struct_new(cr_err_ntb, 1);
   oc_struct_addfield(st, "file");
   oc_struct_addfield(st, "name");
   oc_struct_addfield(st, "line");
   oc_struct_addfield(st, "column");
-  oc_struct_set(s, 0, "stack", cr_err_stack ? oc_ref(cr_err_stack) : st);
-  if (cr_err_stack) oc_unref(st);
+  {
+    int i;
+    for (i = 0; i < cr_err_ntb; i++) {
+      oc_struct_set(st, i, "file", oc_str(""));
+      oc_struct_set(st, i, "name", oc_str(cr_err_tb[i].name));
+      oc_struct_set(st, i, "line", oc_scalar(cr_err_tb[i].line > 0 ? cr_err_tb[i].line : -1));
+      oc_struct_set(st, i, "column", oc_scalar(cr_err_tb[i].line > 0 ? cr_err_tb[i].col : -1));
+    }
+  }
+  oc_struct_set(s, 0, "stack", st);
   return s;
 }
 
@@ -1029,6 +1134,11 @@ OV *oc_call_named(const char *name, int nin, OV **in) {
   if (!f) oc_error_id("Octave:undefined-function", "'%s' undefined", name);
   return oc_call1(f, name, nin, in);
 }
+OV *oc_call_named_at(const char *name, int nin, OV **in, int line, int col) {
+  oc_fn f = oc_lookup_fn(name);
+  if (!f) oc_undefined_at(name, line, col);
+  return oc_call1(f, name, nin, in);
+}
 
 /* ================================================================== */
 /* Helpers                                                             */
@@ -1210,6 +1320,28 @@ const char *oc_dims_str(const OV *v) {
     m += (size_t)snprintf(buf[k] + m, sizeof(buf[k]) - m, i ? "x%lld" : "%lld", (long long)d[i]);
   return buf[k];
 }
+/* wall-clock seconds since the Unix epoch, sub-second resolution (time, now, clock, tic) */
+double oc_wall(void) {
+#ifdef _WIN32
+  typedef void(WINAPI * cr_ftfn)(LPFILETIME);
+  static cr_ftfn fn = NULL;
+  FILETIME ft;
+  ULARGE_INTEGER u;
+  if (!fn) { /* the precise clock exists from Windows 8; older headers do not declare it */
+    FARPROC p = GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetSystemTimePreciseAsFileTime");
+    fn = p ? (cr_ftfn)(void (*)(void))p : GetSystemTimeAsFileTime;
+  }
+  fn(&ft);
+  u.LowPart = ft.dwLowDateTime;
+  u.HighPart = ft.dwHighDateTime;
+  return (double)(u.QuadPart - 116444736000000000ULL) / 1e7;
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
+#endif
+}
+/* monotonic seconds (GUI timing) */
 double oc_now(void) {
 #ifdef _WIN32
   LARGE_INTEGER f, c;
@@ -2044,8 +2176,10 @@ const char *oc_fid_name(int fid) {
 static int cr_argc = 0;
 static char **cr_argv = NULL;
 static char cr_outbuf[1 << 16];
+static void cr_libm_init(void);
 
 void oc_init(int argc, char **argv) {
+  cr_libm_init();
   cr_argc = argc;
   cr_argv = argv;
 #ifdef _WIN32
@@ -2209,8 +2343,12 @@ static char *cr_message_from_args(int nin, OV **in, char **id) {
     *id = oc_to_cstr(in[0]);
     k = 1;
   }
-  if (nin - k == 1) {
-    /* single template argument: still a format (Octave processes it) */
+  if (nin == 1) {
+    /* a lone message is used as it is: no format conversions, no escape sequences */
+    s = oc_to_cstr(in[0]);
+    (void)n;
+  } else if (nin - k == 1) {
+    /* ID and template: the template is a format (%% and escapes are processed) */
     s = oc_format(in[k], 0, NULL, &n);
   } else {
     s = oc_format(in[k], nin - k - 1, in + k + 1, &n);
@@ -2225,10 +2363,13 @@ OCB(error) {
   if (in[0]->cls == OC_STRUCT) oc_throw_value(in[0]);
   msg = cr_message_from_args(nin, in, &id);
   {
+    /* a message ending in a newline is reported without the traceback (and without the newline) */
     size_t l = strlen(msg);
+    int nl = l > 0 && msg[l - 1] == '\n';
     while (l > 0 && msg[l - 1] == '\n') msg[--l] = 0;
+    cr_set_error(id ? id : "", msg);
+    if (nl) cr_tb_clear();
   }
-  cr_set_error(id ? id : "", msg);
   free(id);
   cr_raise();
 }
@@ -2938,3 +3079,337 @@ const oc_builtin_entry oc_builtin_table[] = {
 };
 #undef OC_BUILTIN
 const int oc_builtin_count = (int)(sizeof(oc_builtin_table) / sizeof(oc_builtin_table[0]));
+
+/* ---- nargin (FCN) / nargout (FCN): declared argument counts of compiled functions ---- */
+typedef struct { char *name; int nin, nout; } cr_arity;
+static cr_arity *cr_ar;
+static int cr_nar, cr_capar;
+void oc_register_arity(const char *name, int nin, int nout) {
+  if (cr_nar == cr_capar) {
+    cr_capar = cr_capar ? 2 * cr_capar : 64;
+    cr_ar = (cr_arity *)oc_realloc(cr_ar, sizeof(cr_arity) * (size_t)cr_capar);
+  }
+  cr_ar[cr_nar].name = oc_strdup(name);
+  cr_ar[cr_nar].nin = nin;
+  cr_ar[cr_nar].nout = nout;
+  cr_nar++;
+}
+OV *oc_nargin_of(const OV *f, int out) {
+  const char *who = out ? "nargout" : "nargin";
+  char *name = NULL;
+  int k;
+  if (f->cls == OC_FUNC && f->f && !f->f->name) {
+    /* anonymous function: count the parameters in its text "@(a, b, varargin) ..." */
+    const char *t = f->f->text ? f->f->text : "";
+    const char *a = strchr(t, '('), *b = a ? strchr(a, ')') : NULL;
+    int n = 0, var = 0;
+    if (out) return oc_scalar(-1);
+    if (a && b) {
+      const char *p = a + 1;
+      while (p < b) {
+        const char *q = p, *e;
+        while (q < b && *q != ',') q++;
+        e = q;
+        while (p < e && (*p == ' ' || *p == '\t')) p++;
+        while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        if (e > p) {
+          n++;
+          var = (e - p == 8 && !strncmp(p, "varargin", 8));
+        }
+        p = q + 1;
+      }
+    }
+    return oc_scalar(var ? -n : n);
+  }
+  if (f->cls == OC_FUNC && f->f && f->f->name) name = oc_strdup(f->f->name);
+  else if (f->cls == OC_CHAR) name = oc_to_cstr(f);
+  else oc_error("%s: FCN must be a string or function handle", who);
+  for (k = cr_nar - 1; k >= 0; k--)
+    if (!strcmp(cr_ar[k].name, name)) {
+      int v = out ? cr_ar[k].nout : cr_ar[k].nin;
+      free(name);
+      return oc_scalar(v);
+    }
+  {
+    char msg[300];
+    if (oc_lookup_fn(name))
+      snprintf(msg, sizeof msg, "%s: number of %s arguments unavailable for built-in function objects", who,
+               out ? "output" : "input");
+    else
+      snprintf(msg, sizeof msg, "%s: invalid function name: %s", who, name);
+    free(name);
+    oc_error("%s", msg);
+  }
+  return NULL;
+}
+
+/* ================================================================== */
+/* UCRT libm routing (see octrt.h)                                     */
+/* ================================================================== */
+#ifdef OC_UCRT_LIBM
+#undef acos
+#undef asin
+#undef atan
+#undef acosh
+#undef asinh
+#undef atanh
+#undef cbrt
+#undef cos
+#undef cosh
+#undef erf
+#undef erfc
+#undef exp
+#undef exp2
+#undef expm1
+#undef log
+#undef log10
+#undef log1p
+#undef log2
+#undef sin
+#undef sinh
+#undef tan
+#undef tanh
+#undef tgamma
+#undef atan2
+#undef hypot
+#undef pow
+#undef acosf
+#undef asinf
+#undef atanf
+#undef acoshf
+#undef asinhf
+#undef atanhf
+#undef cbrtf
+#undef cosf
+#undef coshf
+#undef erff
+#undef erfcf
+#undef expf
+#undef exp2f
+#undef expm1f
+#undef logf
+#undef log10f
+#undef log1pf
+#undef log2f
+#undef sinf
+#undef sinhf
+#undef tanf
+#undef tanhf
+#undef tgammaf
+#undef atan2f
+#undef powf
+static double (*cr_lm_acos)(double) = acos;
+double oc_m_acos(double x) { return cr_lm_acos(x); }
+static double (*cr_lm_asin)(double) = asin;
+double oc_m_asin(double x) { return cr_lm_asin(x); }
+static double (*cr_lm_atan)(double) = atan;
+double oc_m_atan(double x) { return cr_lm_atan(x); }
+static double (*cr_lm_acosh)(double) = acosh;
+double oc_m_acosh(double x) { return cr_lm_acosh(x); }
+static double (*cr_lm_asinh)(double) = asinh;
+double oc_m_asinh(double x) { return cr_lm_asinh(x); }
+static double (*cr_lm_atanh)(double) = atanh;
+double oc_m_atanh(double x) { return cr_lm_atanh(x); }
+static double (*cr_lm_cbrt)(double) = cbrt;
+double oc_m_cbrt(double x) { return cr_lm_cbrt(x); }
+static double (*cr_lm_cos)(double) = cos;
+double oc_m_cos(double x) { return cr_lm_cos(x); }
+static double (*cr_lm_cosh)(double) = cosh;
+double oc_m_cosh(double x) { return cr_lm_cosh(x); }
+static double (*cr_lm_erf)(double) = erf;
+double oc_m_erf(double x) { return cr_lm_erf(x); }
+static double (*cr_lm_erfc)(double) = erfc;
+double oc_m_erfc(double x) { return cr_lm_erfc(x); }
+static double (*cr_lm_exp)(double) = exp;
+double oc_m_exp(double x) { return cr_lm_exp(x); }
+static double (*cr_lm_exp2)(double) = exp2;
+double oc_m_exp2(double x) { return cr_lm_exp2(x); }
+static double (*cr_lm_expm1)(double) = expm1;
+double oc_m_expm1(double x) { return cr_lm_expm1(x); }
+static double (*cr_lm_log)(double) = log;
+double oc_m_log(double x) { return cr_lm_log(x); }
+static double (*cr_lm_log10)(double) = log10;
+double oc_m_log10(double x) { return cr_lm_log10(x); }
+static double (*cr_lm_log1p)(double) = log1p;
+double oc_m_log1p(double x) { return cr_lm_log1p(x); }
+static double (*cr_lm_log2)(double) = log2;
+double oc_m_log2(double x) { return cr_lm_log2(x); }
+static double (*cr_lm_sin)(double) = sin;
+double oc_m_sin(double x) { return cr_lm_sin(x); }
+static double (*cr_lm_sinh)(double) = sinh;
+double oc_m_sinh(double x) { return cr_lm_sinh(x); }
+static double (*cr_lm_tan)(double) = tan;
+double oc_m_tan(double x) { return cr_lm_tan(x); }
+static double (*cr_lm_tanh)(double) = tanh;
+double oc_m_tanh(double x) { return cr_lm_tanh(x); }
+static double (*cr_lm_tgamma)(double) = tgamma;
+double oc_m_tgamma(double x) { return cr_lm_tgamma(x); }
+static double (*cr_lm_atan2)(double, double) = atan2;
+double oc_m_atan2(double x, double y) { return cr_lm_atan2(x, y); }
+static double (*cr_lm_hypot)(double, double) = hypot;
+double oc_m_hypot(double x, double y) { return cr_lm_hypot(x, y); }
+static double (*cr_lm_pow)(double, double) = pow;
+double oc_m_pow(double x, double y) { return cr_lm_pow(x, y); }
+static float (*cr_lm_acosf)(float) = acosf;
+float oc_m_acosf(float x) { return cr_lm_acosf(x); }
+static float (*cr_lm_asinf)(float) = asinf;
+float oc_m_asinf(float x) { return cr_lm_asinf(x); }
+static float (*cr_lm_atanf)(float) = atanf;
+float oc_m_atanf(float x) { return cr_lm_atanf(x); }
+static float (*cr_lm_acoshf)(float) = acoshf;
+float oc_m_acoshf(float x) { return cr_lm_acoshf(x); }
+static float (*cr_lm_asinhf)(float) = asinhf;
+float oc_m_asinhf(float x) { return cr_lm_asinhf(x); }
+static float (*cr_lm_atanhf)(float) = atanhf;
+float oc_m_atanhf(float x) { return cr_lm_atanhf(x); }
+static float (*cr_lm_cbrtf)(float) = cbrtf;
+float oc_m_cbrtf(float x) { return cr_lm_cbrtf(x); }
+static float (*cr_lm_cosf)(float) = cosf;
+float oc_m_cosf(float x) { return cr_lm_cosf(x); }
+static float (*cr_lm_coshf)(float) = coshf;
+float oc_m_coshf(float x) { return cr_lm_coshf(x); }
+static float (*cr_lm_erff)(float) = erff;
+float oc_m_erff(float x) { return cr_lm_erff(x); }
+static float (*cr_lm_erfcf)(float) = erfcf;
+float oc_m_erfcf(float x) { return cr_lm_erfcf(x); }
+static float (*cr_lm_expf)(float) = expf;
+float oc_m_expf(float x) { return cr_lm_expf(x); }
+static float (*cr_lm_exp2f)(float) = exp2f;
+float oc_m_exp2f(float x) { return cr_lm_exp2f(x); }
+static float (*cr_lm_expm1f)(float) = expm1f;
+float oc_m_expm1f(float x) { return cr_lm_expm1f(x); }
+static float (*cr_lm_logf)(float) = logf;
+float oc_m_logf(float x) { return cr_lm_logf(x); }
+static float (*cr_lm_log10f)(float) = log10f;
+float oc_m_log10f(float x) { return cr_lm_log10f(x); }
+static float (*cr_lm_log1pf)(float) = log1pf;
+float oc_m_log1pf(float x) { return cr_lm_log1pf(x); }
+static float (*cr_lm_log2f)(float) = log2f;
+float oc_m_log2f(float x) { return cr_lm_log2f(x); }
+static float (*cr_lm_sinf)(float) = sinf;
+float oc_m_sinf(float x) { return cr_lm_sinf(x); }
+static float (*cr_lm_sinhf)(float) = sinhf;
+float oc_m_sinhf(float x) { return cr_lm_sinhf(x); }
+static float (*cr_lm_tanf)(float) = tanf;
+float oc_m_tanf(float x) { return cr_lm_tanf(x); }
+static float (*cr_lm_tanhf)(float) = tanhf;
+float oc_m_tanhf(float x) { return cr_lm_tanhf(x); }
+static float (*cr_lm_tgammaf)(float) = tgammaf;
+float oc_m_tgammaf(float x) { return cr_lm_tgammaf(x); }
+static float (*cr_lm_atan2f)(float, float) = atan2f;
+float oc_m_atan2f(float x, float y) { return cr_lm_atan2f(x, y); }
+static float (*cr_lm_powf)(float, float) = powf;
+float oc_m_powf(float x, float y) { return cr_lm_powf(x, y); }
+static void cr_libm_init(void) {
+  HMODULE h;
+  FARPROC p;
+  if (getenv("OCTC_STATIC_LIBM")) return; /* keep the toolchain's libm */
+  h = LoadLibraryA("ucrtbase.dll");
+  if (!h) return;
+  if ((p = GetProcAddress(h, "acos")) != NULL) memcpy(&cr_lm_acos, &p, sizeof p);
+  if ((p = GetProcAddress(h, "asin")) != NULL) memcpy(&cr_lm_asin, &p, sizeof p);
+  if ((p = GetProcAddress(h, "atan")) != NULL) memcpy(&cr_lm_atan, &p, sizeof p);
+  if ((p = GetProcAddress(h, "acosh")) != NULL) memcpy(&cr_lm_acosh, &p, sizeof p);
+  if ((p = GetProcAddress(h, "asinh")) != NULL) memcpy(&cr_lm_asinh, &p, sizeof p);
+  if ((p = GetProcAddress(h, "atanh")) != NULL) memcpy(&cr_lm_atanh, &p, sizeof p);
+  if ((p = GetProcAddress(h, "cbrt")) != NULL) memcpy(&cr_lm_cbrt, &p, sizeof p);
+  if ((p = GetProcAddress(h, "cos")) != NULL) memcpy(&cr_lm_cos, &p, sizeof p);
+  if ((p = GetProcAddress(h, "cosh")) != NULL) memcpy(&cr_lm_cosh, &p, sizeof p);
+  if ((p = GetProcAddress(h, "erf")) != NULL) memcpy(&cr_lm_erf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "erfc")) != NULL) memcpy(&cr_lm_erfc, &p, sizeof p);
+  if ((p = GetProcAddress(h, "exp")) != NULL) memcpy(&cr_lm_exp, &p, sizeof p);
+  if ((p = GetProcAddress(h, "exp2")) != NULL) memcpy(&cr_lm_exp2, &p, sizeof p);
+  if ((p = GetProcAddress(h, "expm1")) != NULL) memcpy(&cr_lm_expm1, &p, sizeof p);
+  if ((p = GetProcAddress(h, "log")) != NULL) memcpy(&cr_lm_log, &p, sizeof p);
+  if ((p = GetProcAddress(h, "log10")) != NULL) memcpy(&cr_lm_log10, &p, sizeof p);
+  if ((p = GetProcAddress(h, "log1p")) != NULL) memcpy(&cr_lm_log1p, &p, sizeof p);
+  if ((p = GetProcAddress(h, "log2")) != NULL) memcpy(&cr_lm_log2, &p, sizeof p);
+  if ((p = GetProcAddress(h, "sin")) != NULL) memcpy(&cr_lm_sin, &p, sizeof p);
+  if ((p = GetProcAddress(h, "sinh")) != NULL) memcpy(&cr_lm_sinh, &p, sizeof p);
+  if ((p = GetProcAddress(h, "tan")) != NULL) memcpy(&cr_lm_tan, &p, sizeof p);
+  if ((p = GetProcAddress(h, "tanh")) != NULL) memcpy(&cr_lm_tanh, &p, sizeof p);
+  if ((p = GetProcAddress(h, "tgamma")) != NULL) memcpy(&cr_lm_tgamma, &p, sizeof p);
+  if ((p = GetProcAddress(h, "atan2")) != NULL) memcpy(&cr_lm_atan2, &p, sizeof p);
+  if ((p = GetProcAddress(h, "hypot")) != NULL) memcpy(&cr_lm_hypot, &p, sizeof p);
+  if ((p = GetProcAddress(h, "pow")) != NULL) memcpy(&cr_lm_pow, &p, sizeof p);
+  if ((p = GetProcAddress(h, "acosf")) != NULL) memcpy(&cr_lm_acosf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "asinf")) != NULL) memcpy(&cr_lm_asinf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "atanf")) != NULL) memcpy(&cr_lm_atanf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "acoshf")) != NULL) memcpy(&cr_lm_acoshf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "asinhf")) != NULL) memcpy(&cr_lm_asinhf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "atanhf")) != NULL) memcpy(&cr_lm_atanhf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "cbrtf")) != NULL) memcpy(&cr_lm_cbrtf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "cosf")) != NULL) memcpy(&cr_lm_cosf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "coshf")) != NULL) memcpy(&cr_lm_coshf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "erff")) != NULL) memcpy(&cr_lm_erff, &p, sizeof p);
+  if ((p = GetProcAddress(h, "erfcf")) != NULL) memcpy(&cr_lm_erfcf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "expf")) != NULL) memcpy(&cr_lm_expf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "exp2f")) != NULL) memcpy(&cr_lm_exp2f, &p, sizeof p);
+  if ((p = GetProcAddress(h, "expm1f")) != NULL) memcpy(&cr_lm_expm1f, &p, sizeof p);
+  if ((p = GetProcAddress(h, "logf")) != NULL) memcpy(&cr_lm_logf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "log10f")) != NULL) memcpy(&cr_lm_log10f, &p, sizeof p);
+  if ((p = GetProcAddress(h, "log1pf")) != NULL) memcpy(&cr_lm_log1pf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "log2f")) != NULL) memcpy(&cr_lm_log2f, &p, sizeof p);
+  if ((p = GetProcAddress(h, "sinf")) != NULL) memcpy(&cr_lm_sinf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "sinhf")) != NULL) memcpy(&cr_lm_sinhf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "tanf")) != NULL) memcpy(&cr_lm_tanf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "tanhf")) != NULL) memcpy(&cr_lm_tanhf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "tgammaf")) != NULL) memcpy(&cr_lm_tgammaf, &p, sizeof p);
+  if ((p = GetProcAddress(h, "atan2f")) != NULL) memcpy(&cr_lm_atan2f, &p, sizeof p);
+  if ((p = GetProcAddress(h, "powf")) != NULL) memcpy(&cr_lm_powf, &p, sizeof p);
+}
+/* the runtime is also built as one translation unit: re-enable the routing for what follows */
+#define acos(x) oc_m_acos(x)
+#define asin(x) oc_m_asin(x)
+#define atan(x) oc_m_atan(x)
+#define acosh(x) oc_m_acosh(x)
+#define asinh(x) oc_m_asinh(x)
+#define atanh(x) oc_m_atanh(x)
+#define cbrt(x) oc_m_cbrt(x)
+#define cos(x) oc_m_cos(x)
+#define cosh(x) oc_m_cosh(x)
+#define erf(x) oc_m_erf(x)
+#define erfc(x) oc_m_erfc(x)
+#define exp(x) oc_m_exp(x)
+#define exp2(x) oc_m_exp2(x)
+#define expm1(x) oc_m_expm1(x)
+#define log(x) oc_m_log(x)
+#define log10(x) oc_m_log10(x)
+#define log1p(x) oc_m_log1p(x)
+#define log2(x) oc_m_log2(x)
+#define sin(x) oc_m_sin(x)
+#define sinh(x) oc_m_sinh(x)
+#define tan(x) oc_m_tan(x)
+#define tanh(x) oc_m_tanh(x)
+#define tgamma(x) oc_m_tgamma(x)
+#define acosf(x) oc_m_acosf(x)
+#define asinf(x) oc_m_asinf(x)
+#define atanf(x) oc_m_atanf(x)
+#define acoshf(x) oc_m_acoshf(x)
+#define asinhf(x) oc_m_asinhf(x)
+#define atanhf(x) oc_m_atanhf(x)
+#define cbrtf(x) oc_m_cbrtf(x)
+#define cosf(x) oc_m_cosf(x)
+#define coshf(x) oc_m_coshf(x)
+#define erff(x) oc_m_erff(x)
+#define erfcf(x) oc_m_erfcf(x)
+#define expf(x) oc_m_expf(x)
+#define exp2f(x) oc_m_exp2f(x)
+#define expm1f(x) oc_m_expm1f(x)
+#define logf(x) oc_m_logf(x)
+#define log10f(x) oc_m_log10f(x)
+#define log1pf(x) oc_m_log1pf(x)
+#define log2f(x) oc_m_log2f(x)
+#define sinf(x) oc_m_sinf(x)
+#define sinhf(x) oc_m_sinhf(x)
+#define tanf(x) oc_m_tanf(x)
+#define tanhf(x) oc_m_tanhf(x)
+#define tgammaf(x) oc_m_tgammaf(x)
+#define atan2(x, y) oc_m_atan2(x, y)
+#define hypot(x, y) oc_m_hypot(x, y)
+#define pow(x, y) oc_m_pow(x, y)
+#define atan2f(x, y) oc_m_atan2f(x, y)
+#define powf(x, y) oc_m_powf(x, y)
+#else
+static void cr_libm_init(void) {}
+#endif

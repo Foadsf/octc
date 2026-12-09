@@ -1,0 +1,46 @@
+0.176767676767677
+0.0476190476190476
+0.0141863699582754
+0.0235294117647059
+0.0833333333333333
+0.0075187969924812
+0.396681749622926
+1
+0.0002
+3.43994e-08
+Inf
+0
+1
+0
+0
+0
+0
+matrix must be square
+  1  0  0  1  1  1  0
+  1  1  1  0  1  1
+  1  0  0  1  0  0  0
+logical
+  0  0  0  0
+issymmetric: A must be a numeric, logical, or character matrix
+issymmetric: TOL must be a scalar >= 0
+issymmetric: SKEWOPT must be 'skew' or 'nonskew'
+isdefinite: TOL must be a scalar >= 0
+  1  1  0  0
+1
+   2   1
+1.4142135623731 0
+0 0
+0 0.707106781186547
+1.22474487139159 0
+0
+2
+   1   1
+2 0
+0.5 1
+0 0
+0 0
+2.17944947177034 0
+0 -0.458831467741123
+0 0
+0 0
+1.67017175290762 0

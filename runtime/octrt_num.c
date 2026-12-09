@@ -8140,65 +8140,861 @@ OCB(ode15s) {
   oc_unref(fh);
 }
 
+/* ---------------- lsode: a C transliteration of ODEPACK's DLSODE --------------------------------
+ * ODEPACK (A. C. Hindmarsh, LLNL) is in the public domain. Octave's lsode calls the Fortran DLSODE once
+ * per output time (ITASK = 1) with MF = 22 (stiff BDF, finite-difference Jacobian), 21 (user Jacobian)
+ * or 10 (Adams, functional iteration). The routines below (DLSODE's driver part for ITASK 1, DSTODE,
+ * DCFODE, DPREPJ, DSOLSY with LINPACK DGEFA/DGESL, DINTDY, DEWSET, DVNORM) keep the Fortran control
+ * flow (labels as in the original) and operation order, so step sizes, orders and results follow
+ * Octave's to rounding. Arrays are 1-based in the comments as in the Fortran. */
+typedef struct {
+  NmOdeFn *F;
+  OV *jfh;                      /* user Jacobian (MITER 1) or NULL */
+  oc_idx n;
+  int meth, miter, maxord, mxstep;
+  double rtol, hmin, hmxi, h0user, uround;
+  const double *atol;
+  oc_idx nat;
+  double *yh, *ewt, *savf, *acor, *wm, *ftem; /* yh: n x (maxord+1); wm: n x n */
+  oc_idx *ipvt;
+  double srur;
+  /* DLS001 common */
+  double ccmax, el0, h, hmin_, hmxi_, hu, rc, tn, crate, rmax, hold, conit;
+  double el[14], elco[13][14], tesco[13][4]; /* elco[nq][i], tesco[nq][k], 1-based */
+  int ialth, ipup, lmax, meo, nqnyh, nslp, icf, ierpj, iersl, jcur, jstart, kflag, l, maxcor, msbp, mxncf, nq, nst,
+      nfe, nje, nqu, nslast, istate, nhnil;
+} NmLso;
+
+#define LSO_YH(s, i, j) (s)->yh[(i) - 1 + ((oc_idx)(j) - 1) * (s)->n]
+
+static double nm_lso_vnorm(oc_idx n, const double *v, const double *w) {
+  double sum = 0;
+  oc_idx i;
+  for (i = 0; i < n; i++) sum = sum + (v[i] * w[i]) * (v[i] * w[i]);
+  return sqrt(sum / (double)n);
+}
+
+static void nm_lso_ewset(NmLso *s, const double *ycur) {
+  oc_idx i;
+  for (i = 0; i < s->n; i++) s->ewt[i] = s->rtol * fabs(ycur[i]) + s->atol[s->nat > 1 ? i : 0];
+}
+
+static void nm_lso_cfode(NmLso *s) {
+  double pc[13], rqfac, rq1fac, pint, xpin, tsign, agamq, ragq, fnq, fnqm1;
+  int nq, i, ib, nqm1, nqp1;
+  if (s->meth == 1) {
+    s->elco[1][1] = 1;
+    s->elco[1][2] = 1;
+    s->tesco[1][1] = 0;
+    s->tesco[1][2] = 2;
+    s->tesco[2][1] = 1;
+    s->tesco[12][3] = 0;
+    pc[1] = 1;
+    rqfac = 1;
+    for (nq = 2; nq <= 12; nq++) {
+      rq1fac = rqfac;
+      rqfac = rqfac / nq;
+      nqm1 = nq - 1;
+      fnqm1 = nqm1;
+      nqp1 = nq + 1;
+      pc[nq] = 0;
+      for (ib = 1; ib <= nqm1; ib++) {
+        i = nqp1 - ib;
+        pc[i] = pc[i - 1] + fnqm1 * pc[i];
+      }
+      pc[1] = fnqm1 * pc[1];
+      pint = pc[1];
+      xpin = pc[1] / 2.0;
+      tsign = 1;
+      for (i = 2; i <= nq; i++) {
+        tsign = -tsign;
+        pint = pint + tsign * pc[i] / i;
+        xpin = xpin + tsign * pc[i] / (i + 1);
+      }
+      s->elco[nq][1] = pint * rq1fac;
+      s->elco[nq][2] = 1;
+      for (i = 2; i <= nq; i++) s->elco[nq][i + 1] = rq1fac * pc[i] / i;
+      agamq = rqfac * xpin;
+      ragq = 1.0 / agamq;
+      s->tesco[nq][2] = ragq;
+      if (nq < 12) s->tesco[nqp1][1] = ragq * rqfac / nqp1;
+      s->tesco[nqm1][3] = ragq;
+    }
+    return;
+  }
+  pc[1] = 1;
+  rq1fac = 1;
+  for (nq = 1; nq <= 5; nq++) {
+    fnq = nq;
+    nqp1 = nq + 1;
+    pc[nqp1] = 0;
+    for (ib = 1; ib <= nq; ib++) {
+      i = nq + 2 - ib;
+      pc[i] = pc[i - 1] + fnq * pc[i];
+    }
+    pc[1] = fnq * pc[1];
+    for (i = 1; i <= nqp1; i++) s->elco[nq][i] = pc[i] / pc[2];
+    s->elco[nq][2] = 1;
+    s->tesco[nq][1] = rq1fac;
+    s->tesco[nq][2] = nqp1 / s->elco[nq][1];
+    s->tesco[nq][3] = (nq + 2) / s->elco[nq][1];
+    rq1fac = rq1fac / fnq;
+  }
+}
+
+static void nm_lso_f(NmLso *s, double t, const double *y, double *ydot) {
+  nm_ode_eval(s->F, t, y, ydot);
+  s->nfe++;
+}
+
+/* DPREPJ: P = I - h*el(1)*J (J by forward differences for MITER 2, from the user for MITER 1), LU */
+static void nm_lso_prepj(NmLso *s, double *y) {
+  oc_idx n = s->n, i, j;
+  double hl0, fac, r0, r, yj;
+  s->nje++;
+  s->ierpj = 0;
+  s->jcur = 1;
+  hl0 = s->h * s->el0;
+  if (s->miter == 1) {
+    OV *a[2], *J = NULL, *xv = oc_alloc(OC_DOUBLE, n, 1);
+    memcpy(xv->re, y, sizeof(double) * (size_t)n);
+    a[0] = xv;
+    a[1] = oc_scalar(s->tn);
+    oc_call(s->jfh, 2, a, 1, &J);
+    oc_unref(a[0]);
+    oc_unref(a[1]);
+    if (!J || J->cls > OC_UINT64 || J->r != n || J->c != n) {
+      oc_unref(J);
+      oc_error("lsode: inconsistent sizes for state and Jacobian matrix");
+    }
+    for (i = 0; i < n * n; i++) s->wm[i] = J->re[i] * -hl0;
+    oc_unref(J);
+  } else {
+    fac = nm_lso_vnorm(n, s->savf, s->ewt);
+    r0 = 1000.0 * fabs(s->h) * s->uround * (double)n * fac;
+    if (r0 == 0) r0 = 1;
+    for (j = 0; j < n; j++) {
+      yj = y[j];
+      r = fmax(s->srur * fabs(yj), r0 / s->ewt[j]);
+      y[j] = y[j] + r;
+      fac = -hl0 / r;
+      nm_ode_eval(s->F, s->tn, y, s->ftem);
+      for (i = 0; i < n; i++) s->wm[i + j * n] = (s->ftem[i] - s->savf[i]) * fac;
+      y[j] = yj;
+    }
+    s->nfe += (int)n;
+  }
+  for (i = 0; i < n; i++) s->wm[i + i * n] = s->wm[i + i * n] + 1.0;
+  if (oc_lu_getrf(s->wm, n, s->ipvt) != 0) s->ierpj = 1; /* Octave's ODEPACK factors P with DGETRF */
+}
+
+/* DSTODE: one step (JSTART 0 on the first call, 1 afterwards) */
+static void nm_lso_stode(NmLso *s, double *y) {
+  oc_idx n = s->n, i, j, i1, jb;
+  int m = 0, iret = 3, iredo = 0, newq = 0;
+  double told, del, delp, dcon, dsm, dup, ddn, exup, exsm, exdn, rh = 1, rhup, rhsm, rhdn, r;
+  double *yh1 = s->yh;
+  s->kflag = 0;
+  told = s->tn;
+  s->icf = 0;
+  s->ierpj = 0;
+  s->iersl = 0;
+  s->jcur = 0;
+  {
+    int ncf = 0;
+    delp = 0;
+    if (s->jstart > 0) goto L200;
+    s->lmax = s->maxord + 1;
+    s->nq = 1;
+    s->l = 2;
+    s->ialth = 2;
+    s->rmax = 10000.0;
+    s->rc = 0;
+    s->el0 = 1;
+    s->crate = 0.7;
+    s->hold = s->h;
+    s->meo = s->meth;
+    s->nslp = 0;
+    s->ipup = s->miter;
+    iret = 3;
+    nm_lso_cfode(s);
+  L150:
+    for (i = 1; i <= s->l; i++) s->el[i] = s->elco[s->nq][i];
+    s->nqnyh = s->nq * (int)n;
+    s->rc = s->rc * s->el[1] / s->el0;
+    s->el0 = s->el[1];
+    s->conit = 0.5 / (s->nq + 2);
+    if (iret == 2) goto L170;
+    goto L200;
+  L170:
+    rh = fmax(rh, s->hmin / fabs(s->h));
+    rh = fmin(rh, s->rmax);
+    rh = rh / fmax(1.0, fabs(s->h) * s->hmxi * rh);
+    r = 1;
+    for (j = 2; j <= s->l; j++) {
+      r = r * rh;
+      for (i = 1; i <= n; i++) LSO_YH(s, i, j) = LSO_YH(s, i, j) * r;
+    }
+    s->h = s->h * rh;
+    s->rc = s->rc * rh;
+    s->ialth = s->l;
+    if (iredo == 0) goto L690;
+  L200:
+    if (fabs(s->rc - 1.0) > s->ccmax) s->ipup = s->miter;
+    if (s->nst >= s->nslp + s->msbp) s->ipup = s->miter;
+    s->tn = s->tn + s->h;
+    i1 = s->nqnyh + 1;
+    for (jb = 1; jb <= s->nq; jb++) {
+      i1 = i1 - n;
+      for (i = i1; i <= s->nqnyh; i++) yh1[i - 1] = yh1[i - 1] + yh1[i - 1 + n];
+    }
+  L220:
+    m = 0;
+    for (i = 0; i < n; i++) y[i] = s->yh[i];
+    nm_lso_f(s, s->tn, y, s->savf);
+    if (s->ipup > 0) {
+      nm_lso_prepj(s, y);
+      s->ipup = 0;
+      s->rc = 1;
+      s->nslp = s->nst;
+      s->crate = 0.7;
+      if (s->ierpj != 0) goto L430;
+    }
+    for (i = 0; i < n; i++) s->acor[i] = 0;
+  L270:
+    if (s->miter == 0) {
+      for (i = 0; i < n; i++) {
+        s->savf[i] = s->h * s->savf[i] - LSO_YH(s, i + 1, 2);
+        y[i] = s->savf[i] - s->acor[i];
+      }
+      del = nm_lso_vnorm(n, y, s->ewt);
+      for (i = 0; i < n; i++) {
+        y[i] = s->yh[i] + s->el[1] * s->savf[i];
+        s->acor[i] = s->savf[i];
+      }
+    } else {
+      for (i = 0; i < n; i++) y[i] = s->h * s->savf[i] - (LSO_YH(s, i + 1, 2) + s->acor[i]);
+      oc_lu_getrs(s->wm, n, s->ipvt, y); /* DSOLSY: DGETRS */
+      del = nm_lso_vnorm(n, y, s->ewt);
+      for (i = 0; i < n; i++) {
+        s->acor[i] = s->acor[i] + y[i];
+        y[i] = s->yh[i] + s->el[1] * s->acor[i];
+      }
+    }
+    if (m != 0) s->crate = fmax(0.2 * s->crate, del / delp);
+    dcon = del * fmin(1.0, 1.5 * s->crate) / (s->tesco[s->nq][2] * s->conit);
+    if (dcon <= 1.0) goto L450;
+    m = m + 1;
+    if (m == s->maxcor) goto L410;
+    if (m >= 2 && del > 2.0 * delp) goto L410;
+    delp = del;
+    nm_lso_f(s, s->tn, y, s->savf);
+    goto L270;
+  L410:
+    if (s->miter == 0 || s->jcur == 1) goto L430;
+    s->icf = 1;
+    s->ipup = s->miter;
+    goto L220;
+  L430:
+    s->icf = 2;
+    ncf = ncf + 1;
+    s->rmax = 2.0;
+    s->tn = told;
+    i1 = s->nqnyh + 1;
+    for (jb = 1; jb <= s->nq; jb++) {
+      i1 = i1 - n;
+      for (i = i1; i <= s->nqnyh; i++) yh1[i - 1] = yh1[i - 1] - yh1[i - 1 + n];
+    }
+    if (s->ierpj < 0 || s->iersl < 0) goto L680;
+    if (fabs(s->h) <= s->hmin * 1.00001) goto L670;
+    if (ncf == s->mxncf) goto L670;
+    rh = 0.25;
+    s->ipup = s->miter;
+    iredo = 1;
+    goto L170;
+  L450:
+    s->jcur = 0;
+    if (m == 0) dsm = del / s->tesco[s->nq][2];
+    else dsm = nm_lso_vnorm(n, s->acor, s->ewt) / s->tesco[s->nq][2];
+    if (dsm > 1.0) goto L500;
+    s->kflag = 0;
+    iredo = 0;
+    s->nst = s->nst + 1;
+    s->hu = s->h;
+    s->nqu = s->nq;
+    for (j = 1; j <= s->l; j++)
+      for (i = 1; i <= n; i++) LSO_YH(s, i, j) = LSO_YH(s, i, j) + s->el[j] * s->acor[i - 1];
+    s->ialth = s->ialth - 1;
+    if (s->ialth == 0) goto L520;
+    if (s->ialth > 1) goto L700;
+    if (s->l == s->lmax) goto L700;
+    for (i = 1; i <= n; i++) LSO_YH(s, i, s->lmax) = s->acor[i - 1];
+    goto L700;
+  L500:
+    s->kflag = s->kflag - 1;
+    s->tn = told;
+    i1 = s->nqnyh + 1;
+    for (jb = 1; jb <= s->nq; jb++) {
+      i1 = i1 - n;
+      for (i = i1; i <= s->nqnyh; i++) yh1[i - 1] = yh1[i - 1] - yh1[i - 1 + n];
+    }
+    s->rmax = 2.0;
+    if (fabs(s->h) <= s->hmin * 1.00001) goto L660;
+    if (s->kflag <= -3) goto L640;
+    iredo = 2;
+    rhup = 0;
+    goto L540;
+  L520:
+    rhup = 0;
+    if (s->l == s->lmax) goto L540;
+    for (i = 1; i <= n; i++) s->savf[i - 1] = s->acor[i - 1] - LSO_YH(s, i, s->lmax);
+    dup = nm_lso_vnorm(n, s->savf, s->ewt) / s->tesco[s->nq][3];
+    exup = 1.0 / (s->l + 1);
+    rhup = 1.0 / (1.4 * pow(dup, exup) + 0.0000014);
+  L540:
+    exsm = 1.0 / s->l;
+    rhsm = 1.0 / (1.2 * pow(dsm, exsm) + 0.0000012);
+    rhdn = 0;
+    if (s->nq != 1) {
+      ddn = nm_lso_vnorm(n, &LSO_YH(s, 1, s->l), s->ewt) / s->tesco[s->nq][1];
+      exdn = 1.0 / s->nq;
+      rhdn = 1.0 / (1.3 * pow(ddn, exdn) + 0.0000013);
+    }
+    if (rhsm >= rhup) goto L570;
+    if (rhup > rhdn) goto L590;
+    goto L580;
+  L570:
+    if (rhsm < rhdn) goto L580;
+    newq = s->nq;
+    rh = rhsm;
+    goto L620;
+  L580:
+    newq = s->nq - 1;
+    rh = rhdn;
+    if (s->kflag < 0 && rh > 1.0) rh = 1.0;
+    goto L620;
+  L590:
+    newq = s->l;
+    rh = rhup;
+    if (rh < 1.1) goto L610;
+    r = s->el[s->l] / s->l;
+    for (i = 1; i <= n; i++) LSO_YH(s, i, newq + 1) = s->acor[i - 1] * r;
+    goto L630;
+  L610:
+    s->ialth = 3;
+    goto L700;
+  L620:
+    if (s->kflag == 0 && rh < 1.1) goto L610;
+    if (s->kflag <= -2) rh = fmin(rh, 0.2);
+    if (newq == s->nq) goto L170;
+  L630:
+    s->nq = newq;
+    s->l = s->nq + 1;
+    iret = 2;
+    goto L150;
+  L640:
+    if (s->kflag == -10) goto L660;
+    rh = 0.1;
+    rh = fmax(s->hmin / fabs(s->h), rh);
+    s->h = s->h * rh;
+    for (i = 0; i < n; i++) y[i] = s->yh[i];
+    nm_lso_f(s, s->tn, y, s->savf);
+    for (i = 1; i <= n; i++) LSO_YH(s, i, 2) = s->h * s->savf[i - 1];
+    s->ipup = s->miter;
+    s->ialth = 5;
+    if (s->nq == 1) goto L200;
+    s->nq = 1;
+    s->l = 2;
+    iret = 3;
+    goto L150;
+  L660:
+    s->kflag = -1;
+    goto L720;
+  L670:
+    s->kflag = -2;
+    goto L720;
+  L680:
+    s->kflag = -3;
+    goto L720;
+  L690:
+    s->rmax = 10.0;
+  L700:
+    r = 1.0 / s->tesco[s->nqu][2];
+    for (i = 0; i < n; i++) s->acor[i] = s->acor[i] * r;
+  L720:
+    s->hold = s->h;
+    s->jstart = 1;
+  }
+}
+
+/* DINTDY with K = 0: the interpolated solution at t from the Nordsieck history */
+static void nm_lso_intdy(NmLso *s, double t, double *dky) {
+  oc_idx n = s->n, i;
+  int j;
+  double sv = (t - s->tn) / s->h;
+  for (i = 1; i <= n; i++) dky[i - 1] = LSO_YH(s, i, s->nq + 1);
+  for (j = s->nq - 1; j >= 0; j--)
+    for (i = 1; i <= n; i++) dky[i - 1] = LSO_YH(s, i, j + 1) + sv * dky[i - 1];
+}
+
+/* DLSODE with ITASK = 1: advance to tout; returns ISTATE (2 = success, < 0 = failure). y in/out. */
+/* Fortran Dw.d edit descriptor (D21.13) as ODEPACK's XERRWD prints it */
+static void nm_lso_dfmt(char *b, double x) {
+  char m[40];
+  int e = 0, k = 0, neg = x < 0;
+  char dig[16];
+  if (x != 0 && isfinite(x)) {
+    snprintf(m, sizeof m, "%.12e", fabs(x));
+    dig[k++] = m[0];
+    memcpy(dig + 1, m + 2, 12);
+    k = 13;
+    e = atoi(strchr(m, 'e') + 1) + 1;
+  } else {
+    memset(dig, '0', 13);
+    k = 13;
+  }
+  dig[k] = 0;
+  if (e >= -99 && e <= 99)
+    snprintf(m, sizeof m, "%s0.%sD%c%02d", neg ? "-" : "", dig, e < 0 ? '-' : '+', e < 0 ? -e : e);
+  else
+    snprintf(m, sizeof m, "%s0.%s%c%03d", neg ? "-" : "", dig, e < 0 ? '-' : '+', e < 0 ? -e : e);
+  snprintf(b, 32, "%21s", m);
+}
+
+/* ODEPACK XERRWD: the message, then the integer and real values it names */
+static void nm_lso_xerr(const char *msg, int ni, int i1, int nr, double r1, double r2) {
+  char a[32], b[32];
+  fflush(stdout);
+  printf(" %s\n", msg);
+  if (ni == 1) printf("      In above message,  I1 =%10d\n", i1);
+  if (nr == 1) {
+    nm_lso_dfmt(a, r1);
+    printf("      In above message,  R1 =%s\n", a);
+  } else if (nr == 2) {
+    nm_lso_dfmt(a, r1);
+    nm_lso_dfmt(b, r2);
+    printf("      In above,  R1 =%s   R2 =%s\n", a, b);
+  }
+}
+
+static int nm_lso_call(NmLso *s, double *t, double tout, double *y) {
+  oc_idx n = s->n, i;
+  double tolsf;
+  if (s->istate == 1) {
+    double h0 = s->h0user, tdist, w0, tol, sum, rh;
+    s->jstart = 0;
+    if (s->miter > 0) s->srur = sqrt(s->uround);
+    s->ccmax = 0.3;
+    s->maxcor = 3;
+    s->msbp = 20;
+    s->mxncf = 10;
+    s->nst = s->nje = s->nslast = s->nqu = 0;
+    s->nfe = 0;
+    s->hu = 0;
+    s->tn = *t;
+    nm_lso_f(s, *t, y, &LSO_YH(s, 1, 2));
+    for (i = 0; i < n; i++) s->yh[i] = y[i];
+    s->nq = 1;
+    s->h = 1.0;
+    nm_lso_ewset(s, s->yh);
+    for (i = 0; i < n; i++) {
+      if (s->ewt[i] <= 0) return -3;
+      s->ewt[i] = 1.0 / s->ewt[i];
+    }
+    if (h0 == 0) {
+      tdist = fabs(tout - *t);
+      w0 = fmax(fabs(*t), fabs(tout));
+      if (tdist < 2.0 * s->uround * w0) return -3;
+      tol = s->rtol;
+      if (!(tol > 0)) {
+        double atoli = s->atol[0];
+        for (i = 0; i < n; i++) {
+          double ayi;
+          if (s->nat > 1) atoli = s->atol[i];
+          ayi = fabs(y[i]);
+          if (ayi != 0) tol = fmax(tol, atoli / ayi);
+        }
+      }
+      tol = fmax(tol, 100.0 * s->uround);
+      tol = fmin(tol, 0.001);
+      sum = nm_lso_vnorm(n, &LSO_YH(s, 1, 2), s->ewt);
+      sum = 1.0 / (tol * w0 * w0) + tol * sum * sum;
+      h0 = 1.0 / sqrt(sum);
+      h0 = fmin(h0, tdist);
+      h0 = copysign(h0, tout - *t);
+    }
+    rh = fabs(h0) * s->hmxi;
+    if (rh > 1.0) h0 = h0 / rh;
+    s->h = h0;
+    for (i = 1; i <= n; i++) LSO_YH(s, i, 2) = h0 * LSO_YH(s, i, 2);
+    s->istate = 2;
+    goto L270;
+  }
+  s->nslast = s->nst;
+  if ((s->tn - tout) * s->h >= 0) {
+    nm_lso_intdy(s, tout, y);
+    *t = tout;
+    return 2;
+  }
+L250:
+  if (s->nst - s->nslast >= s->mxstep) goto L500;
+  nm_lso_ewset(s, s->yh);
+  for (i = 0; i < n; i++) {
+    if (s->ewt[i] <= 0) goto L510;
+    s->ewt[i] = 1.0 / s->ewt[i];
+  }
+L270:
+  tolsf = s->uround * nm_lso_vnorm(n, s->yh, s->ewt);
+  if (tolsf > 1.0) {
+    tolsf *= 2.0;
+    if (s->nst == 0) return -3;
+    goto L520;
+  }
+  if (s->tn + s->h == s->tn) {
+    s->nhnil++;
+    if (s->nhnil <= 10) {
+      nm_lso_xerr("DLSODE-  Warning..internal T (=R1) and H (=R2) are", 0, 0, 0, 0, 0);
+      nm_lso_xerr("      such that in the machine, T + H = T on the next step  ", 0, 0, 0, 0, 0);
+      nm_lso_xerr("      (H = step size). Solver will continue anyway", 0, 0, 2, s->tn, s->h);
+      if (s->nhnil == 10) {
+        nm_lso_xerr("DLSODE-  Above warning has been issued I1 times.  ", 0, 0, 0, 0, 0);
+        nm_lso_xerr("      It will not be issued again for this problem", 1, 10, 0, 0, 0);
+      }
+    }
+  }
+  nm_lso_stode(s, y);
+  if (s->kflag == -1) goto L530;
+  if (s->kflag < -1) goto L540;
+  if ((s->tn - tout) * s->h < 0) goto L250;
+  nm_lso_intdy(s, tout, y);
+  *t = tout;
+  return 2;
+L500:
+  nm_lso_xerr("DLSODE-  At current T (=R1), MXSTEP (=I1) steps   ", 0, 0, 0, 0, 0);
+  nm_lso_xerr("      taken on this call before reaching TOUT     ", 1, s->mxstep, 1, s->tn, 0);
+  s->istate = -1;
+  goto L580;
+L510:
+  nm_lso_xerr("DLSODE-  At T (=R1), EWT(I1) has become R2 .le. 0.", 1, (int)i + 1, 2, s->tn, s->ewt[i]);
+  s->istate = -6;
+  goto L580;
+L520:
+  nm_lso_xerr("DLSODE-  At T (=R1), too much accuracy requested  ", 0, 0, 0, 0, 0);
+  nm_lso_xerr("      for precision of machine..  see TOLSF (=R2) ", 0, 0, 2, s->tn, tolsf);
+  s->istate = -2;
+  goto L580;
+L530:
+  nm_lso_xerr("DLSODE-  At T(=R1) and step size H(=R2), the error", 0, 0, 0, 0, 0);
+  nm_lso_xerr("      test failed repeatedly or with ABS(H) = HMIN", 0, 0, 2, s->tn, s->h);
+  s->istate = -4;
+  goto L580;
+L540:
+  nm_lso_xerr("DLSODE-  At T (=R1) and step size H (=R2), the    ", 0, 0, 0, 0, 0);
+  nm_lso_xerr("      corrector convergence failed repeatedly     ", 0, 0, 0, 0, 0);
+  nm_lso_xerr("      or with ABS(H) = HMIN   ", 0, 0, 2, s->tn, s->h);
+  s->istate = -5;
+L580:
+  for (i = 0; i < n; i++) y[i] = s->yh[i];
+  *t = s->tn;
+  return s->istate;
+}
+
+/* Octave's LSODE::error_message; t is the time the solver stopped at */
+static OV *nm_lso_msg(int istate, double t) {
+  char b[400];
+  switch (istate) {
+  case 2: return oc_str("successful exit");
+  case -1: snprintf(b, sizeof b, "excess work on this call (t = %g; perhaps wrong integration method)", t); break;
+  case -2: return oc_str("excess accuracy requested (tolerances too small)");
+  case -3: return oc_str("invalid input detected (see printed message)");
+  case -4: snprintf(b, sizeof b, "repeated error test failures (t = %g; check all inputs)", t); break;
+  case -5:
+    snprintf(b, sizeof b,
+             "repeated convergence failures (t = %g; perhaps bad Jacobian supplied or wrong choice of integration method "
+             "or tolerances)",
+             t);
+    break;
+  case -6:
+    snprintf(b, sizeof b,
+             "error weight became zero during problem. (t = %g; solution component i vanished, and ATOL or ATOL(i) = 0)",
+             t);
+    break;
+  default: return oc_str("unknown error state");
+  }
+  return oc_str(b);
+}
+
 OCB(lsode) {
   OC_BI_PROLOGUE;
-  OV *fh, *x0 = NULL, *tv;
-  int nt, fail, nsteps = 0;
-  double *tspan, *y0, rtol, hmax;
-  oc_idx n, i, k, nat;
+  OV *fh, *jfh = NULL, *x0, *tv, *X;
   NmOdeFn F;
-  NmSeries S;
-  OV *X;
+  NmLso S;
+  oc_idx n, i, k;
+  int nt, istate = 2;
+  double t, *y;
   if (nin < 3 || nin > 4) oc_error("Invalid call to lsode");
   nm_lso_init();
   x0 = in[1];
   tv = in[2];
-  if (in[0]->cls == OC_CELL && oc_numel(in[0]) >= 1) fh = nm_fn_arg(in[0]->cell[0], "lsode");
-  else fh = nm_fn_arg(in[0], "lsode");
+  if (in[0]->cls == OC_CELL && oc_numel(in[0]) >= 1) {
+    fh = nm_fn_arg(in[0]->cell[0], "lsode");
+    if (oc_numel(in[0]) >= 2) jfh = nm_fn_arg(in[0]->cell[1], "lsode");
+  } else
+    fh = nm_fn_arg(in[0], "lsode");
   if (x0->cls > OC_UINT64 || tv->cls > OC_UINT64) oc_error("lsode: initial state X_0 and time vector T must be numeric");
   n = oc_numel(x0);
   nt = (int)oc_numel(tv);
-  tspan = (double *)oc_malloc(sizeof(double) * (size_t)(nt > 1 ? nt : 2));
-  for (i = 0; i < nt; i++) tspan[i] = tv->re[i];
-  y0 = (double *)oc_malloc(sizeof(double) * (size_t)n);
-  for (i = 0; i < n; i++) y0[i] = x0->re[i];
   memset(&F, 0, sizeof F);
   F.fh = fh;
   F.n = n;
   F.swap = 1;
   F.name = "lsode";
-  rtol = nm_lso.rtol;
-  nat = nm_lso.natol;
-  if (nat != 1 && nat != n) nat = 1;
   memset(&S, 0, sizeof S);
+  S.F = &F;
+  S.jfh = jfh;
   S.n = n;
-  hmax = nt > 1 ? fabs(tspan[nt - 1] - tspan[0]) : 1;
-  if (nm_lso.hmax > 0) hmax = nm_lso.hmax;
-  if (nt < 2) {
-    nm_series_push(&S, tspan[0], y0);
-    fail = 0;
-  } else {
-    double *ts2 = tspan;
-    int nt2 = nt;
-    if (nt == 2) {
-      ts2 = (double *)oc_malloc(sizeof(double) * 3);
-      ts2[0] = tspan[0];
-      ts2[1] = tspan[1];
-      ts2[2] = tspan[1];
-      nt2 = 3;
+  S.meth = nm_lso.stiff ? 2 : 1;
+  S.miter = nm_lso.stiff ? (jfh ? 1 : 2) : 0;
+  S.maxord = nm_lso.stiff ? 5 : 12;
+  if (nm_lso.maxord > 0 && nm_lso.maxord < S.maxord) S.maxord = (int)nm_lso.maxord;
+  S.mxstep = nm_lso.steplimit > 0 ? (int)nm_lso.steplimit : 500;
+  S.rtol = nm_lso.rtol;
+  S.atol = nm_lso.atol;
+  S.nat = nm_lso.natol == n ? n : 1;
+  S.hmin = nm_lso.hmin > 0 ? nm_lso.hmin : 0;
+  S.hmxi = nm_lso.hmax > 0 ? 1.0 / nm_lso.hmax : 0;
+  S.h0user = nm_lso.hinit > 0 ? nm_lso.hinit : 0;
+  S.uround = DBL_EPSILON;
+  S.istate = 1;
+  S.yh = (double *)oc_calloc((size_t)(n * (S.maxord + 1)) + 1, sizeof(double));
+  S.ewt = (double *)oc_calloc((size_t)n + 1, sizeof(double));
+  S.savf = (double *)oc_calloc((size_t)n + 1, sizeof(double));
+  S.acor = (double *)oc_calloc((size_t)n + 1, sizeof(double));
+  S.ftem = S.acor; /* DPREPJ's FTEM is the ACOR array */
+  S.wm = (double *)oc_calloc((size_t)(n * n) + 1, sizeof(double));
+  S.ipvt = (oc_idx *)oc_calloc((size_t)n + 1, sizeof(oc_idx));
+  y = (double *)oc_malloc(sizeof(double) * (size_t)(n ? n : 1));
+  for (i = 0; i < n; i++) y[i] = x0->re[i];
+  X = oc_alloc(OC_DOUBLE, nt, n);
+  for (k = 0; k < n && nt > 0; k++) X->re[k * nt] = y[k];
+  t = nt > 0 ? tv->re[0] : 0;
+  for (i = 1; i < nt; i++) {
+    istate = nm_lso_call(&S, &t, tv->re[i], y);
+    if (istate < 0) { /* Octave returns an empty solution when integration fails */
+      oc_unref(X);
+      X = oc_alloc(OC_DOUBLE, 0, 0);
+      break;
     }
-    fail = nm_stiff_integrate(&F, ts2, nt2, y0, nm_lso.atol, nat, fmin(rtol, 1e-9) > 0 ? fmin(rtol, 1e-9) : rtol, nm_lso.hinit > 0 ? nm_lso.hinit : 0,
-                              hmax, (long)nm_lso.steplimit * 20, 0, &S, &nsteps);
-    if (ts2 != tspan) free(ts2);
+    for (k = 0; k < n; k++) X->re[i + k * nt] = y[k];
   }
-  X = oc_alloc(OC_DOUBLE, S.cnt, n);
-  for (i = 0; i < S.cnt; i++)
-    for (k = 0; k < n; k++) X->re[i + k * S.cnt] = S.x[k + i * n];
-  out[0] = X;
-  if (nout > 1) out[1] = oc_scalar(fail ? -1 : 2);
-  if (nout > 2) out[2] = oc_str(fail ? "excess work on this call (perhaps wrong integration method)" : "successful exit");
-  if (nout <= 1 && fail) oc_error("lsode: %s", "excess work on this call (perhaps wrong integration method)");
-  free(S.t); free(S.x); free(tspan); free(y0);
+  free(S.yh); free(S.ewt); free(S.savf); free(S.acor); free(S.wm); free(S.ipvt); free(y);
   oc_unref(fh);
+  oc_unref(jfh);
+  if (nout <= 1 && istate != 2) {
+    OV *m = nm_lso_msg(istate, t);
+    char *ms = oc_to_cstr(m);
+    oc_unref(X);
+    oc_unref(m);
+    oc_error("lsode: %s", ms);
+  }
+  out[0] = X;
+  if (nout > 1) out[1] = oc_scalar(istate);
+  if (nout > 2) out[2] = nm_lso_msg(istate, t);
 }
 
+/* ------------------------------------------------------------------ */
+/* Forge image package natives: __spatial_filtering__ and labelling    */
+/* ------------------------------------------------------------------ */
+
+static int nm_cmp_dbl_nanlast(const void *a, const void *b) {
+  double x = *(const double *)a, y = *(const double *)b;
+  if (isnan(x)) return isnan(y) ? 0 : 1;
+  if (isnan(y)) return -1;
+  return x < y ? -1 : x > y;
+}
+
+/* __spatial_filtering__ (A, DOMAIN, METHOD, S, ARG): local statistics of the (already padded) array A
+ * over the neighbourhood DOMAIN; the result is the "valid" part, size (A) - size (DOMAIN) + 1. */
+OCB(__spatial_filtering__) {
+  OV *A, *D, *S, *o;
+  oc_idx ad[OC_MAXDIMS], dd[OC_MAXDIMS], od[OC_MAXDIMS], st[OC_MAXDIMS], cnt[OC_MAXDIMS], ntot = 1, nd_dom, m = 0, i, k;
+  oc_idx *off;
+  double *sv, *vals;
+  int nd, na, ndd, method, ocls;
+  long nth = 1;
+  char *meth;
+  OC_BI_PROLOGUE;
+  if (nin != 5) oc_error("Invalid call to __spatial_filtering__");
+  A = in[0];
+  D = in[1];
+  S = in[3];
+  meth = oc_to_cstr(in[2]);
+  method = !strcmp(meth, "ordered") ? 0 : !strcmp(meth, "std") ? 1 : !strcmp(meth, "range") ? 2 : -1;
+  if (method < 0) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "__spatial_filtering__: unknown method '%s'", meth);
+    free(meth);
+    oc_error("%s", msg);
+  }
+  free(meth);
+  if (method == 0) nth = (long)oc_to_double(in[4], "__spatial_filtering__");
+  na = oc_get_dims(A, ad);
+  ndd = oc_get_dims(D, dd);
+  nd = na > ndd ? na : ndd;
+  for (k = 0; k < nd; k++) {
+    if (k >= na) ad[k] = 1;
+    if (k >= ndd) dd[k] = 1;
+    od[k] = ad[k] >= dd[k] ? ad[k] - dd[k] + 1 : 0;
+    st[k] = k ? st[k - 1] * ad[k - 1] : 1;
+    ntot *= od[k];
+  }
+  nd_dom = oc_numel(D);
+  off = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(nd_dom ? nd_dom : 1));
+  sv = (double *)oc_malloc(sizeof(double) * (size_t)(nd_dom ? nd_dom : 1));
+  vals = (double *)oc_malloc(sizeof(double) * (size_t)(nd_dom ? nd_dom : 1));
+  for (i = 0; i < nd_dom; i++) {
+    oc_idx rem = i, lin = 0;
+    if (D->re[i] == 0) continue;
+    for (k = 0; k < nd; k++) {
+      lin += (rem % dd[k]) * st[k];
+      rem /= dd[k];
+    }
+    off[m] = lin;
+    sv[m] = (S && oc_numel(S) == nd_dom) ? S->re[i] : 0;
+    m++;
+  }
+  ocls = method == 1 ? OC_DOUBLE : (int)A->cls;
+  o = oc_alloc_nd((oc_class)(ocls == OC_CHAR ? OC_DOUBLE : ocls), nd, od);
+  for (k = 0; k < nd; k++) cnt[k] = 0;
+  for (i = 0; i < ntot; i++) {
+    oc_idx base = 0, j;
+    double r = 0;
+    for (k = 0; k < nd; k++) base += cnt[k] * st[k];
+    for (j = 0; j < m; j++) vals[j] = A->re[base + off[j]] + sv[j];
+    if (m == 0) r = 0;
+    else if (method == 0) {
+      long q = nth < 1 ? 1 : (nth > (long)m ? (long)m : nth);
+      qsort(vals, (size_t)m, sizeof(double), nm_cmp_dbl_nanlast);
+      r = vals[q - 1];
+    } else if (method == 2) {
+      double lo = vals[0], hi = vals[0];
+      for (j = 1; j < m; j++) {
+        if (vals[j] < lo) lo = vals[j];
+        if (vals[j] > hi) hi = vals[j];
+      }
+      r = hi - lo;
+    } else {
+      double mean = 0, ss = 0;
+      for (j = 0; j < m; j++) mean += vals[j];
+      mean /= (double)m;
+      for (j = 0; j < m; j++) ss += (vals[j] - mean) * (vals[j] - mean);
+      r = m > 1 ? sqrt(ss / (double)(m - 1)) : 0;
+    }
+    o->re[i] = r;
+    for (k = 0; k < nd; k++) {
+      if (++cnt[k] < od[k]) break;
+      cnt[k] = 0;
+    }
+  }
+  free(off); free(sv); free(vals);
+  out[0] = o;
+}
+
+static oc_idx nm_uf_find(oc_idx *par, oc_idx x) {
+  while (par[x] != x) {
+    par[x] = par[par[x]];
+    x = par[x];
+  }
+  return x;
+}
+
+/* [L, NUM] = __octc_bwlabeln__ (BW, CONN): labels in column-major order of each object's first element.
+ * CONN: 4/8 (2-D), 6/18/26 (3-D), 0 = full connectivity, or a 3x3x... logical mask. */
+OCB(__octc_bwlabeln__) {
+  OV *bw = in[0], *L;
+  oc_idx dims[OC_MAXDIMS], st[OC_MAXDIMS], n, i, k, nlab = 0;
+  oc_idx *par, *lab, nbo[1024];
+  int nd, nn = 0, deltas[1024][OC_MAXDIMS];
+  OC_BI_PROLOGUE;
+  nd = oc_get_dims(bw, dims);
+  n = oc_numel(bw);
+  for (k = 0; k < nd; k++) st[k] = k ? st[k - 1] * dims[k - 1] : 1;
+  {
+    /* neighbour deltas that come earlier in column-major scan order */
+    oc_idx tot = 1, e;
+    int conn = 0, ismask = 0;
+    OV *mask = nin > 1 ? in[1] : NULL;
+    if (mask && oc_numel(mask) > 1) ismask = 1;
+    else if (mask) conn = (int)oc_to_double(mask, "bwlabeln");
+    if (nd > 9) oc_error("bwlabeln: too many dimensions");
+    for (k = 0; k < nd; k++) tot *= 3;
+    for (e = 0; e < tot; e++) {
+      int d[OC_MAXDIMS], nz = 0, before = 0;
+      oc_idx rem = e;
+      for (k = 0; k < nd; k++) {
+        d[k] = (int)(rem % 3) - 1;
+        rem /= 3;
+        if (d[k]) nz++;
+      }
+      if (!nz) continue;
+      for (k = nd - 1; k >= 0; k--)
+        if (d[k]) {
+          before = d[k] < 0;
+          break;
+        }
+      if (!before) continue;
+      if (ismask) {
+        if (oc_numel(mask) != tot || mask->re[e] == 0) continue;
+      } else if (conn == 4 || conn == 6) {
+        if (nz > 1) continue;
+      } else if (conn == 18) {
+        if (nz > 2) continue;
+      } else if (conn != 0 && conn != 8 && conn != 26) {
+        oc_error("bwlabeln: unsupported connectivity %d", conn);
+      }
+      for (k = 0; k < nd; k++) deltas[nn][k] = d[k];
+      nbo[nn] = 0;
+      for (k = 0; k < nd; k++) nbo[nn] += d[k] * st[k];
+      nn++;
+    }
+  }
+  par = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n ? n : 1));
+  lab = (oc_idx *)oc_calloc((size_t)(n ? n : 1), sizeof(oc_idx));
+  for (i = 0; i < n; i++) par[i] = i;
+  {
+    oc_idx sub[OC_MAXDIMS];
+    for (k = 0; k < nd; k++) sub[k] = 0;
+    for (i = 0; i < n; i++) {
+      if (bw->re[i] != 0) {
+        int j;
+        for (j = 0; j < nn; j++) {
+          int ok = 1;
+          for (k = 0; k < nd && ok; k++) {
+            oc_idx s2 = sub[k] + deltas[j][k];
+            if (s2 < 0 || s2 >= dims[k]) ok = 0;
+          }
+          if (ok && bw->re[i + nbo[j]] != 0) {
+            oc_idx a = nm_uf_find(par, i), b = nm_uf_find(par, i + nbo[j]);
+            if (a != b) par[a > b ? a : b] = a < b ? a : b;
+          }
+        }
+      }
+      for (k = 0; k < nd; k++) {
+        if (++sub[k] < dims[k]) break;
+        sub[k] = 0;
+      }
+    }
+  }
+  L = oc_alloc_nd(OC_DOUBLE, nd, dims);
+  for (i = 0; i < n; i++) {
+    oc_idx r;
+    if (bw->re[i] == 0) continue;
+    r = nm_uf_find(par, i);
+    if (!lab[r]) lab[r] = ++nlab;
+    L->re[i] = (double)lab[r];
+  }
+  free(par);
+  free(lab);
+  out[0] = L;
+  if (nout > 1) out[1] = oc_scalar((double)nlab);
+}

@@ -1,0 +1,27 @@
+1.0000000000 0.0000000000
+-0.0000000484 -0.9999998234
+-0.9999995073 0.0000000932
+0.0000001380 0.9999991912
+0.9999988751 -0.0000001828
+2 successful exit
+1.00000000e+00 0.00000000e+00 0.00000000e+00
+9.85172114e-01 3.38639538e-05 1.47940220e-02
+7.15827089e-01 9.18553573e-06 2.84163726e-01
+3.89833801e-02 1.62176845e-07 9.61016458e-01
+1
+0.0000000000 1.0000000000
+0.8414709765 0.5403022691
+0.9092973892 -0.4161468424
+ DLSODE-  At current T (=R1), MXSTEP (=I1) steps   
+       taken on this call before reaching TOUT     
+      In above message,  I1 =         5
+      In above message,  R1 =  0.8878629860145D-02
+   0   0
+-1
+excess work on this call (t = 0.00887863; perhaps wrong integration method)
+ DLSODE-  At current T (=R1), MXSTEP (=I1) steps   
+       taken on this call before reaching TOUT     
+      In above message,  I1 =         5
+      In above message,  R1 =  0.8878629860145D-02
+lsode: excess work on this call (t = 0.00887863; perhaps wrong integration method)
+0.3678794448
