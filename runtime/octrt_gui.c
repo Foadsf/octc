@@ -36,6 +36,10 @@
 #include "gui/gui_draw.c"
 #include "gui/gui_core.c"
 #include "gui/gui_plot.c"
+#include "gui/gui_3d.c"
+#include "gui/gui_3dapi.c"
+#include "gui/gui_contour.c"
+#include "gui/gui_table.c"
 #include "gui/gui_dialogs.c"
 
 #else
