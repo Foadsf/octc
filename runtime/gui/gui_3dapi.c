@@ -311,7 +311,7 @@ OCB(plot3) {
       xs = (OV **)oc_malloc(sizeof(OV *) * (size_t)n);
       ys = (OV **)oc_malloc(sizeof(OV *) * (size_t)n);
       for (j = 0; j < n; j++) {
-        OV *xc = oc_alloc(OC_DOUBLE, m, 1), *yc = oc_alloc(OC_DOUBLE, m, 1), *zc = oc_alloc(OC_DOUBLE, m, 1);
+        OV *xc = oc_alloc(OC_DOUBLE, 1, m), *yc = oc_alloc(OC_DOUBLE, 1, m), *zc = oc_alloc(OC_DOUBLE, 1, m);
         gui_obj *ln;
         double rgb[3];
         char ls[4];
@@ -1194,12 +1194,39 @@ OCB(colorbar) {
 
 /* ================================================================== xline / yline */
 
+/* push an xline/yline group's Value, Color, LineStyle and LineWidth into its line child */
+static void gui_constline_sync(gui_obj *gp) {
+  int yl = gui_is(gp, "__constline__", "y"), i;
+  double v = gui_num(gp, "Value", 0), l[2];
+  for (i = 0; i < gp->nkids; i++) {
+    gui_obj *ln = gp->kids[i];
+    OV *c;
+    if (!ln->alive || ln->type != GT_LINE) continue;
+    gui_axis_lim(gp->parent, yl ? 0 : 1, l);
+    if (yl) {
+      double yd[2];
+      yd[0] = yd[1] = v;
+      gui_put(ln, "XData", gui_vecv(2, l));
+      gui_put(ln, "YData", gui_vecv(2, yd));
+    } else {
+      double xd[2];
+      xd[0] = xd[1] = v;
+      gui_put(ln, "XData", gui_vecv(2, xd));
+      gui_put(ln, "YData", gui_vecv(2, l));
+    }
+    if ((c = gui_get(gp, "Color")) != NULL) gui_put(ln, "Color", oc_ref(c));
+    if ((c = gui_get(gp, "LineStyle")) != NULL) gui_put(ln, "LineStyle", oc_ref(c));
+    if ((c = gui_get(gp, "LineWidth")) != NULL) gui_put(ln, "LineWidth", oc_ref(c));
+    gui_dirty(ln);
+  }
+}
+
 static void g3a_constline(int nin, OV **in, int nout, OV **out, int yline) {
   int k = 0, i, n, hold;
   gui_obj *ax = gui_target_axes(nin, in, &k);
   OV *v;
   OV *hs;
-  char spec[32] = "";
+  char spec[32] = "", label[256] = "";
   const char *fname = yline ? "yline" : "xline";
   if (k >= nin) oc_error("Invalid call to %s", fname);
   if (in[k]->cls == OC_CHAR || !oc_hasdata_cls(in[k]->cls) || in[k]->cplx)
@@ -1226,43 +1253,52 @@ static void g3a_constline(int nin, OV **in, int nout, OV **out, int yline) {
     }
     free(s);
   }
-  /* the line spans the axes: use the current limits at creation (Octave uses ±Inf style constant lines) */
+    /* the line spans the axes: the painter uses the current limits (Octave uses +-Inf style constant lines) */
+  if (k < nin && in[k]->cls == OC_CHAR && ((nin - k) & 1)) { /* positional label */
+    char *s = oc_to_cstr(in[k]);
+    snprintf(label, sizeof label, "%s", s);
+    free(s);
+    k++;
+  }
   hs = oc_alloc(OC_DOUBLE, n, 1);
   for (i = 0; i < n; i++) {
-    double a, b, xd[2], yd[2], rgb[3] = {0, 0.447, 0.741};
-    gui_obj *ln;
-    char ls[4];
+    double xd[2], yd[2], rgb[3] = {0, 0, 0};
+    gui_obj *gp, *ln;
+    char ls[4] = "-";
     int mk = 0, hc = 0;
     if (!isfinite(v->re[i])) continue;
+    gp = gui_new(GT_HGGROUP, ax);
+    gui_put(gp, "Value", oc_scalar(v->re[i]));
+    gui_put(gp, "Label", oc_str(label));
+    gui_put(gp, "LabelHorizontalAlignment", oc_str(yline ? "right" : "right"));
+    gui_put(gp, "LabelVerticalAlignment", oc_str("top"));
+    if (spec[0]) gui_linespec(spec, ls, &mk, rgb, &hc);
+    if (!ls[0]) snprintf(ls, sizeof ls, "-");
+    gui_put(gp, "LineStyle", oc_str(ls));
+    gui_put(gp, "LineWidth", oc_scalar(0.5));
+    gui_put(gp, "Color", gui_rgbv(rgb[0], rgb[1], rgb[2]));
+    gui_put(gp, "__constline__", oc_str(yline ? "y" : "x"));
+    ln = gui_new(GT_LINE, gp);
     gui_axis_lim(ax, yline ? 0 : 1, xd);
-    a = xd[0];
-    b = xd[1];
-    ln = gui_new(GT_LINE, ax);
     if (yline) {
-      xd[0] = a;
-      xd[1] = b;
       yd[0] = yd[1] = v->re[i];
+      gui_put(ln, "XData", gui_vecv(2, xd));
+      gui_put(ln, "YData", gui_vecv(2, yd));
     } else {
-      yd[0] = a;
-      yd[1] = b;
+      yd[0] = xd[0];
+      yd[1] = xd[1];
       xd[0] = xd[1] = v->re[i];
+      gui_put(ln, "XData", gui_vecv(2, xd));
+      gui_put(ln, "YData", gui_vecv(2, yd));
     }
-    gui_put(ln, "XData", gui_vecv(2, xd));
-    gui_put(ln, "YData", gui_vecv(2, yd));
-    gui_put(ln, "Color", gui_rgbv(0.15, 0.15, 0.15));
     gui_put(ln, "__constline__", oc_str(yline ? "y" : "x"));
-    if (spec[0] && gui_linespec(spec, ls, &mk, rgb, &hc)) {
-      if (hc) gui_put(ln, "Color", gui_rgbv(rgb[0], rgb[1], rgb[2]));
-      if (ls[0]) gui_put(ln, "LineStyle", oc_str(ls));
-    } else
-      gui_put(ln, "LineStyle", oc_str("-"));
-    hs->re[i] = ln->h;
+    gui_constline_sync(gp);
+    hs->re[i] = gp->h;
   }
-  gui_set_pairs_no_parent(gui_from_handle(hs->re[0]), nin - k, in + k, fname);
+  if (hs->re[0] > 0) gui_set_pairs_no_parent(gui_from_handle(hs->re[0]), nin - k, in + k, fname);
   gui_dirty(ax);
   if (nout > 0) out[0] = hs;
   else oc_unref(hs);
 }
-
 OCB(xline) { OC_BI_PROLOGUE; g3a_constline(nin, in, nout, out, 0); }
 OCB(yline) { OC_BI_PROLOGUE; g3a_constline(nin, in, nout, out, 1); }

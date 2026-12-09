@@ -198,6 +198,7 @@ static void gui_paint_uitable(gui_obj *t, gcv *cv, gui_obj *fig);
 static void gui_paint_colorbar(gui_obj *cb, gcv *cv);
 static int gui_table_event(gui_obj *fig, gui_obj *t, const gb_event *e); /* 1 if consumed */
 static void gui_table_init(gui_obj *t);
+static void gui_constline_sync(gui_obj *gp);
 static void gui_table_blur(gui_obj *fig, gui_obj *t);
 static void gui_table_changed(gui_obj *t, const char *canon);
 static void gui_table_extent(gui_obj *t, double *e4);

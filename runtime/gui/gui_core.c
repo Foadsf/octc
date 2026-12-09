@@ -1015,6 +1015,10 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     for (p = s; *p; p++) *p = (char)tolower((unsigned char)*p);
     nv = oc_str(s);
     free(s);
+  } else if (gui_ends_with(canon, "TickLabel") && v->cls == OC_CELL && v->r == 1 && v->c > 1) {
+    nv = oc_copy(v); /* Octave stores tick labels as a column cellstr */
+    nv->r = v->c;
+    nv->c = 1;
   } else
     nv = oc_ref(v);
 
@@ -1070,6 +1074,8 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     else if (gui_ieq(canon, "ZLim")) gui_put(o, "ZLimMode", oc_str("manual"));
     else if (gui_ieq(canon, "XTick")) gui_put(o, "XTickMode", oc_str("manual"));
     else if (gui_ieq(canon, "YTick")) gui_put(o, "YTickMode", oc_str("manual"));
+    else if (gui_ieq(canon, "ZTick")) gui_put(o, "ZTickMode", oc_str("manual"));
+    else if (gui_ieq(canon, "ZTickLabel")) gui_put(o, "ZTickLabelMode", oc_str("manual"));
     else if (gui_ieq(canon, "XTickLabel")) gui_put(o, "XTickLabelMode", oc_str("manual"));
     else if (gui_ieq(canon, "YTickLabel")) gui_put(o, "YTickLabelMode", oc_str("manual"));
     else if (gui_ieq(canon, "CLim")) gui_put(o, "CLimMode", oc_str("manual"));
@@ -1126,6 +1132,7 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     break;
   case GT_HGGROUP:
     if (gui_get(o, "LevelStep")) gui_contour_changed(o, canon);
+    else if (gui_get(o, "__constline__")) gui_constline_sync(o);
     break;
   case GT_UITABLE:
     gui_table_changed(o, canon);
@@ -2759,10 +2766,10 @@ OCB(axes) {
   int k = 0;
   gui_obj *p, *a;
   OC_BI_PROLOGUE;
-  if (nin == 1 && gui_is_handle_ov(in[0])) { /* axes(h): make current */
+  if (nin == 1 && gui_is_handle_ov(in[0]) && gui_from_handle(in[0]->re[0]) &&
+      gui_from_handle(in[0]->re[0])->type == GT_AXES) { /* axes(h): make current */
     gui_obj *ax = gui_from_handle(in[0]->re[0]);
     gui_obj *f = gui_figure_of(ax);
-    if (ax->type != GT_AXES) oc_error("axes: H must be a handle to an axes object");
     if (f) {
       gui_put(f, "CurrentAxes", oc_scalar(ax->h));
       gui_set_current_figure(f);
