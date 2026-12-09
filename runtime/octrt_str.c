@@ -444,6 +444,8 @@ OCB(struct) {
   OV *s;
   OC_BI_PROLOGUE;
   if (nin == 0) { out[0] = oc_struct_new(1, 1); return; }
+  if (nin == 1 && in[0]->cls == OC_STRUCT) { out[0] = oc_ref(in[0]); return; }
+  if (nin == 1 && in[0]->cls <= OC_UINT64 && in[0]->r == 0 && in[0]->c == 0) { out[0] = oc_struct_new(0, 0); return; }
   if (nin % 2) oc_error("struct: additional arguments must occur as \"field\", VALUE pairs");
   for (k = 0; k < nin; k += 2) {
     if (!sx_isstrrow(in[k])) oc_error("struct: additional arguments must occur as \"field\", VALUE pairs");

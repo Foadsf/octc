@@ -1611,6 +1611,10 @@ void oc_disp(OV *v) {
   oc_idx n = oc_numel(v), i, j;
   char buf[160];
   if (v->sp) { oc_sp_print(v, NULL, 1); return; }
+  if (n == 0 && v->cls <= OC_UINT64 && v->cls != OC_CHAR) {
+    printf("[](%s)\n", oc_dims_str(v));
+    return;
+  }
   switch (v->cls) {
   case OC_CHAR:
     if (n == 0) {
@@ -1755,15 +1759,20 @@ static int cr_pf_next(cr_pfdata *d, int want_str, double *val, char **str) {
   if (a->cls > OC_UINT64) {
     oc_error("printf: wrong type argument '%s'", a->cls == OC_CELL ? "cell array" : oc_class_name(a->cls));
   }
-  if (want_str && a->cls == OC_CHAR && d->ei == 0) {
-    *str = oc_to_cstr(a);
-    /* column-major order of a char matrix */
-    if (a->r > 1) {
-      oc_idx k, n = oc_numel(a);
-      for (k = 0; k < n; k++) (*str)[k] = (char)(int)a->re[k];
+  if (want_str) {
+    /* Octave printf_value_cache: %s takes the rest of a char value, or the
+       longest run of integers 0..255 of a numeric value, as one string */
+    oc_idx k, n = oc_numel(a), e = d->ei;
+    if (a->cls != OC_CHAR)
+      while (e < n && a->re[e] == floor(a->re[e]) && a->re[e] >= 0 && a->re[e] <= 255) e++;
+    else e = n;
+    if (e > d->ei) {
+      *str = (char *)oc_malloc((size_t)(e - d->ei) + 1);
+      for (k = d->ei; k < e; k++) (*str)[k - d->ei] = (char)(int)a->re[k]; /* column-major */
+      (*str)[e - d->ei] = 0;
+      d->ei = e;
+      return 2;
     }
-    d->ei = oc_numel(a);
-    return 2;
   }
   *val = a->re[d->ei++];
   *str = NULL;
@@ -1956,6 +1965,8 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
               snprintf(spec, sizeof(spec), "%%%s*s", flags);
               snprintf(out, sizeof(out), spec, width, cs);
               cr_bputs(&b, out);
+            } else if (conv == 's') {
+              /* Octave 11 prints nothing for a %s value that is not a character code */
             } else {
               char spec[32], out[256];
               snprintf(spec, sizeof(spec), "%%%s*.*g", flags);
