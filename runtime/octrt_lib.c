@@ -7043,8 +7043,37 @@ OCB(integral) {
 /* ------------------------------------------------------------------ */
 /* FFT                                                                 */
 /* ------------------------------------------------------------------ */
+/* cached tables of cos/sin(2*pi*k/n), k = 0..n-1 (oc_twiddle reduces k/n,
+   so tw_n[k*(n/len)] is bit-identical to oc_twiddle(k, len)) */
+#define LB_TWC 8
+static struct { oc_idx n; double *c, *s; unsigned long use; } lb_twc[LB_TWC];
+static unsigned long lb_twclock = 0;
+static void lb_twtab(oc_idx n, const double **c, const double **s) {
+  int i, victim = 0;
+  oc_idx k;
+  for (i = 0; i < LB_TWC; i++)
+    if (lb_twc[i].n == n && lb_twc[i].c) {
+      lb_twc[i].use = ++lb_twclock;
+      *c = lb_twc[i].c;
+      *s = lb_twc[i].s;
+      return;
+    }
+  for (i = 1; i < LB_TWC; i++)
+    if (lb_twc[i].use < lb_twc[victim].use) victim = i;
+  free(lb_twc[victim].c);
+  free(lb_twc[victim].s);
+  lb_twc[victim].c = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  lb_twc[victim].s = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  for (k = 0; k < n; k++) oc_twiddle(k, n, &lb_twc[victim].c[k], &lb_twc[victim].s[k]);
+  lb_twc[victim].n = n;
+  lb_twc[victim].use = ++lb_twclock;
+  *c = lb_twc[victim].c;
+  *s = lb_twc[victim].s;
+}
+
 static void lb_fft_pow2(double *re, double *im, oc_idx n, int inv) {
   oc_idx i, j, k, len;
+  const double *tc, *ts;
   for (i = 1, j = 0; i < n; i++) {
     oc_idx bit = n >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
@@ -7054,16 +7083,14 @@ static void lb_fft_pow2(double *re, double *im, oc_idx n, int inv) {
       t = im[i]; im[i] = im[j]; im[j] = t;
     }
   }
+  if (n < 2) return;
+  lb_twtab(n, &tc, &ts);
   for (len = 2; len <= n; len <<= 1) {
-    double *twr = (double *)oc_malloc(sizeof(double) * (size_t)(len / 2)), *twi = (double *)oc_malloc(sizeof(double) * (size_t)(len / 2));
-    for (k = 0; k < len / 2; k++) {
-      oc_twiddle(k, len, &twr[k], &twi[k]);
-      if (!inv) twi[k] = -twi[k];
-    }
+    oc_idx step = n / len, h = len / 2;
     for (i = 0; i < n; i += len) {
-      for (k = 0; k < len / 2; k++) {
-        double wr = twr[k], wi = twi[k];
-        oc_idx p = i + k, q = i + k + len / 2;
+      for (k = 0; k < h; k++) {
+        double wr = tc[k * step], wi = inv ? ts[k * step] : -ts[k * step];
+        oc_idx p = i + k, q = i + k + h;
         double xr = re[q] * wr - im[q] * wi, xi = re[q] * wi + im[q] * wr;
         re[q] = re[p] - xr;
         im[q] = im[p] - xi;
@@ -7071,8 +7098,134 @@ static void lb_fft_pow2(double *re, double *im, oc_idx n, int inv) {
         im[p] += xi;
       }
     }
-    free(twr);
-    free(twi);
+  }
+}
+
+/* mixed-radix decimation in time (generic butterflies), out of place */
+static void lb_fft_mr(double *or_, double *oi, const double *ir, const double *ii, oc_idx fstride, const oc_idx *fac,
+                      const double *tc, const double *ts, oc_idx N, int inv, double *scr, double *sci) {
+  oc_idx p = fac[0], m = fac[1], q, u, k;
+  if (m == 1) {
+    for (q = 0; q < p; q++) {
+      or_[q] = ir[q * fstride];
+      oi[q] = ii[q * fstride];
+    }
+  } else {
+    for (q = 0; q < p; q++) lb_fft_mr(or_ + q * m, oi + q * m, ir + q * fstride, ii + q * fstride, fstride * p, fac + 2, tc, ts, N, inv, scr, sci);
+  }
+#define LB_TW(j, wr, wi) do { oc_idx tj_ = (j); wr = tc[tj_]; wi = inv ? ts[tj_] : -ts[tj_]; } while (0)
+#define LB_CMUL(ar, ai, br, bi, cr, ci) do { double tr_ = (ar) * (br) - (ai) * (bi); ci = (ar) * (bi) + (ai) * (br); cr = tr_; } while (0)
+  if (p == 2) {
+    for (u = 0; u < m; u++) {
+      double wr, wi, xr, xi;
+      LB_TW(u * fstride, wr, wi);
+      LB_CMUL(or_[u + m], oi[u + m], wr, wi, xr, xi);
+      or_[u + m] = or_[u] - xr;
+      oi[u + m] = oi[u] - xi;
+      or_[u] += xr;
+      oi[u] += xi;
+    }
+    return;
+  }
+  if (p == 3) {
+    double er, ei;
+    LB_TW(fstride * m, er, ei);
+    for (u = 0; u < m; u++) {
+      double w1r, w1i, w2r, w2i, s1r, s1i, s2r, s2i, s3r, s3i, s0r, s0i, f1r, f1i;
+      LB_TW(u * fstride, w1r, w1i);
+      LB_TW(2 * u * fstride, w2r, w2i);
+      LB_CMUL(or_[u + m], oi[u + m], w1r, w1i, s1r, s1i);
+      LB_CMUL(or_[u + 2 * m], oi[u + 2 * m], w2r, w2i, s2r, s2i);
+      s3r = s1r + s2r; s3i = s1i + s2i;
+      s0r = (s1r - s2r) * ei; s0i = (s1i - s2i) * ei;
+      f1r = or_[u] - s3r * 0.5; f1i = oi[u] - s3i * 0.5;
+      or_[u] += s3r; oi[u] += s3i;
+      or_[u + 2 * m] = f1r + s0i; oi[u + 2 * m] = f1i - s0r;
+      or_[u + m] = f1r - s0i; oi[u + m] = f1i + s0r;
+    }
+    return;
+  }
+  if (p == 4) {
+    for (u = 0; u < m; u++) {
+      double w1r, w1i, w2r, w2i, w3r, w3i, a0r, a0i, a1r, a1i, a2r, a2i, s3r, s3i, s4r, s4i, s5r, s5i;
+      LB_TW(u * fstride, w1r, w1i);
+      LB_TW(2 * u * fstride, w2r, w2i);
+      LB_TW(3 * u * fstride, w3r, w3i);
+      LB_CMUL(or_[u + m], oi[u + m], w1r, w1i, a0r, a0i);
+      LB_CMUL(or_[u + 2 * m], oi[u + 2 * m], w2r, w2i, a1r, a1i);
+      LB_CMUL(or_[u + 3 * m], oi[u + 3 * m], w3r, w3i, a2r, a2i);
+      s5r = or_[u] - a1r; s5i = oi[u] - a1i;
+      or_[u] += a1r; oi[u] += a1i;
+      s3r = a0r + a2r; s3i = a0i + a2i;
+      s4r = a0r - a2r; s4i = a0i - a2i;
+      or_[u + 2 * m] = or_[u] - s3r; oi[u + 2 * m] = oi[u] - s3i;
+      or_[u] += s3r; oi[u] += s3i;
+      if (inv) {
+        or_[u + m] = s5r - s4i; oi[u + m] = s5i + s4r;
+        or_[u + 3 * m] = s5r + s4i; oi[u + 3 * m] = s5i - s4r;
+      } else {
+        or_[u + m] = s5r + s4i; oi[u + m] = s5i - s4r;
+        or_[u + 3 * m] = s5r - s4i; oi[u + 3 * m] = s5i + s4r;
+      }
+    }
+    return;
+  }
+  if (p == 5) {
+    double yar, yai, ybr, ybi;
+    LB_TW(fstride * m, yar, yai);
+    LB_TW(2 * fstride * m, ybr, ybi);
+    for (u = 0; u < m; u++) {
+      double w1r, w1i, w2r, w2i, w3r, w3i, w4r, w4i, s0r, s0i, s1r, s1i, s2r, s2i, s3r, s3i, s4r, s4i;
+      double s5r, s5i, s6r, s6i, s7r, s7i, s8r, s8i, s9r, s9i, s10r, s10i, s11r, s11i, s12r, s12i;
+      LB_TW(u * fstride, w1r, w1i);
+      LB_TW(2 * u * fstride, w2r, w2i);
+      LB_TW(3 * u * fstride, w3r, w3i);
+      LB_TW(4 * u * fstride, w4r, w4i);
+      s0r = or_[u]; s0i = oi[u];
+      LB_CMUL(or_[u + m], oi[u + m], w1r, w1i, s1r, s1i);
+      LB_CMUL(or_[u + 2 * m], oi[u + 2 * m], w2r, w2i, s2r, s2i);
+      LB_CMUL(or_[u + 3 * m], oi[u + 3 * m], w3r, w3i, s3r, s3i);
+      LB_CMUL(or_[u + 4 * m], oi[u + 4 * m], w4r, w4i, s4r, s4i);
+      s7r = s1r + s4r; s7i = s1i + s4i;
+      s10r = s1r - s4r; s10i = s1i - s4i;
+      s8r = s2r + s3r; s8i = s2i + s3i;
+      s9r = s2r - s3r; s9i = s2i - s3i;
+      or_[u] = s0r + s7r + s8r; oi[u] = s0i + s7i + s8i;
+      s5r = s0r + s7r * yar + s8r * ybr; s5i = s0i + s7i * yar + s8i * ybr;
+      s6r = s10i * yai + s9i * ybi; s6i = -(s10r * yai + s9r * ybi);
+      or_[u + m] = s5r - s6r; oi[u + m] = s5i - s6i;
+      or_[u + 4 * m] = s5r + s6r; oi[u + 4 * m] = s5i + s6i;
+      s11r = s0r + s7r * ybr + s8r * yar; s11i = s0i + s7i * ybr + s8i * yar;
+      s12r = -s10i * ybi + s9i * yai; s12i = s10r * ybi - s9r * yai;
+      or_[u + 2 * m] = s11r + s12r; oi[u + 2 * m] = s11i + s12i;
+      or_[u + 3 * m] = s11r - s12r; oi[u + 3 * m] = s11i - s12i;
+    }
+    return;
+  }
+#undef LB_TW
+#undef LB_CMUL
+  for (u = 0; u < m; u++) {
+    k = u;
+    for (q = 0; q < p; q++, k += m) {
+      scr[q] = or_[k];
+      sci[q] = oi[k];
+    }
+    k = u;
+    for (q = 0; q < p; q++, k += m) {
+      oc_idx tw = 0, j;
+      double sr = scr[0], si = sci[0];
+      for (j = 1; j < p; j++) {
+        double wr, wi;
+        tw += fstride * k;
+        if (tw >= N) tw -= N;
+        wr = tc[tw];
+        wi = inv ? ts[tw] : -ts[tw];
+        sr += scr[j] * wr - sci[j] * wi;
+        si += scr[j] * wi + sci[j] * wr;
+      }
+      or_[k] = sr;
+      oi[k] = si;
+    }
   }
 }
 
@@ -7106,7 +7259,36 @@ static void lb_fft_any(double *re, double *im, oc_idx n, int inv) {
     free(oi);
     return;
   }
-  /* Bluestein */
+  {
+    /* factor n; mixed radix when every prime factor is small */
+    oc_idx fac[128], rest = n, pmax = 1;
+    int nf = 0;
+    while (rest % 4 == 0 && nf < 60) { fac[2 * nf] = 4; rest /= 4; nf++; }
+    while (rest % 2 == 0 && nf < 60) { fac[2 * nf] = 2; rest /= 2; nf++; }
+    for (k = 3; k * k <= rest && nf < 60; k += 2)
+      while (rest % k == 0 && nf < 60) { fac[2 * nf] = k; rest /= k; nf++; }
+    if (rest > 1 && nf < 60) { fac[2 * nf] = rest; nf++; }
+    for (j = 0; j < nf; j++)
+      if (fac[2 * j] > pmax) pmax = fac[2 * j];
+    if (pmax <= 64) {
+      const double *tc, *ts;
+      double *or_ = (double *)oc_malloc((size_t)n * sizeof(double)), *oi = (double *)oc_malloc((size_t)n * sizeof(double));
+      double scr[64], sci[64];
+      oc_idx rem = n;
+      for (j = 0; j < nf; j++) {
+        rem /= fac[2 * j];
+        fac[2 * j + 1] = rem;
+      }
+      lb_twtab(n, &tc, &ts);
+      lb_fft_mr(or_, oi, re, im, 1, fac, tc, ts, n, inv, scr, sci);
+      memcpy(re, or_, (size_t)n * sizeof(double));
+      memcpy(im, oi, (size_t)n * sizeof(double));
+      free(or_);
+      free(oi);
+      return;
+    }
+  }
+  /* Bluestein for lengths with a large prime factor */
   m = 1;
   while (m < 2 * n - 1) m <<= 1;
   {

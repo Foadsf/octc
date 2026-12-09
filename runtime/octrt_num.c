@@ -2662,17 +2662,37 @@ OCB(lookup) {
   ny = oc_numel(y);
   ndy = nm_shape(y, xd, 2);
   o = nm_alloc_dims(opt_b ? OC_LOGICAL : OC_DOUBLE, ndy, xd);
+  {
+  const double *t = tab->re;
+  oc_idx last = 0;
+#define NM_LESS(v, e) (desc ? ((v) > (e)) : ((v) < (e)))
   for (i = 0; i < ny; i++) {
     double v = y->re[i];
     oc_idx lo = 0, hi = n, idx;
+    /* partition point of the monotone predicate v < t[k]; galloping from the
+       previous answer makes sorted queries O(1) amortised, as Octave's lookup */
+    if (v == v && n > 0) {
+      if (last > 0 && NM_LESS(v, t[last - 1])) {
+        oc_idx step = 1;
+        hi = last - 1;
+        while (hi - step >= 0 && NM_LESS(v, t[hi - step])) { hi -= step; step <<= 1; }
+        lo = hi - step >= 0 ? hi - step + 1 : 0;
+      } else if (last < n && !NM_LESS(v, t[last])) {
+        oc_idx step = 1;
+        lo = last + 1;
+        while (lo + step - 1 < n && !NM_LESS(v, t[lo + step - 1])) { lo += step; step <<= 1; }
+        hi = lo + step - 1 < n ? lo + step - 1 : n;
+      } else {
+        lo = hi = last;
+      }
+    }
     while (lo < hi) {
-      oc_idx mid = (lo + hi) / 2;
-      double e = tab->re[mid];
-      int less = desc ? (v > e) : (v < e);
-      if (less) hi = mid;
+      oc_idx mid = lo + (hi - lo) / 2;
+      if (NM_LESS(v, t[mid])) hi = mid;
       else lo = mid + 1;
     }
     idx = lo;
+    if (v == v) last = idx;
     if (opt_b) o->re[i] = (idx > 0 && tab->re[idx - 1] == v) ? 1 : 0;
     else if (opt_m) o->re[i] = (idx > 0 && tab->re[idx - 1] == v) ? (double)idx : 0;
     else {
@@ -2680,6 +2700,8 @@ OCB(lookup) {
       if (opt_r && idx == n && n > 1) idx = n - 1;
       o->re[i] = (double)idx;
     }
+  }
+#undef NM_LESS
   }
   out[0] = o;
 }

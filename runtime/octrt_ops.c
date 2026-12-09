@@ -1092,7 +1092,12 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
       }
     }
     res = op_alloc_like(x, rr, rc);
-    for (k = 0; k < ix.n; k++) op_copy_elem(res, k, x, op_ixat(&ix, k));
+    if (x->cls <= OC_UINT64 && !x->im && res->re) {
+      if (ix.colon) memcpy(res->re, x->re, sizeof(double) * (size_t)ix.n);
+      else
+        for (k = 0; k < ix.n; k++) res->re[k] = x->re[op_ixat(&ix, k)];
+    } else
+      for (k = 0; k < ix.n; k++) op_copy_elem(res, k, x, op_ixat(&ix, k));
     /* an N-D numeric index gives its shape to the result */
     if (!ix.colon && !ix.logical && rr == idx[0]->r && rc == idx[0]->c) oc_copy_dims(res, idx[0]);
     op_ix_free(&ix);
@@ -1106,10 +1111,19 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
     op_ix_make(idx[0], x->r, &ir, 0, 2, 0);
     op_ix_make(idx[1], x->c, &ic, 1, 2, 0);
     res = op_alloc_like(x, ir.n, ic.n);
-    for (j = 0; j < ic.n; j++) {
-      oc_idx cj = op_ixat(&ic, j) * x->r;
-      for (i = 0; i < ir.n; i++) op_copy_elem(res, i + j * ir.n, x, op_ixat(&ir, i) + cj);
-    }
+    if (x->cls <= OC_UINT64 && !x->im && res->re) {
+      for (j = 0; j < ic.n; j++) {
+        oc_idx cj = op_ixat(&ic, j) * x->r;
+        double *dp = res->re + j * ir.n;
+        if (ir.colon) memcpy(dp, x->re + cj, sizeof(double) * (size_t)ir.n);
+        else
+          for (i = 0; i < ir.n; i++) dp[i] = x->re[op_ixat(&ir, i) + cj];
+      }
+    } else
+      for (j = 0; j < ic.n; j++) {
+        oc_idx cj = op_ixat(&ic, j) * x->r;
+        for (i = 0; i < ir.n; i++) op_copy_elem(res, i + j * ir.n, x, op_ixat(&ir, i) + cj);
+      }
     op_ix_free(&ir);
     op_ix_free(&ic);
     if (res->im) oc_narrow(res);
@@ -1492,11 +1506,25 @@ static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
       for (k = 0; k < n; k++) op_ix_free(&ix[k]);
       oc_error_id("Octave:nonconformant-args", "=: nonconformant arguments (op1 is %s, op2 is %s)", a, oc_dims_str(rhs));
     }
-    for (t = 0; t < K; t++) {
-      oc_idx dst = 0;
-      for (k = 0; k < n; k++) dst += op_ixat(&ix[k], cnt[k]) * stride[k];
-      op_put_elem(base, dst, rhs, rn == 1 ? 0 : t);
-      for (k = 0; k < n && ++cnt[k] == ix[k].n; k++) cnt[k] = 0;
+    {
+      /* walk runs along the first subscript; numeric same-class real data is copied directly */
+      oc_idx n0 = ix[0].n, i;
+      int fast = base->cls <= OC_UINT64 && base->cls == rhs->cls && !base->im && !rhs->im;
+      for (t = 0; t < K; t += n0) {
+        oc_idx off = 0;
+        for (k = 1; k < n; k++) off += op_ixat(&ix[k], cnt[k]) * stride[k];
+        if (fast && ix[0].colon) {
+          if (rn == 1) {
+            double v = rhs->re[0], *dp = base->re + off;
+            for (i = 0; i < n0; i++) dp[i] = v;
+          } else memcpy(base->re + off, rhs->re + t, sizeof(double) * (size_t)n0);
+        } else if (fast) {
+          for (i = 0; i < n0; i++) base->re[off + op_ixat(&ix[0], i)] = rhs->re[rn == 1 ? 0 : t + i];
+        } else {
+          for (i = 0; i < n0; i++) op_put_elem(base, off + op_ixat(&ix[0], i), rhs, rn == 1 ? 0 : t + i);
+        }
+        for (k = 1; k < n && ++cnt[k] == ix[k].n; k++) cnt[k] = 0;
+      }
     }
     for (k = 0; k < n; k++) op_ix_free(&ix[k]);
   } else {
