@@ -1,0 +1,15 @@
+0
+1 1 0
+1 0 1
+1
+text
+   1   2   3
+42
+a b c nope
+addpref: preference d already exists in GROUP grp
+getpref: preference missing does not exist in GROUP grp
+cell 2
+0
+0 1
+2
+1

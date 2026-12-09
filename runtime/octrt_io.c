@@ -38,3 +38,4 @@
 #include "io_clip.c"
 #include "io_text.c"
 #include "io_json.c"
+#include "io_textscan.c"
