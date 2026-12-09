@@ -1651,9 +1651,35 @@ void FnGen::genMultiAssign(const StmtP &s) {
   int n = (int)s->lhs.size();
   beginScope();
   std::string o = uniq("o");
-  sc("OV *" + o + "[" + std::to_string(n) + "] = {0};");
-  ExprP r = s->e;
+  // targets such as varargout{1:n} or c{:} receive as many outputs as the index selects
+  std::vector<int> dynIdx;
+  std::vector<std::string> dynVal(n), dynCnt(n);
+  for (int i = 0; i < n; i++) {
+    const ExprP &l = s->lhs[i];
+    if (l && l->k == EK::Index && l->brk == '{' && !l->paren && l->args.size() == 1 && l->a->k == EK::Id &&
+        (l->args[0]->k == EK::Range || l->args[0]->k == EK::Colon))
+      dynIdx.push_back(i);
+  }
   std::string ns = std::to_string(n);
+  if (dynIdx.empty()) {
+    sc("OV *" + o + "[" + std::to_string(n) + "] = {0};");
+  } else {
+    std::string nt = uniq("nt");
+    sc("int " + nt + " = " + std::to_string(n - (int)dynIdx.size()) + ";");
+    for (int i : dynIdx) {
+      const ExprP &l = s->lhs[i];
+      std::string bt = tmp();
+      sc(bt + " = " + vars[l->a->name].lv + " ? oc_ref(" + vars[l->a->name].lv + ") : oc_empty();");
+      endStack.push_back({bt, 0, 1});
+      dynVal[i] = gx(l->args[0]);
+      endStack.pop_back();
+      dynCnt[i] = uniq("cn");
+      sc("int " + dynCnt[i] + " = (int)oc_cs_count(" + dynVal[i] + ", " + bt + "); " + nt + " += " + dynCnt[i] + ";");
+    }
+    sc("OV **" + o + " = (OV **)oc_calloc((size_t)" + nt + " + 1, sizeof(OV *));");
+    ns = nt;
+  }
+  ExprP r = s->e;
   auto callNamed = [&](const std::string &name, const std::vector<ExprP> &args, const ExprP &at) {
     std::string fn = resolveFn(name, at->line, at->col);
     std::string arr, cnt, ln;
@@ -1708,8 +1734,19 @@ void FnGen::genMultiAssign(const StmtP &s) {
     std::string t = gx(r);
     sc(o + "[0] = " + t + "; " + t + " = NULL;");
   }
+  std::string posBase;  // symbolic offset into o[] accumulated over dynamic targets
+  int k0 = 0;
   for (int i = 0; i < n; i++) {
-    std::string oi = o + "[" + std::to_string(i) + "]";
+    if (!dynVal[i].empty()) {
+      const std::string lv = vars[s->lhs[i]->a->name].lv;
+      std::string at = "(" + (posBase.empty() ? std::string("0") : posBase) + " + " + std::to_string(k0) + ")";
+      sc("{ int q_; for (q_ = 0; q_ < " + dynCnt[i] + "; q_++) { OV *v_ = " + o + "[" + at + " + q_]; if (!v_) oc_error(\"element number %d undefined in return list\", " + at + " + q_ + 1); oc_cs_assign(&" + lv + ", " + dynVal[i] + ", q_, v_); oc_unref(v_); " + o + "[" + at + " + q_] = NULL; } }");
+      posBase += (posBase.empty() ? "" : " + ") + dynCnt[i];
+      if (s->print) display(lv, s->lhs[i]->a->name);
+      continue;
+    }
+    std::string oi = o + "[" + (posBase.empty() ? std::to_string(k0) : "(" + posBase + " + " + std::to_string(k0) + ")") + "]";
+    k0++;
     if (!s->lhs[i]) {
       sc("oc_unref(" + oi + ");");
       continue;
@@ -1725,6 +1762,7 @@ void FnGen::genMultiAssign(const StmtP &s) {
       assignTo(s->lhs[i], t, s->print);
     }
   }
+  if (!dynIdx.empty()) sc("free(" + o + ");");
   endScope();
 }
 

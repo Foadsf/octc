@@ -15,6 +15,10 @@ OV *oc_nest_handle(oc_fn f, const char *name, int ncap, OV *const *boxes);
 OV *oc_call1c(oc_fn f, OV *const *caps, const char *name, int nin, OV **in);
 void oc_callnc(oc_fn f, OV *const *caps, const char *name, int nin, OV **in, int nout, OV **out);
 
+/* [c{1:n}] = f(...): number of targets selected by an index, and element-wise assignment */
+oc_idx oc_cs_count(OV *idx, OV *base);
+void oc_cs_assign(OV **slot, OV *idx, oc_idx q, OV *val);
+
 /* ------------------------------------------------------------------ */
 /* classdef                                                            */
 /* A classdef object is an OV of class OC_OBJECT: 1x1, its properties are stored like the  */

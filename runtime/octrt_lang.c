@@ -46,6 +46,26 @@ void oc_callnc(oc_fn f, OV *const *caps, const char *name, int nin, OV **in, int
 }
 
 /* ================================================================== */
+/* [c{1:n}] = f(...)                                                   */
+/* ================================================================== */
+oc_idx oc_cs_count(OV *idx, OV *base) {
+  if (idx->magic == 1) return base ? oc_numel(base) : 0;
+  return oc_numel(idx);
+}
+
+void oc_cs_assign(OV **slot, OV *idx, oc_idx q, OV *val) {
+  oc_sub s;
+  OV *a[1];
+  a[0] = oc_scalar(idx->magic == 1 ? (double)(q + 1) : idx->re[q]);
+  s.kind = OC_SUB_BRACE;
+  s.n = 1;
+  s.idx = a;
+  s.name = NULL;
+  oc_assign(slot, 1, &s, val);
+  oc_unref(a[0]);
+}
+
+/* ================================================================== */
 /* classdef                                                            */
 /* ================================================================== */
 #define OBJ_CLASS(v) ((OClass *)(void *)(v)->f)
