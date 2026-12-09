@@ -2720,7 +2720,8 @@ std::string Gen::run() {
     o << "    OV *o_[1] = {0};\n";
     o << "    for (k_ = 0; k_ < n_; k_++) a_[k_] = oc_str(oc_argv()[k_ + 1]);\n";
     o << "    " << entry.funcs[0]->cname << "(NULL, n_, a_, 0, o_);\n";
-    o << "    if (o_[0]) { oc_display(o_[0], \"ans\"); oc_unref(o_[0]); }\n";
+    // `octave file.m` runs a function file with nargout = 0 and does not display its value
+    o << "    if (o_[0]) oc_unref(o_[0]);\n";
     o << "    for (k_ = 0; k_ < n_; k_++) oc_unref(a_[k_]);\n    free(a_);\n  }\n";
   }
   o << "}\n\n";
