@@ -914,6 +914,8 @@ static void gui_fig_ensure_window(gui_obj *fig) {
   gui_fig_title(fig, t, sizeof t);
   fig->win = gb_create(fig, t, (int)lround(px[0]), (int)lround(px[1]), (int)lround(px[2]), (int)lround(px[3]),
                        gui_on(fig, "Resize"), 120, 80);
+  if (getenv("OCTC_GUI_DEBUG"))
+    fprintf(stderr, "[octc-gui] native window for figure %g: %s\n", fig->h, fig->win ? "created" : "FAILED");
   if (fig->win) {
     fig->scale = gb_scale(fig->win);
     fig->dirty = 1;
@@ -2369,6 +2371,16 @@ static void gui_init(void) {
   if (gui_inited) return;
   gui_inited = 1;
   gui_display = gb_init() ? 1 : 0;
+  if (getenv("OCTC_GUI_DEBUG"))
+    fprintf(stderr, "[octc-gui] backend %s: %s\n",
+#if defined(_WIN32)
+            "win32",
+#elif defined(__APPLE__)
+            "cocoa",
+#else
+            "x11",
+#endif
+            gui_display ? "display available" : "headless");
   ac = getenv("OCTC_GUI_AUTOCLOSE");
   if (ac && atof(ac) > 0) gui_autoclose_at = gui_time() + atof(ac);
 }

@@ -79,8 +79,11 @@ jobs:
           "$OCTC" build tests/gui/gui_window.m -o gui_window --cc zig
           "$OCTC" build tests/gui/gui_smoke.m -o gui_smoke_win --cc zig
           run() { if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$@"; else "$@"; fi; }
-          run ./gui_window | tee win.txt
+          # OCTC_GUI_DEBUG reports the backend: fail if the window silently fell back to headless
+          OCTC_GUI_DEBUG=1 run ./gui_window 2>&1 | tee win.txt
           grep -q "PASS: gui_window" win.txt
+          grep -q "display available" win.txt
+          grep -q "native window for figure 1: created" win.txt
           run ./gui_smoke_win | tee smoke.txt
           grep -q "PASS: gui_smoke" smoke.txt
       - name: emit-c is self-contained
