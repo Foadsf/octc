@@ -1,0 +1,23 @@
+212
+373.15
+0
+    0   50
+Temp:range
+below absolute zero: -300
+0
+   1   7   3
+below absolute zero: -500
+   1   7   3
+below absolute zero: -400
+t =
+
+  1x1 Temp object with properties:
+
+         celsius: [1, 7, 3]
+      fahrenheit: [33.800, 44.600, 37.400]
+          kelvin: [274.15, 280.15, 276.15]
+        ABS_ZERO: -273.15
+
+-273.15
+30
+86

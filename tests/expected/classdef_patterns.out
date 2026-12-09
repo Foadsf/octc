@@ -1,0 +1,24 @@
+1.5000
+two
+1.5000
+{
+  [1,1] = alpha
+  [1,2] = beta
+}
+hello
+2
+2
+136
+table(4x4)
+272
+10
+   16    5    9    4
+store.Table
+1
+cannot instantiate object for abstract class 'store.Source'
+   1   2
+1
+   3   4
+2
+two
+ok

@@ -265,7 +265,7 @@ static int ol_nacc = 0;
 
 static int ol_in_acc(OV *obj, const char *name, int kind) {
   int i;
-  while (ol_nacc > 0 && ol_acc[ol_nacc - 1].depth > cr_nframes) ol_nacc--; /* left over from an unwound error */
+  while (ol_nacc > 0 && ol_acc[ol_nacc - 1].depth >= cr_nframes) ol_nacc--; /* left over from an unwound error */
   for (i = 0; i < ol_nacc; i++)
     if (ol_acc[i].obj == obj && ol_acc[i].kind == kind && strcmp(ol_acc[i].name, name) == 0) return 1;
   return 0;
