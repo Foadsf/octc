@@ -66,7 +66,9 @@ Programs are script files (with local functions) or function files; functions in
 `.m` files are found on the search path, as in Octave.
 
 * **Values:** double, single, logical, char, int8…uint64 (saturating arithmetic), complex,
-  cell arrays, structs and struct arrays, function handles and closures, ranges.
+  cell arrays, structs and struct arrays, function handles and closures, ranges,
+  N-dimensional arrays (indexing, growth, deletion, broadcasting, `cat`/`permute`/`squeeze`/
+  `reshape`, dimension-aware reductions and `ans(:,:,k)` display), sparse matrices.
 * **Syntax:** the full expression grammar with Octave precedence; `'` transpose vs. string
   disambiguation; whitespace-sensitive `[1 -2]` matrices; `...` continuations; `%`/`#` and
   `%{ … %}` block comments; double-quoted escape strings; `+= -= *= /= ++ --`; `!=`/`~=`;
@@ -82,13 +84,20 @@ Programs are script files (with local functions) or function files; functions in
   subfunctions, anonymous functions capturing by value, `feval`, `cellfun`/`arrayfun`,
   `func2str`, `eval`/`evalc` with literal strings (compiled ahead of time; `evalc` captures
   stdout and stderr), `onCleanup`.
-* **Library:** ~500 builtins — construction and shape functions, elementwise math (with
+* **Library:** ~650 builtins — construction and shape functions, elementwise math (with
   complex branch cuts), reductions, sorting and sets, linear algebra (`\`, `/`, `inv`,
   `det`, `lu`, `qr`, `chol`, `eig`, `svd`, `expm`, `pinv`, `norm`, `cond`, …), `fft/ifft`,
-  `ode45`, `fzero`, `fminsearch`, `integral`, `interp1`, `polyfit`, strings and regular
+  `fft2`/`fftn`, `ode45`/`ode23`/`ode15s`/`lsode`, `fzero`, `fminsearch`, `integral`,
+  `interp1`/`interp2`/`griddata`, `delaunay`/`tsearch`, `polyfit`, strings and regular
   expressions, cells/structs, `sprintf/printf/fprintf` with Octave's recycling rules, file
-  I/O, `dlmread`/`csvread`, file system (`fullfile`, `fileparts`, `dir`, `mkdir`, `delete`,
+  I/O (`fopen`/`fread`/`fwrite`/`textscan`/`fscanf`, `save`/`load` incl. MAT v6/v7),
+  `dlmread`/`csvread`, `jsonencode`/`jsondecode`, archives without external programs
+  (`unzip`, `zip`, `gzip`, `tar`, …), `imread`/`imwrite` (PNG, JPEG, BMP), preferences
+  (`getpref`/`setpref`), file system (`fullfile`, `fileparts`, `dir`, `mkdir`, `delete`,
   `tempname`, …), time functions.
+* **Random numbers** reproduce Octave's streams bit for bit: `rand`/`randn`/`rande`/`randi`/
+  `randperm` with `"state"`/`"twister"` (Mersenne Twister, ziggurat) and the legacy
+  `"seed"` generators, so seeded programs print the same numbers as Octave.
 * **Search path:** `addpath(fullfile(fileparts(mfilename('fullpath')), 'lib'))`, `genpath`
   and similar calls with arguments known at compile time are resolved by octc, so programs
   that set up their own path compile unchanged.
@@ -106,13 +115,13 @@ Programs are script files (with local functions) or function files; functions in
 
 ### Not supported (by design or not yet)
 
-* N-dimensional arrays (2-D only), sparse matrices.
+* Octave Forge packages (`pkg load ...`): their functions are not built in.
 * classdef limits: no object arrays, events, enumerations or `matlab.mixin.*` (beyond handle); access attributes are parsed but not enforced; `subsref`/`subsasgn` overloads; destructors are not run automatically.
 * `eval`/`evalin`/`assignin` of strings only known at run time, `str2func` of anonymous
   function text at run time — there is no interpreter inside the executable.
-* 3-D plotting (`plot3`, `surf`, `mesh`), `getframe`, `uitable`, `uitree`, timers.
-* `int64` values beyond 2^53 lose precision; random number sequences differ from Octave's
-  Mersenne Twister; eigen/singular vector signs may differ from LAPACK.
+* `getframe`, `uitree`, timers; `print` writes PNG only.
+* `int64` values beyond 2^53 lose precision; eigen/singular vector signs may differ from
+  LAPACK; FFT results agree with FFTW to rounding (≈1e-16 relative), not bit for bit.
 
 ## Graphics and GUIs
 
@@ -122,13 +131,16 @@ system and draws everything itself.
 
 * **Objects and properties:** `figure`, `axes`, `uicontrol` (push/toggle buttons, check
   boxes, radio buttons, sliders, edit fields, list boxes, pop-up menus, text, frames),
-  `uipanel`, `uibuttongroup`, `uimenu`, `line`, `patch`, `image`, `text`, legends; `set`/`get`
+  `uipanel`, `uibuttongroup`, `uimenu`, `uitable` (editing, selection, cell callbacks),
+  `line`, `patch`, `image`, `text`, `surface`, `light`, legends, colorbars; `set`/`get`
   with Octave's case-insensitive, abbreviable property names, units and defaults; `findobj`,
   `findall`, `allchild`, `ancestor`, `copyobj`, `guidata`, `setappdata`/`getappdata`.
 * **Plotting:** `plot`, `semilogx/y`, `loglog`, `bar`, `barh`, `area`, `stairs`, `scatter`,
   `fill`, `patch`, `image`, `imagesc`, `imshow`, `subplot`, `hold`, `grid`, `box`, `axis`,
   `xlim/ylim`, ticks and tick labels, `xlabel/ylabel/title` with TeX (`\alpha`, `x^2`),
-  `legend`, `colormap` (viridis, parula, jet, …).
+  `legend`, `colormap` (viridis, parula, jet, …); 3-D with `surf`, `mesh`, `plot3`,
+  `scatter3`, `view`, `shading`, lighting; `contour`, `contourf`, `contour3`, `clabel`,
+  `colorbar`.
 * **Events:** `Callback` (function handle, `{@fcn, args…}` or a function name),
   `ButtonDownFcn`, `KeyPressFcn`, `WindowButton{Down,Motion,Up}Fcn`, `SizeChangedFcn`,
   `CloseRequestFcn`, `DeleteFcn`; `uiwait`/`uiresume`, `waitfor`, `drawnow`, `pause`. A
@@ -136,7 +148,8 @@ system and draws everything itself.
 * **Dialogs:** `msgbox`, `errordlg`, `warndlg`, `helpdlg`, `questdlg`, `inputdlg`, `listdlg`;
   `uigetfile`/`uiputfile`/`uigetdir` use the native file dialog (Windows common dialog,
   `NSOpenPanel` on macOS, zenity or kdialog on Linux) and fall back to a built-in one.
-* **Export:** `print -dpng` / `saveas` render the figure, widgets included, to PNG.
+* **Export:** `print -dpng` / `saveas` render the figure, widgets included, to PNG, sized
+  from `PaperPosition` and the screen's `ScreenPixelsPerInch` as in Octave.
 
 The renderer is a software rasterizer (anti-aliased polygons, strokes, dashes, markers) with
 its own TrueType engine; it uses the system fonts and falls back to an embedded DejaVu Sans
@@ -209,6 +222,8 @@ universal binary, each verified by running the conformance suite on real hardwar
 ```text
 src/        lexer.cpp parser.cpp codegen.cpp main.cpp octc.hpp   (compiler)
 runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c
+            octrt_num.c (sparse, interpolation, geometry, ODEs)  octrt_io.c io_*.c (files,
+            archives, images, JSON)  octrt_lang.c (classdef, packages)  octrt_gui.c
 runtime/gui graphics: object system, renderer, fonts, PNG, Win32/X11/Cocoa backends
 tests/      cases/*.m  expected/*.out  run_tests.py  gui/*.m
 examples/   hello.m bench_loops.m
@@ -221,7 +236,8 @@ examples/   hello.m bench_loops.m
   speed-up for loops).
 * Optional heterogeneous offload of large elementwise/GEMM kernels through runtime-loaded
   Vulkan/OpenCL (SPIR-V), with the CPU path as the always-available fallback.
-* N-D arrays, sparse matrices, classdef object arrays and events.
+* classdef object arrays and events.
+* Selected Octave Forge functions behind an explicit opt-in.
 
 ## License
 
