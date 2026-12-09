@@ -597,6 +597,7 @@ static OV *cr_err_stack = NULL;
 typedef struct {
   OV **f;
   int n;
+  int pinned; /* frame captured by a nested-function handle: outlives its function */
 } cr_frame;
 static cr_frame *cr_frames = NULL;
 static int cr_nframes = 0, cr_capframes = 0;
@@ -750,8 +751,10 @@ void oc_try_caught(oc_try *t) {
   while (cr_nframes > t->fdepth) {
     cr_frame *fr = &cr_frames[cr_nframes - 1];
     int i;
-    for (i = 0; i < fr->n; i++) oc_unref(fr->f[i]);
-    free(fr->f);
+    if (!fr->pinned) {
+      for (i = 0; i < fr->n; i++) oc_unref(fr->f[i]);
+      free(fr->f);
+    }
     cr_nframes--;
   }
 }
@@ -779,15 +782,28 @@ OV **oc_frame_push(int n) {
   }
   cr_frames[cr_nframes].f = f;
   cr_frames[cr_nframes].n = n;
+  cr_frames[cr_nframes].pinned = 0;
   cr_nframes++;
   if (cr_nframes > 256 * 1024) oc_error("max_recursion_depth exceeded");
   return f;
 }
 void oc_frame_pop(OV **frame, int n) {
   int i;
+  if (cr_nframes > 0 && cr_frames[cr_nframes - 1].f == frame && cr_frames[cr_nframes - 1].pinned) {
+    cr_nframes--; /* captured by a nested-function handle: keep the variables alive */
+    return;
+  }
   for (i = 0; i < n; i++) oc_unref(frame[i]);
   free(frame);
   if (cr_nframes > 0) cr_nframes--;
+}
+void oc_frame_pin(OV **frame) {
+  int i;
+  for (i = cr_nframes - 1; i >= 0; i--)
+    if (cr_frames[i].f == frame) {
+      cr_frames[i].pinned = 1;
+      return;
+    }
 }
 
 /* ================================================================== */

@@ -118,6 +118,8 @@ struct Function {
   bool isScript = false;
   Block body;
   std::string cname;  // mangled C name
+  Function *parent = nullptr;          // enclosing function (nested functions only)
+  std::vector<std::shared_ptr<Function>> nested;  // functions defined inside this one
 };
 using FunctionP = std::shared_ptr<Function>;
 
@@ -126,6 +128,7 @@ struct SourceFile {
   std::string src;
   int id = 0;
   bool isScript = false;
+  std::string pkg;               // package prefix of a file under +pkg folders ("a.b"), else empty
   std::vector<FunctionP> funcs;  // for function files funcs[0] is the public function
   FunctionP script;              // script body (scripts only)
 };

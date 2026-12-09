@@ -19,6 +19,9 @@ struct Parser {
   std::vector<char> ctx;          // 'M' matrix element context, 'P' paren/index
   int indexDepth = 0;             // >0 while parsing index arguments (end is valid)
   std::set<std::string> vars;     // names known as variables in the current function
+  int curFileId = 0;
+  bool terminated = false;        // every function in the file is closed by end/endfunction (nesting allowed)
+  std::vector<Function *> fnStack;  // functions being parsed (innermost last)
 
   Parser(const std::string &f, const std::string &s) : file(f), src(s) { toks = lex(s, f); }
 
@@ -235,7 +238,7 @@ struct Parser {
         ExprP e = mk(EK::Postfix, t);
         e->op = t.text == "'" ? U_CTRANSPOSE : U_TRANSPOSE;
         e->a = l;
-        l = e;
+        l = parsePostfixTail(e);  // Octave allows indexing the result: Z.'(idx), x'(:)
         continue;
       }
       break;
@@ -267,8 +270,9 @@ struct Parser {
     return args;
   }
 
-  ExprP parsePostfix() {
-    ExprP e = parsePrimary();
+  ExprP parsePostfix() { return parsePostfixTail(parsePrimary()); }
+
+  ExprP parsePostfixTail(ExprP e) {
     for (;;) {
       if (is(T::LParen)) {
         if (inMatrix() && cur().sb) break;  // [f (1)] -> two elements
@@ -481,7 +485,16 @@ struct Parser {
     for (;;) {
       skipNewlines();
       if (isTerminator(terms)) break;
-      if (isKw("function")) break;
+      if (isKw("function")) {
+        if (terminated && !fnStack.empty()) {  // nested function: belongs to the enclosing function
+          Function *parent = fnStack.back();
+          FunctionP nf = parseFunction(curFileId);
+          nf->parent = parent;
+          parent->nested.push_back(nf);
+          continue;
+        }
+        break;
+      }
       b.push_back(parseStatement());
     }
     return b;
@@ -918,10 +931,34 @@ struct Parser {
     for (auto &n : f->outs) vars.insert(n);
     if (f->varargin) vars.insert("varargin");
     if (f->varargout) vars.insert("varargout");
+    fnStack.push_back(f.get());
     f->body = parseBlock({"end", "endfunction"});
+    fnStack.pop_back();
     if (isKw("end") || isKw("endfunction")) next();
     vars.swap(saveVars);
     return f;
+  }
+
+  // True when every `function` in the file is closed by end/endfunction, i.e. a `function`
+  // inside another function's body is a nested function (not the start of the next one).
+  bool filePrescanTerminated() const {
+    static const std::set<std::string> openers = {"if", "while", "for", "parfor", "switch", "try", "unwind_protect",
+                                                  "function", "do"};
+    static const std::set<std::string> closers = {"end", "endif", "endwhile", "endfor", "endparfor", "endswitch",
+                                                  "end_try_catch", "end_unwind_protect", "endfunction", "until"};
+    int depth = 0, br = 0;
+    bool anyFn = false;
+    for (const Token &t : toks) {
+      if (t.kind == T::LParen || t.kind == T::LBrack || t.kind == T::LBrace) br++;
+      else if (t.kind == T::RParen || t.kind == T::RBrack || t.kind == T::RBrace) br = br > 0 ? br - 1 : 0;
+      else if (t.kind == T::Kw && br == 0) {
+        if (openers.count(t.text)) {
+          depth++;
+          if (t.text == "function") anyFn = true;
+        } else if (closers.count(t.text)) depth--;
+      }
+    }
+    return anyFn && depth == 0;
   }
 
   SourceFile parseFileTop(int id) {
@@ -933,6 +970,8 @@ struct Parser {
     while (q < toks.size() && (toks[q].kind == T::Newline || toks[q].kind == T::Semi)) q++;
     bool funcFile = q < toks.size() && toks[q].kind == T::Kw && toks[q].text == "function";
     sf.isScript = !funcFile;
+    curFileId = id;
+    terminated = filePrescanTerminated();
     auto script = std::make_shared<Function>();
     script->file = file;
     script->fileId = id;

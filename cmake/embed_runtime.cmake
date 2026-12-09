@@ -34,7 +34,7 @@ endfunction()
 
 octc_inline("${RT_DIR}/octrt.h" HDR)
 set(ALL "/* ---- octrt.h ---- */\n${HDR}\n")
-foreach(src octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c octrt_gui.c)
+foreach(src octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c octrt_lang.c octrt_gui.c)
   octc_inline("${RT_DIR}/${src}" C)
   string(APPEND ALL "/* ---- ${src} ---- */\n${C}\n")
 endforeach()

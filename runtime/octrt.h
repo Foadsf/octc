@@ -335,6 +335,8 @@ double oc_now(void);                           /* wall-clock seconds */
 #include "builtins.def"
 #undef OC_BUILTIN
 
+#include "octrt_lang.h"
+
 typedef struct oc_builtin_entry {
   const char *name;
   oc_fn fn;
