@@ -58,7 +58,8 @@ jobs:
         shell: bash
         run: |
           "$OCTC" emit-c examples/hello.m -o hello.c
-          zig cc -std=c11 -O2 -w hello.c -o hello_c -lm
+          # any C11 compiler will do; plain `zig cc` without -target cannot find libSystem on macOS
+          if [ "$RUNNER_OS" = "Windows" ]; then zig cc -std=c11 -O2 -w hello.c -o hello_c; else cc -std=c11 -O2 -w hello.c -o hello_c -lm; fi
           ./hello_c
 
   # From a single Linux host, cross-compile every test program to every target with
