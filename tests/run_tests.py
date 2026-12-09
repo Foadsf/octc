@@ -57,6 +57,12 @@ def main():
     ap.add_argument("-k", default="")
     ap.add_argument("-v", action="store_true")
     args = ap.parse_args()
+    # Builds run with cwd set elsewhere, so a relative path like build/octc must be made absolute.
+    for cand in (args.octc, args.octc + ".exe"):
+        if os.sep in cand or "/" in cand:
+            if Path(cand).is_file():
+                args.octc = str(Path(cand).resolve())
+                break
 
     cases = sorted(c for c in CASES.glob("*.m") if args.k in c.stem and not c.stem.startswith("lib_"))
     if args.regen:
