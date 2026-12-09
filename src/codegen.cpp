@@ -64,7 +64,8 @@ bool isBuiltin(const std::string &name) {
 // Names handled specially by the compiler (they need the caller's frame).
 static const std::set<std::string> kCompilerSpecial = {"clear", "clearvars", "narginchk", "nargoutchk", "nargin",
                                                         "nargout", "exist", "eval", "evalc", "isargout", "keyboard",
-                                                        "inputname", "evalin", "assignin", "who", "whos", "mfilename", "import"};
+                                                        "inputname", "evalin", "assignin", "who", "whos", "mfilename", "import",
+                                                        "save", "load"};
 
 static std::string cstr(const std::string &s) {
   std::string o = "\"";
@@ -238,6 +239,8 @@ struct FnGen {
 
   // ---- codegen
   void collectVars(const Block &b);
+  bool hasLoadCommand(const Block &b) const;
+  void addLoadedNames(const Block &b);
   void addVar(const std::string &n);
   std::string gx(const ExprP &e);
   std::string genIndexValue(const ExprP &e);
@@ -1014,6 +1017,47 @@ void FnGen::collectVars(const Block &b) {
   }
 }
 
+// `load file` without outputs creates variables at run time: treat every identifier that is
+// read in the function and is not a known function as a variable.
+bool FnGen::hasLoadCommand(const Block &b) const {
+  for (auto &s : b) {
+    if (s->k == SK::Expr && s->e) {
+      ExprP e = s->e;
+      if (e->k == EK::Id && e->name == "load") return true;
+      if (e->k == EK::Index && e->brk == '(' && e->a && e->a->k == EK::Id && e->a->name == "load") return true;
+    }
+    if (hasLoadCommand(s->body) || hasLoadCommand(s->elseb) || hasLoadCommand(s->catchb)) return true;
+    for (auto &c : s->clauses)
+      if (hasLoadCommand(c.second)) return true;
+  }
+  return false;
+}
+
+static void freeNames(const ExprP &e, const std::set<std::string> &bound, std::vector<std::string> &out);
+static void collectFreeIds(const Block &b, std::vector<std::string> &out);
+static void collectFreeIdsStmt(const StmtP &s, std::vector<std::string> &out) {
+  std::set<std::string> none;
+  if (s->e) freeNames(s->e, none, out);
+  for (auto &l : s->lhs)
+    if (l) freeNames(l, none, out);
+  for (auto &c : s->clauses) {
+    if (c.first) freeNames(c.first, none, out);
+    collectFreeIds(c.second, out);
+  }
+  collectFreeIds(s->body, out);
+  collectFreeIds(s->elseb, out);
+  collectFreeIds(s->catchb, out);
+}
+static void collectFreeIds(const Block &b, std::vector<std::string> &out) {
+  for (auto &s : b) collectFreeIdsStmt(s, out);
+}
+
+void FnGen::addLoadedNames(const Block &b) {
+  std::vector<std::string> ids;
+  collectFreeIds(b, ids);
+  for (auto &n : ids)
+    if (!isVar(n) && !G.findFn(n, fileId) && !isBuiltin(n) && n != "load") addVar(n);
+}
 // ---------------------------------------------------------------- expressions
 bool FnGen::isCsList(const ExprP &e) const {
   if (!e || e->paren) return false;
@@ -1790,7 +1834,38 @@ bool FnGen::specialCall(const StmtP &s, const ExprP &call, const std::string &na
     }
     return true;
   }
-  if (name == "narginchk" || name == "nargoutchk") {
+  if (name == "save") {
+    // save needs the caller's variables: pass every defined variable by name
+    beginScope();
+    std::string arr, cnt, ln;
+    genArgsInto(args, "", arr, cnt, ln);
+    std::string nm = uniq("sn"), vl = uniq("sv"), nn = uniq("sk");
+    std::string cap = std::to_string(vars.size() + 1);
+    sc("OV *" + nm + "[" + cap + "]; OV *" + vl + "[" + cap + "]; int " + nn + " = 0;");
+    for (auto &kv : vars)
+      sc("if (" + kv.second.lv + ") { " + nm + "[" + nn + "] = oc_str(" + cstr(kv.first) + "); " + vl + "[" + nn + "] = " +
+         kv.second.lv + "; " + nn + "++; }");
+    sc("oc_save_hook(" + cnt + ", " + arr + ", " + nn + ", " + nm + ", " + vl + ");");
+    sc("{ int i_; for (i_ = 0; i_ < " + nn + "; i_++) oc_unref(" + nm + "[i_]); }");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+    endScope();
+    return true;
+  }
+  if (name == "load") {
+    // load FILE [vars]: the variables stored in the file are assigned to the same-named
+    // variables of this function
+    beginScope();
+    std::string arr, cnt, ln;
+    genArgsInto(args, "", arr, cnt, ln);
+    std::string t = tmp();
+    sc("{ OV *o_[1] = {0}; oc_bi_load(NULL, " + cnt + ", " + arr + ", 0, o_); " + t + " = o_[0]; }");
+    for (auto &kv : vars)
+      if (kv.first != "ans")
+        sc("{ OV *f_ = oc_load_field(" + t + ", " + cstr(kv.first) + "); if (f_) oc_set(&" + kv.second.lv + ", f_); }");
+    if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
+    endScope();
+    return true;
+  }  if (name == "narginchk" || name == "nargoutchk") {
     if (args.size() != 2) failS(s, name + ": requires two arguments");
     beginScope();
     std::string lo = gx(args[0]), hi = gx(args[1]);
@@ -2471,6 +2546,7 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   g.collectVars(f.body);
   if (nestInfo.count(&f))
     for (auto &n : nestInfo[&f].extra) g.addVar(n);
+  if (g.hasLoadCommand(f.body)) g.addLoadedNames(f.body);
   // globals & persistents
   std::function<void(const Block &)> scan = [&](const Block &b) {
     for (auto &s : b) {
