@@ -88,7 +88,13 @@ static double *lb_dup(const double *p, oc_idx n) {
 static int lb_isint(double x) { return isfinite(x) && x == floor(x); }
 
 /* first non-singleton dimension (1-based) */
-static int lb_defdim(const OV *x) { return x->r != 1 ? 1 : 2; }
+static int lb_defdim(const OV *x) {
+  oc_idx d[OC_MAXDIMS];
+  int nd = oc_get_dims(x, d), k;
+  for (k = 0; k < nd; k++)
+    if (d[k] != 1) return k + 1;
+  return 1;
+}
 
 static int lb_getdim(const OV *v, const char *fn) {
   double d;
@@ -248,14 +254,14 @@ static int lb_strip_like(int *nin, OV **in) {
 }
 
 static OV *lb_fill(const char *fn, int nin, OV **in, double val, int defcls) {
-  oc_idx r = 1, c = 1, k, n;
-  int cls = defcls, like = lb_strip_like(&nin, in);
+  oc_idx d[OC_MAXDIMS] = {1, 1}, k, n;
+  int cls = defcls, like = lb_strip_like(&nin, in), nd = 2;
   OV *o;
-  if (nin > 0) cls = oc_parse_dims(fn, nin, in, &r, &c, defcls);
+  if (nin > 0) cls = oc_parse_dims_nd(fn, nin, in, &nd, d, defcls);
   if (like >= 0) cls = like;
   if (cls == OC_LOGICAL && val != 0 && val != 1) cls = OC_DOUBLE;
-  o = oc_alloc((oc_class)cls, r, c);
-  n = r * c;
+  o = oc_alloc_nd((oc_class)cls, nd, d);
+  n = oc_numel(o);
   val = oc_saturate(cls, val);
   if (val != 0)
     for (k = 0; k < n; k++) o->re[k] = val;
@@ -304,7 +310,7 @@ OCB(eps) {
     oc_idx k, n = oc_numel(x);
     int single = x->cls == OC_SINGLE;
     if (!oc_isfloat_cls(x->cls)) oc_error("eps: X must be of a floating point type");
-    o = oc_alloc(single ? OC_SINGLE : OC_DOUBLE, x->r, x->c);
+    o = oc_alloc(single ? OC_SINGLE : OC_DOUBLE, x->r, x->c); oc_copy_dims(o, x);
     for (k = 0; k < n; k++) o->re[k] = lb_spacing(x->im ? hypot(x->re[k], x->im[k]) : x->re[k], single);
     out[0] = o;
     return;
@@ -452,13 +458,13 @@ static int lb_rand_state(int nin, OV **in, OV **out) {
 }
 
 static OV *lb_randgen(const char *fn, int nin, OV **in, int normal) {
-  oc_idx r = 1, c = 1, k, n;
-  int cls = OC_DOUBLE;
+  oc_idx d[OC_MAXDIMS] = {1, 1}, k, n;
+  int cls = OC_DOUBLE, nd = 2;
   OV *o;
-  if (nin > 0) cls = oc_parse_dims(fn, nin, in, &r, &c, OC_DOUBLE);
+  if (nin > 0) cls = oc_parse_dims_nd(fn, nin, in, &nd, d, OC_DOUBLE);
   if (cls != OC_SINGLE) cls = OC_DOUBLE;
-  o = oc_alloc((oc_class)cls, r, c);
-  n = r * c;
+  o = oc_alloc_nd((oc_class)cls, nd, d);
+  n = oc_numel(o);
   for (k = 0; k < n; k++) o->re[k] = oc_saturate(cls, normal ? lb_normal() : lb_unif());
   return o;
 }
@@ -478,9 +484,15 @@ OCB(randi) {
   lo = ceil(lo);
   hi = floor(hi);
   if (lo > hi) oc_error("randi: require IMIN <= IMAX");
-  if (nin > 1) cls = oc_parse_dims("randi", nin - 1, in + 1, &r, &c, OC_DOUBLE);
-  o = oc_alloc((oc_class)cls, r, c);
-  n = r * c;
+  {
+    oc_idx d[OC_MAXDIMS] = {1, 1};
+    int nd = 2;
+    if (nin > 1) cls = oc_parse_dims_nd("randi", nin - 1, in + 1, &nd, d, OC_DOUBLE);
+    o = oc_alloc_nd((oc_class)cls, nd, d);
+    (void)r;
+    (void)c;
+  }
+  n = oc_numel(o);
   for (k = 0; k < n; k++) {
     double v = lo + floor(lb_unif() * (hi - lo + 1));
     if (v > hi) v = hi;
@@ -624,6 +636,42 @@ OCB(repmat) {
   OC_BI_PROLOGUE;
   if (nin < 2) oc_error("Invalid call to repmat");
   x = in[0];
+  if (oc_ndims(x) > 2 || (nin == 2 && oc_numel(in[1]) > 2) || nin > 3) {
+    oc_idx rep_[OC_MAXDIMS], xd[OC_MAXDIMS], D[OC_MAXDIMS], cnt[OC_MAXDIMS], t, tot = 1, Dc = 1;
+    int nr = 0, nd, q;
+    OV *o;
+    if (nin == 2) {
+      for (k = 0; k < oc_numel(in[1]) && nr < OC_MAXDIMS; k++) rep_[nr++] = in[1]->re[k] < 0 ? 0 : (oc_idx)in[1]->re[k];
+      if (nr == 1) rep_[nr++] = rep_[0];
+    } else
+      for (q = 1; q < nin && nr < OC_MAXDIMS; q++) rep_[nr++] = (oc_idx)lb_scal(in[q], "repmat");
+    nd = oc_get_dims(x, xd);
+    if (nr > nd) nd = nr;
+    for (q = 0; q < nd; q++) {
+      D[q] = xd[q] * (q < nr ? rep_[q] : 1);
+      tot *= D[q];
+      cnt[q] = 0;
+      if (q) Dc *= D[q];
+    }
+    o = x->cls == OC_CELL ? oc_cell_new(D[0], Dc) : (x->im ? oc_alloc_cplx((oc_class)x->cls, D[0], Dc) : oc_alloc((oc_class)x->cls, D[0], Dc));
+    for (t = 0; t < tot; t++) {
+      oc_idx src = 0, s = 1;
+      for (q = 0; q < nd; q++) {
+        src += (cnt[q] % xd[q]) * s;
+        s *= xd[q];
+      }
+      if (x->cls == OC_CELL) oc_set(&o->cell[t], oc_ref(x->cell[src]));
+      else {
+        o->re[t] = x->re[src];
+        if (x->im) o->im[t] = x->im[src];
+      }
+      for (q = 0; q < nd && ++cnt[q] == D[q]; q++) cnt[q] = 0;
+    }
+    o->dq = x->dq;
+    oc_set_dims(o, nd, D);
+    out[0] = o;
+    return;
+  }
   lb_two_dims("repmat", nin - 1, in + 1, &m, &n);
   R = x->r * m;
   C = x->c * n;
@@ -636,7 +684,7 @@ OCB(repmat) {
 }
 
 OCB(reshape) {
-  oc_idx dims[16], prod = 1, numel;
+  oc_idx dims[OC_MAXDIMS], prod = 1, numel;
   int nd = 0, hole = -1, k;
   OV *x;
   OC_BI_PROLOGUE;
@@ -647,9 +695,9 @@ OCB(reshape) {
     OV *v = in[1];
     lb_req_num(v, "reshape");
     if (oc_numel(v) < 2) oc_error("reshape: SIZE must have 2 or more dimensions");
-    for (k = 0; k < oc_numel(v) && k < 16; k++) dims[nd++] = (oc_idx)v->re[k];
+    for (k = 0; k < oc_numel(v) && k < OC_MAXDIMS; k++) dims[nd++] = (oc_idx)v->re[k];
   } else {
-    for (k = 1; k < nin && nd < 16; k++) {
+    for (k = 1; k < nin && nd < OC_MAXDIMS; k++) {
       if (oc_isempty(in[k])) { if (hole >= 0) oc_error("reshape: only a single dimension can be unknown"); hole = nd; dims[nd++] = 1; }
       else dims[nd++] = (oc_idx)lb_scal(in[k], "reshape");
     }
@@ -670,9 +718,89 @@ OCB(reshape) {
     for (k = 0; k < nd && L < 100; k++) L += (size_t)snprintf(buf + L, sizeof buf - L, k ? "x%lld" : "%lld", (long long)dims[k]);
     oc_error("reshape: can't reshape %s array to %s array", oc_dims_str(x), buf);
   }
-  for (k = 2; k < nd; k++)
-    if (dims[k] != 1) oc_error("reshape: N-D arrays are not supported");
-  out[0] = oc_reshape(x, dims[0], dims[1]);
+  {
+    oc_idx cc = 1;
+    for (k = 1; k < nd; k++) cc *= dims[k];
+    out[0] = oc_reshape(x, dims[0], cc);
+    if (nd > 2) {
+      if (out[0]->refc > 1 || out[0] == x) {
+        OV *t = oc_copy(out[0]);
+        oc_unref(out[0]);
+        out[0] = t;
+      }
+      oc_set_dims(out[0], nd, dims);
+    }
+  }
+}
+
+/* Concatenate along dimension d (1-based) with N-D shapes. Empty [] arguments
+ * are skipped; the others must agree in every dimension except d. */
+static OV *lb_cat_nd(int d, int n, OV **v) {
+  oc_idx D[OC_MAXDIMS], xd[OC_MAXDIMS], before = 1, after = 1, tot, Dc = 1, off = 0;
+  int k, q, first = -1, nd = 2, cls = OC_DOUBLE, cplx = 0, anycell = 0, anychar = 0, anyint = -1, allbool = 1, single = 0;
+  OV *res;
+  if (d > OC_MAXDIMS) oc_error("cat: dimension too large");
+  for (k = 0; k < n; k++) {
+    OV *x = v[k];
+    int xn;
+    if (x->r == 0 && x->c == 0 && oc_ndims(x) == 2) continue;
+    xn = oc_get_dims(x, xd);
+    if (x->cls == OC_CELL) anycell = 1;
+    else if (x->cls == OC_STRUCT || x->cls == OC_FUNC) oc_error("cat: concatenation of %s values is not supported along dimension %d", oc_class_name(x->cls), d);
+    if (x->cls == OC_CHAR) anychar = 1;
+    if (oc_isint_cls(x->cls) && anyint < 0) anyint = x->cls;
+    if (x->cls != OC_LOGICAL) allbool = 0;
+    if (x->cls == OC_SINGLE) single = 1;
+    if (x->im) cplx = 1;
+    if (first < 0) {
+      first = k;
+      nd = xn > d ? xn : d;
+      for (q = 0; q < OC_MAXDIMS; q++) D[q] = xd[q];
+      D[d - 1] = 0;
+    } else {
+      if (xn > nd) nd = xn;
+      for (q = 0; q < nd; q++)
+        if (q != d - 1 && xd[q] != D[q])
+          oc_error("concatenation operator not implemented for '%s' by '%s' operations", oc_dims_str(v[first]), oc_dims_str(x));
+    }
+    D[d - 1] += xd[d - 1];
+  }
+  if (first < 0) return oc_empty();
+  if (anycell) {
+    for (k = 0; k < n; k++)
+      if (v[k]->cls != OC_CELL && oc_numel(v[k])) oc_error("concatenation operator not implemented for 'cell' by 'matrix' operations");
+    cls = OC_CELL;
+  } else if (anyint >= 0) cls = anyint;
+  else if (anychar) cls = OC_CHAR;
+  else if (single) cls = OC_SINGLE;
+  else if (allbool) cls = OC_LOGICAL;
+  for (q = 0; q < d - 1; q++) before *= D[q];
+  for (q = d; q < nd; q++) after *= D[q];
+  for (q = 1; q < nd; q++) Dc *= D[q];
+  res = cls == OC_CELL ? oc_cell_new(D[0], Dc) : (cplx ? oc_alloc_cplx((oc_class)cls, D[0], Dc) : oc_alloc((oc_class)cls, D[0], Dc));
+  tot = D[d - 1];
+  for (k = 0; k < n; k++) {
+    OV *x = v[k];
+    oc_idx len, a, b, j;
+    if (x->r == 0 && x->c == 0 && oc_ndims(x) == 2) continue;
+    oc_get_dims(x, xd);
+    len = xd[d - 1];
+    for (a = 0; a < after; a++)
+      for (j = 0; j < len; j++)
+        for (b = 0; b < before; b++) {
+          oc_idx src = b + j * before + a * before * len;
+          oc_idx dst = b + (off + j) * before + a * before * tot;
+          if (cls == OC_CELL) oc_set(&res->cell[dst], oc_ref(x->cell[src]));
+          else {
+            res->re[dst] = oc_saturate(cls, x->re[src]);
+            if (cplx) res->im[dst] = x->im ? x->im[src] : 0;
+          }
+        }
+    off += len;
+  }
+  oc_set_dims(res, nd, D);
+  if (cplx) oc_narrow(res);
+  return res;
 }
 
 OCB(cat) {
@@ -681,14 +809,14 @@ OCB(cat) {
   if (nin < 1) oc_error("Invalid call to cat");
   d = lb_getdim(in[0], "cat");
   if (nin == 1) { out[0] = oc_empty(); return; }
-  if (d == 1) out[0] = oc_vertcat(nin - 1, in + 1);
-  else if (d == 2) out[0] = oc_horzcat(nin - 1, in + 1);
-  else {
-    int k, cnt = 0, last = 1;
-    for (k = 1; k < nin; k++) if (!oc_isempty(in[k])) { cnt++; last = k; }
-    if (cnt > 1) oc_error("cat: N-D arrays are not supported");
-    out[0] = oc_ref(in[last]);
+  {
+    int k, nd3 = 0;
+    for (k = 1; k < nin; k++)
+      if (oc_ndims(in[k]) > 2) nd3 = 1;
+    if (d == 1 && !nd3) { out[0] = oc_vertcat(nin - 1, in + 1); return; }
+    if (d == 2 && !nd3) { out[0] = oc_horzcat(nin - 1, in + 1); return; }
   }
+  out[0] = lb_cat_nd(d, nin - 1, in + 1);
 }
 OCB(horzcat) { OC_BI_PROLOGUE; out[0] = nin ? oc_horzcat(nin, in) : oc_empty(); }
 OCB(vertcat) { OC_BI_PROLOGUE; out[0] = nin ? oc_vertcat(nin, in) : oc_empty(); }
@@ -696,7 +824,7 @@ OCB(vertcat) { OC_BI_PROLOGUE; out[0] = nin ? oc_vertcat(nin, in) : oc_empty(); 
 /* ------------------------------------------------------------------ */
 /* Shape queries                                                       */
 /* ------------------------------------------------------------------ */
-static double lb_dimof(const OV *x, oc_idx d) { return d == 1 ? (double)x->r : d == 2 ? (double)x->c : 1.0; }
+static double lb_dimof(const OV *x, oc_idx d) { return d >= 1 && d <= OC_MAXDIMS ? (double)oc_dim(x, (int)d - 1) : 1.0; }
 
 OCB(size) {
   OV *x;
@@ -729,16 +857,24 @@ OCB(size) {
     }
     return;
   }
-  if (nout <= 1) {
-    OV *o = lb_dmat(1, 2);
-    o->re[0] = (double)x->r;
-    o->re[1] = (double)x->c;
-    out[0] = o;
-  } else {
-    int k;
-    out[0] = oc_scalar((double)x->r);
-    out[1] = oc_scalar((double)x->c);
-    for (k = 2; k < nout; k++) out[k] = oc_scalar(1);
+  {
+    oc_idx d[OC_MAXDIMS];
+    int nd = oc_get_dims(x, d), k;
+    if (nout <= 1) {
+      OV *o = lb_dmat(1, nd);
+      for (k = 0; k < nd; k++) o->re[k] = (double)d[k];
+      out[0] = o;
+    } else {
+      for (k = 0; k < nout; k++) {
+        double v = 1;
+        if (k < nout - 1) v = k < nd ? (double)d[k] : 1;
+        else {
+          int q;
+          for (q = k; q < nd; q++) v *= (double)d[q];
+        }
+        out[k] = oc_scalar(v);
+      }
+    }
   }
 }
 OCB(numel) {
@@ -763,9 +899,15 @@ OCB(length) {
   OC_BI_PROLOGUE;
   oc_nargchk("length", nin, 1, 1);
   x = in[0];
-  out[0] = oc_scalar(oc_numel(x) == 0 ? 0.0 : (double)(x->r > x->c ? x->r : x->c));
+  {
+    oc_idx d[OC_MAXDIMS], mx = 0;
+    int nd = oc_get_dims(x, d), k;
+    for (k = 0; k < nd; k++)
+      if (d[k] > mx) mx = d[k];
+    out[0] = oc_scalar(oc_numel(x) == 0 ? 0.0 : (double)mx);
+  }
 }
-OCB(ndims) { OC_BI_PROLOGUE; oc_nargchk("ndims", nin, 1, 1); out[0] = oc_scalar(2); }
+OCB(ndims) { OC_BI_PROLOGUE; oc_nargchk("ndims", nin, 1, 1); out[0] = oc_scalar((double)oc_ndims(in[0])); }
 OCB(rows) { OC_BI_PROLOGUE; oc_nargchk("rows", nin, 1, 1); out[0] = oc_scalar((double)in[0]->r); }
 OCB(columns) { OC_BI_PROLOGUE; oc_nargchk("columns", nin, 1, 1); out[0] = oc_scalar((double)in[0]->c); }
 OCB(isempty) { OC_BI_PROLOGUE; oc_nargchk("isempty", nin, 1, 1); out[0] = oc_logical(oc_numel(in[0]) == 0); }
@@ -1149,26 +1291,64 @@ static void lb_pad(int pre, int nin, OV **in, OV **out) {
 OCB(postpad) { OC_BI_PROLOGUE; lb_pad(0, nin, in, out); }
 OCB(prepad) { OC_BI_PROLOGUE; lb_pad(1, nin, in, out); }
 
-OCB(squeeze) { OC_BI_PROLOGUE; oc_nargchk("squeeze", nin, 1, 1); out[0] = oc_ref(in[0]); }
+OCB(squeeze) {
+  oc_idx d[OC_MAXDIMS], nd2[OC_MAXDIMS];
+  int nd, k, m = 0;
+  OC_BI_PROLOGUE;
+  oc_nargchk("squeeze", nin, 1, 1);
+  nd = oc_get_dims(in[0], d);
+  if (nd <= 2) { out[0] = oc_ref(in[0]); return; }
+  for (k = 0; k < nd; k++)
+    if (d[k] != 1) nd2[m++] = d[k];
+  while (m < 2) nd2[m++] = 1;
+  if (m == 2 && d[0] == 1 && d[1] != 1 && nd2[1] == 1 && 0) { }
+  out[0] = oc_copy(in[0]);
+  oc_set_dims(out[0], m, nd2);
+}
 OCB(permute) {
   OV *p;
   OC_BI_PROLOGUE;
   oc_nargchk("permute", nin, 2, 2);
   p = in[1];
   lb_req_num(p, "permute");
-  if (oc_numel(p) >= 2 && p->re[0] == 2 && p->re[1] == 1) {
-    oc_idx k;
-    for (k = 2; k < oc_numel(p); k++) if (p->re[k] != (double)(k + 1)) oc_error("permute: N-D arrays are not supported");
-    out[0] = oc_transpose(in[0], 0);
-    return;
+  {
+    OV *x = in[0], *o;
+    oc_idx xd[OC_MAXDIMS], od[OC_MAXDIMS], xs[OC_MAXDIMS], cnt[OC_MAXDIMS], t, tot, oc_ = 1;
+    int np = (int)oc_numel(p), k, xn, seen[OC_MAXDIMS] = {0}, perm[OC_MAXDIMS];
+    xn = oc_get_dims(x, xd);
+    if (np < xn || np > OC_MAXDIMS) oc_error("permute: PERM does not match array dimensions");
+    for (k = 0; k < np; k++) {
+      double q = p->re[k];
+      if (q != floor(q) || q < 1 || q > np || seen[(int)q - 1]) oc_error("permute: PERM is not a valid permutation vector");
+      seen[(int)q - 1] = 1;
+      perm[k] = (int)q - 1;
+    }
+    for (k = 0; k < np; k++) {
+      xs[k] = k ? xs[k - 1] * xd[k - 1] : 1;
+    }
+    for (k = 0; k < np; k++) {
+      od[k] = xd[perm[k]];
+      cnt[k] = 0;
+      if (k) oc_ *= od[k];
+    }
+    tot = oc_numel(x);
+    if (x->cls == OC_CELL) o = oc_cell_new(od[0], oc_);
+    else if (x->cls == OC_STRUCT) oc_error("permute: struct arrays are not supported");
+    else o = x->im ? oc_alloc_cplx((oc_class)x->cls, od[0], oc_) : oc_alloc((oc_class)x->cls, od[0], oc_);
+    for (t = 0; t < tot; t++) {
+      oc_idx src = 0;
+      for (k = 0; k < np; k++) src += cnt[k] * xs[perm[k]];
+      if (x->cls == OC_CELL) oc_set(&o->cell[t], oc_ref(x->cell[src]));
+      else {
+        o->re[t] = x->re[src];
+        if (x->im) o->im[t] = x->im[src];
+      }
+      for (k = 0; k < np && ++cnt[k] == od[k]; k++) cnt[k] = 0;
+    }
+    o->dq = x->dq;
+    oc_set_dims(o, np, od);
+    out[0] = o;
   }
-  if (oc_numel(p) >= 2 && p->re[0] == 1 && p->re[1] == 2) {
-    oc_idx k;
-    for (k = 2; k < oc_numel(p); k++) if (p->re[k] != (double)(k + 1)) oc_error("permute: N-D arrays are not supported");
-    out[0] = oc_ref(in[0]);
-    return;
-  }
-  oc_error("permute: PERM is not a valid permutation vector");
 }
 OCB(vec) { OC_BI_PROLOGUE; oc_nargchk("vec", nin, 1, 2); out[0] = oc_reshape(in[0], oc_numel(in[0]), 1); }
 
@@ -1194,7 +1374,7 @@ static OV *lb_map(const char *fn, OV *x, lb_rf rf, lb_cf cf, lb_dom dom, int kee
       if (dom(x->re[k])) { needc = 1; break; }
   if (needc) {
     if (!cf) oc_error("%s: not defined for complex arguments", fn);
-    o = oc_alloc_cplx((oc_class)ocls, x->r, x->c);
+    o = oc_alloc_cplx((oc_class)ocls, x->r, x->c); oc_copy_dims(o, x);
     for (k = 0; k < n; k++) {
       lb_cx z = cf(lb_c(x->re[k], lb_im(x, k)));
       o->re[k] = z.re;
@@ -1204,7 +1384,7 @@ static OV *lb_map(const char *fn, OV *x, lb_rf rf, lb_cf cf, lb_dom dom, int kee
     oc_narrow(o);
     return o;
   }
-  o = oc_alloc((oc_class)ocls, x->r, x->c);
+  o = oc_alloc((oc_class)ocls, x->r, x->c); oc_copy_dims(o, x);
   for (k = 0; k < n; k++) o->re[k] = rf(x->re[k]);
   lb_fixcls(o);
   return o;
@@ -1353,7 +1533,7 @@ OCB(abs) {
   x = in[0];
   if (!x->im) { out[0] = lb_map("abs", x, lb_absr, NULL, NULL, 1); return; }
   n = oc_numel(x);
-  o = oc_alloc((oc_class)lb_fcls(x->cls), x->r, x->c);
+  o = oc_alloc((oc_class)lb_fcls(x->cls), x->r, x->c); oc_copy_dims(o, x);
   for (k = 0; k < n; k++) o->re[k] = hypot(x->re[k], x->im[k]);
   lb_fixcls(o);
   out[0] = o;
@@ -1368,7 +1548,7 @@ static OV *lb_angle(OV *x) {
   OV *o;
   oc_idx k, n = oc_numel(x);
   lb_req_num(x, "angle");
-  o = oc_alloc((oc_class)lb_fcls(x->cls), x->r, x->c);
+  o = oc_alloc((oc_class)lb_fcls(x->cls), x->r, x->c); oc_copy_dims(o, x);
   for (k = 0; k < n; k++) o->re[k] = atan2(lb_im(x, k), x->re[k]);
   lb_fixcls(o);
   return o;
@@ -1551,7 +1731,7 @@ OCB(complex) {
   if (nin == 1) {
     oc_idx k, n = oc_numel(a);
     if (a->im) { out[0] = oc_ref(a); return; }
-    o = oc_alloc_cplx((oc_class)lb_fcls(a->cls), a->r, a->c);
+    o = oc_alloc_cplx((oc_class)lb_fcls(a->cls), a->r, a->c); oc_copy_dims(o, a);
     for (k = 0; k < n; k++) o->re[k] = a->re[k];
     out[0] = o;
     return;
@@ -1576,7 +1756,7 @@ static OV *lb_pred(const char *fn, OV *x, int which) {
   oc_idx k, n;
   if (!oc_hasdata_cls(x->cls)) oc_error("%s: wrong type argument '%s'", fn, x->cls == OC_CELL ? "cell array" : oc_class_name(x->cls));
   n = oc_numel(x);
-  o = oc_alloc(OC_LOGICAL, x->r, x->c);
+  o = oc_alloc(OC_LOGICAL, x->r, x->c); oc_copy_dims(o, x);
   for (k = 0; k < n; k++) {
     double re = x->re[k], im = lb_im(x, k);
     int v;
@@ -1665,7 +1845,7 @@ OCB(isprime) {
   x = in[0];
   lb_req_num(x, "isprime");
   n = oc_numel(x);
-  o = oc_alloc(OC_LOGICAL, x->r, x->c);
+  o = oc_alloc(OC_LOGICAL, x->r, x->c); oc_copy_dims(o, x);
   for (k = 0; k < n; k++) {
     double v = x->re[k];
     if (!lb_isint(v) || lb_im(x, k) != 0) oc_error("isprime: X contains non-integer entries");
@@ -1854,9 +2034,41 @@ static int lb_red_dim(const OV *x, int dim, int explicit_dim, oc_idx *r, oc_idx 
   *c = x->c;
   if (!explicit_dim) {
     if (x->r == 0 && x->c == 0) *c = 1;
+    if (oc_ndims(x) > 2) return lb_defdim(x);
     return (*r != 1) ? 1 : 2;
   }
   return dim;
+}
+
+/* Slices of an N-D array along dimension dim (1-based): slice s has n elements
+ * at base + k*stride, base = (s % stride) + (s / stride) * stride * n; there are
+ * m slices. od gets the dims with the reduced one set to 1 (or 0 when empty_zero
+ * and the dimension is empty). r and c override a 2-D shape (0x0 -> 0x1). */
+typedef struct {
+  oc_idx n, m, stride;
+  int nd;
+  oc_idx od[OC_MAXDIMS];
+} lb_slicer;
+static void lb_slicer_init(lb_slicer *S, const OV *x, int dim, oc_idx r, oc_idx c, int empty_zero) {
+  oc_idx d[OC_MAXDIMS], before = 1, after = 1;
+  int nd = oc_get_dims(x, d), k;
+  if (nd == 2) {
+    d[0] = r;
+    d[1] = c;
+  }
+  if (dim > OC_MAXDIMS) dim = OC_MAXDIMS;
+  for (k = 0; k < dim - 1; k++) before *= d[k];
+  for (k = dim; k < nd; k++) after *= d[k];
+  S->n = dim <= nd ? d[dim - 1] : 1;
+  S->stride = before;
+  S->m = before * after;
+  S->nd = nd > dim ? nd : dim;
+  for (k = 0; k < S->nd; k++) S->od[k] = d[k];
+  S->od[dim - 1] = (empty_zero && S->n == 0) ? 0 : 1;
+  if (empty_zero && S->n == 0) S->m = 0;
+}
+static oc_idx lb_slice_base(const lb_slicer *S, oc_idx s) {
+  return S->stride ? (s % S->stride) + (s / S->stride) * S->stride * S->n : 0;
 }
 
 enum { LB_SUM, LB_PROD, LB_ANY, LB_ALL, LB_SUMSQ };
@@ -1879,14 +2091,17 @@ static OV *lb_reduce(const char *fn, OV *x, int op, int dim, int explicit_dim, i
   else if (x->cls == OC_SINGLE) cls = OC_SINGLE;
   else cls = OC_DOUBLE;
   cplx = x->im != NULL && (op == LB_SUM || op == LB_PROD);
-  if (dim == 1) { n = r; m = c; stride = 1; }
-  else if (dim == 2) { n = c; m = r; stride = r; }
-  else { n = 1; m = r * c; stride = 1; }
-  if (dim == 1) o = cplx ? oc_alloc_cplx((oc_class)cls, 1, c) : oc_alloc((oc_class)cls, 1, c);
-  else if (dim == 2) o = cplx ? oc_alloc_cplx((oc_class)cls, r, 1) : oc_alloc((oc_class)cls, r, 1);
-  else o = cplx ? oc_alloc_cplx((oc_class)cls, r, c) : oc_alloc((oc_class)cls, r, c);
+  {
+    lb_slicer S;
+    lb_slicer_init(&S, x, dim, r, c, 0);
+    n = S.n;
+    m = S.m;
+    stride = S.stride;
+    o = oc_alloc_nd((oc_class)cls, S.nd, S.od);
+    if (cplx) oc_make_complex(o);
+  }
   for (s = 0; s < m; s++) {
-    oc_idx base = dim == 1 ? s * r : s;
+    oc_idx base = stride ? (s % stride) + (s / stride) * stride * n : 0;
     double acc = (op == LB_PROD || op == LB_ALL) ? 1 : 0, acci = 0;
     for (k = 0; k < n; k++) {
       oc_idx p = base + k * stride;
@@ -1939,12 +2154,16 @@ static void lb_cumop(const char *fn, int isprod, int nin, OV **in, OV **out) {
   x = in[0];
   lb_req_num(x, fn);
   dim = nin > 1 ? lb_getdim(in[1], fn) : lb_defdim(x);
-  o = oc_alloc_cplx((oc_class)(oc_isint_cls(x->cls) || x->cls == OC_SINGLE ? x->cls : OC_DOUBLE), x->r, x->c);
-  if (dim == 1) { n = x->r; m = x->c; stride = 1; }
-  else if (dim == 2) { n = x->c; m = x->r; stride = x->r; }
-  else { n = 1; m = oc_numel(x); stride = 1; }
+  o = oc_alloc_cplx((oc_class)(oc_isint_cls(x->cls) || x->cls == OC_SINGLE ? x->cls : OC_DOUBLE), x->r, x->c); oc_copy_dims(o, x);
+  {
+    lb_slicer S;
+    lb_slicer_init(&S, x, dim, x->r, x->c, 0);
+    n = S.n;
+    m = S.m;
+    stride = S.stride;
+  }
   for (s = 0; s < m; s++) {
-    oc_idx base = dim == 1 ? s * x->r : s;
+    oc_idx base = stride ? (s % stride) + (s / stride) * stride * n : 0;
     double a = isprod, ai = 0;
     for (k = 0; k < n; k++) {
       oc_idx p = base + k * stride;
@@ -2018,14 +2237,20 @@ static void lb_minmax(int ismax, int nin, OV **in, int nout, OV **out) {
   {
     oc_idx n, m, stride, s, k, rr, rc;
     OV *o, *ix;
-    if (dim == 1) { n = x->r; m = x->c; stride = 1; rr = n ? 1 : 0; rc = x->c; }
-    else if (dim == 2) { n = x->c; m = x->r; stride = x->r; rr = x->r; rc = n ? 1 : 0; }
-    else { n = 1; m = oc_numel(x); stride = 1; rr = x->r; rc = x->c; }
-    if (n == 0) m = 0;
-    o = cplx ? oc_alloc_cplx((oc_class)cls, rr, rc) : oc_alloc((oc_class)cls, rr, rc);
-    ix = lb_dmat(rr, rc);
+    lb_slicer S;
+    lb_slicer_init(&S, x, dim, x->r, x->c, 1);
+    n = S.n;
+    m = S.m;
+    stride = S.stride;
+    o = oc_alloc_nd((oc_class)cls, S.nd, S.od);
+    if (cplx) oc_make_complex(o);
+    ix = oc_alloc_nd(OC_DOUBLE, S.nd, S.od);
+    rr = o->r;
+    rc = o->c;
+    (void)rr;
+    (void)rc;
     for (s = 0; s < m; s++) {
-      oc_idx base = dim == 1 ? s * x->r : s, best = -1;
+      oc_idx base = stride ? (s % stride) + (s / stride) * stride * n : 0, best = -1;
       double bv = NAN, bi = 0;
       for (k = 0; k < n; k++) {
         oc_idx p = base + k * stride;
@@ -2057,13 +2282,18 @@ static void lb_cumminmax(int ismax, int nin, OV **in, int nout, OV **out) {
   lb_req_num(x, fn);
   if (x->im) oc_error("%s: complex input not supported", fn);
   dim = nin > 1 ? lb_getdim(in[1], fn) : lb_defdim(x);
-  o = oc_alloc((oc_class)(oc_isint_cls(x->cls) || x->cls == OC_SINGLE ? x->cls : OC_DOUBLE), x->r, x->c);
+  o = oc_alloc((oc_class)(oc_isint_cls(x->cls) || x->cls == OC_SINGLE ? x->cls : OC_DOUBLE), x->r, x->c); oc_copy_dims(o, x);
   ix = lb_dmat(x->r, x->c);
-  if (dim == 1) { n = x->r; m = x->c; stride = 1; }
-  else if (dim == 2) { n = x->c; m = x->r; stride = x->r; }
-  else { n = 1; m = oc_numel(x); stride = 1; }
+  oc_copy_dims(ix, x);
+  {
+    lb_slicer S;
+    lb_slicer_init(&S, x, dim, x->r, x->c, 0);
+    n = S.n;
+    m = S.m;
+    stride = S.stride;
+  }
   for (s = 0; s < m; s++) {
-    oc_idx base = dim == 1 ? s * x->r : s, bi = 0;
+    oc_idx base = stride ? (s % stride) + (s / stride) * stride * n : 0, bi = 0;
     double bv = NAN;
     for (k = 0; k < n; k++) {
       oc_idx p = base + k * stride;
@@ -2091,13 +2321,19 @@ static OV *lb_per_slice(const char *fn, OV *x, int dim, int explicit_dim, lb_sli
   OV *o;
   lb_req_num(x, fn);
   dim = lb_red_dim(x, dim, explicit_dim, &r, &c);
-  if (dim == 1) { n = r; m = c; stride = 1; o = cplx_out ? oc_alloc_cplx(OC_DOUBLE, 1, c) : lb_dmat(1, c); }
-  else if (dim == 2) { n = c; m = r; stride = r; o = cplx_out ? oc_alloc_cplx(OC_DOUBLE, r, 1) : lb_dmat(r, 1); }
-  else { n = 1; m = r * c; stride = 1; o = cplx_out ? oc_alloc_cplx(OC_DOUBLE, r, c) : lb_dmat(r, c); }
+  {
+    lb_slicer S;
+    lb_slicer_init(&S, x, dim, r, c, 0);
+    n = S.n;
+    m = S.m;
+    stride = S.stride;
+    o = oc_alloc_nd(OC_DOUBLE, S.nd, S.od);
+    if (cplx_out) oc_make_complex(o);
+  }
   bre = (double *)oc_malloc((size_t)(n > 0 ? n : 1) * sizeof(double));
   bim = (double *)oc_malloc((size_t)(n > 0 ? n : 1) * sizeof(double));
   for (s = 0; s < m; s++) {
-    oc_idx base = dim == 1 ? s * x->r : s;
+    oc_idx base = stride ? (s % stride) + (s / stride) * stride * n : 0;
     double ore = 0, oim = 0;
     for (k = 0; k < n; k++) {
       bre[k] = x->re[base + k * stride];
@@ -3273,7 +3509,7 @@ OCB(cross) {
   if (a->im || b->im) oc_error("cross: complex input not supported");
   if (oc_numel(a) == 3 && oc_numel(b) == 3 && (a->r == 1 || a->c == 1)) {
     const double *x = a->re, *y = b->re;
-    o = oc_alloc((oc_class)lb_rescls(a, b), a->r, a->c);
+    o = oc_alloc((oc_class)lb_rescls(a, b), a->r, a->c); oc_copy_dims(o, a);
     o->re[0] = x[1] * y[2] - x[2] * y[1];
     o->re[1] = x[2] * y[0] - x[0] * y[2];
     o->re[2] = x[0] * y[1] - x[1] * y[0];
@@ -6069,7 +6305,7 @@ OCB(fminsearch) {
       }
     }
   }
-  xo = oc_alloc(OC_DOUBLE, x0->r, x0->c);
+  xo = oc_alloc(OC_DOUBLE, x0->r, x0->c); oc_copy_dims(xo, x0);
   for (i = 0; i < n; i++) xo->re[i] = LBS(0, i);
 #undef LBS
   out[0] = xo;

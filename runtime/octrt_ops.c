@@ -149,7 +149,7 @@ static double op_cmp_complex(int op, double a, double b, double c, double d) {
   return 0;
 }
 
-static OV *op_elementwise(int op, OV *a, OV *b) {
+static OV *op_elementwise2d(int op, OV *a, OV *b) {
   oc_idx R, C, i, j;
   oc_idx ars, acs, brs, bcs;
   int cls, cplx, cmp = op_is_cmp(op);
@@ -251,6 +251,64 @@ static OV *op_elementwise(int op, OV *a, OV *b) {
   return res;
 }
 
+/* Replicate x (whose dims broadcast to D) to the full shape D. */
+static OV *op_bexpand(const OV *x, int n, const oc_idx *D) {
+  oc_idx xd[OC_MAXDIMS], cnt[OC_MAXDIMS], t, tot = 1, Dc = 1;
+  OV *r;
+  int k;
+  oc_get_dims(x, xd);
+  for (k = 0; k < n; k++) {
+    tot *= D[k];
+    cnt[k] = 0;
+    if (k) Dc *= D[k];
+  }
+  r = x->im ? oc_alloc_cplx((oc_class)x->cls, D[0], Dc) : oc_alloc((oc_class)x->cls, D[0], Dc);
+  for (t = 0; t < tot; t++) {
+    oc_idx src = 0, s = 1;
+    for (k = 0; k < n; k++) {
+      if (xd[k] != 1) src += cnt[k] * s;
+      s *= xd[k];
+    }
+    r->re[t] = x->re[src];
+    if (x->im) r->im[t] = x->im[src];
+    for (k = 0; k < n && ++cnt[k] == D[k]; k++) cnt[k] = 0;
+  }
+  oc_set_dims(r, n, D);
+  return r;
+}
+
+/* Elementwise operation with Octave's N-D broadcasting. Arrays of equal shape
+ * (or a scalar operand) are handled by the 2-D kernel, which sees N-D arrays
+ * as r-by-(product of the other dims); other shapes are expanded first. */
+static OV *op_elementwise(int op, OV *a, OV *b) {
+  oc_idx da[OC_MAXDIMS], db[OC_MAXDIMS], D[OC_MAXDIMS];
+  int na, nb, n, k, sa = 1, sb = 1;
+  OV *res, *ea, *eb;
+  na = oc_ndims(a);
+  nb = oc_ndims(b);
+  if (na <= 2 && nb <= 2) return op_elementwise2d(op, a, b);
+  oc_get_dims(a, da);
+  oc_get_dims(b, db);
+  n = na > nb ? na : nb;
+  for (k = 0; k < n; k++) {
+    if (da[k] == db[k]) D[k] = da[k];
+    else if (da[k] == 1) D[k] = db[k];
+    else if (db[k] == 1) D[k] = da[k];
+    else
+      oc_error_id("Octave:nonconformant-args", "operator %s: nonconformant arguments (op1 is %s, op2 is %s)",
+                  oc_op_name(op), oc_dims_str(a), oc_dims_str(b));
+    if (da[k] != D[k]) sa = 0;
+    if (db[k] != D[k]) sb = 0;
+  }
+  ea = (sa || oc_numel(a) == 1) ? oc_ref(a) : op_bexpand(a, n, D);
+  eb = (sb || oc_numel(b) == 1) ? oc_ref(b) : op_bexpand(b, n, D);
+  res = op_elementwise2d(op, ea, eb);
+  oc_unref(ea);
+  oc_unref(eb);
+  oc_set_dims(res, n, D);
+  return res;
+}
+
 OV *oc_binary(int op, OV *a, OV *b) {
   /* fast path: real double scalars */
   if (a->cls == OC_DOUBLE && b->cls == OC_DOUBLE && a->r == 1 && a->c == 1 && b->r == 1 && b->c == 1 && !a->im &&
@@ -322,6 +380,7 @@ OV *oc_unary(int op, OV *a) {
   }
   if (op == OC_OP_NOT) {
     r = oc_alloc(OC_LOGICAL, a->r, a->c);
+    oc_copy_dims(r, a);
     for (i = 0; i < n; i++) {
       if (a->re[i] != a->re[i]) {
         oc_unref(r);
@@ -340,6 +399,7 @@ OV *oc_unary(int op, OV *a) {
     }
     if (n == 1 && cls == OC_DOUBLE && !a->im) return oc_scalar(-a->re[0]);
     r = a->im ? oc_alloc_cplx((oc_class)cls, a->r, a->c) : oc_alloc((oc_class)cls, a->r, a->c);
+    oc_copy_dims(r, a);
     for (i = 0; i < n; i++) {
       r->re[i] = oc_saturate(cls, -a->re[i]);
       if (a->im) r->im[i] = -a->im[i];
@@ -619,9 +679,16 @@ static const char *op_ixname = NULL;
 static const OV *op_ixval = NULL;
 
 static void op_pos_str(char *buf, size_t bs, const char *val, int pos, int npos) {
-  if (npos <= 1) snprintf(buf, bs, "(%s)", val);
-  else if (pos == 0) snprintf(buf, bs, "(%s,_)", val);
-  else snprintf(buf, bs, "(_,%s)", val);
+  size_t m = 0;
+  int k;
+  if (npos <= 1) {
+    snprintf(buf, bs, "(%s)", val);
+    return;
+  }
+  m += (size_t)snprintf(buf + m, bs - m, "(");
+  for (k = 0; k < npos && m < bs; k++)
+    m += (size_t)snprintf(buf + m, bs - m, "%s%s", k ? "," : "", k == pos ? val : "_");
+  if (m < bs) snprintf(buf + m, bs - m, ")");
 }
 static OC_NORETURN void op_oob(oc_idx val, int pos, int npos, oc_idx extent) {
   char v[48], p[64];
@@ -737,6 +804,154 @@ static OV *op_alloc_like(const OV *x, oc_idx r, oc_idx c) {
   return res;
 }
 
+/* ------------------------------------------------------------------ N-D indexing
+ * With n subscripts an array of dims d is indexed as an n-D array whose last
+ * extent is the product of the remaining dims (Octave's rule); missing dims are 1. */
+static void op_eff_dims(const OV *x, int n, oc_idx *E) {
+  oc_idx d[OC_MAXDIMS];
+  int nd = oc_get_dims(x, d), k, m;
+  for (k = 0; k < n; k++) {
+    if (k < n - 1) E[k] = k < OC_MAXDIMS ? d[k] : 1;
+    else {
+      E[k] = 1;
+      for (m = k; m < nd; m++) E[k] *= d[m];
+    }
+  }
+}
+
+static OV *op_index_nd(OV *x, int n, OV **idx) {
+  oc_idx E[OC_MAXDIMS], rd[OC_MAXDIMS], cnt[OC_MAXDIMS], stride[OC_MAXDIMS], total = 1, t;
+  op_ix ix[OC_MAXDIMS];
+  OV *res;
+  int k;
+  if (n > OC_MAXDIMS) oc_error("index: too many subscripts");
+  op_eff_dims(x, n, E);
+  for (k = 0; k < n; k++) {
+    op_ix_make(idx[k], E[k], &ix[k], k, n, 0);
+    rd[k] = ix[k].n;
+    total *= rd[k];
+    stride[k] = k ? stride[k - 1] * E[k - 1] : 1;
+    cnt[k] = 0;
+  }
+  res = op_alloc_like(x, rd[0], total / (rd[0] ? rd[0] : 1));
+  if (!rd[0]) {
+    oc_idx c = 1;
+    for (k = 1; k < n; k++) c *= rd[k];
+    oc_unref(res);
+    res = op_alloc_like(x, 0, c);
+  }
+  for (t = 0; t < total; t++) {
+    oc_idx src = 0;
+    for (k = 0; k < n; k++) src += op_ixat(&ix[k], cnt[k]) * stride[k];
+    op_copy_elem(res, t, x, src);
+    for (k = 0; k < n && ++cnt[k] == rd[k]; k++) cnt[k] = 0;
+  }
+  for (k = 0; k < n; k++) op_ix_free(&ix[k]);
+  oc_set_dims(res, n, rd);
+  if (res->im) oc_narrow(res);
+  return res;
+}
+
+/* Give a (unique) value new dims D (n entries), keeping element (i0,i1,...) at
+ * the same subscripts; old dims are E (n entries, same meaning). */
+static OV *op_regrid(OV *v, int n, const oc_idx *E, const oc_idx *D) {
+  oc_idx on = 1, nn = 1, cnt[OC_MAXDIMS], t, Dc = 1;
+  OV *nv;
+  int k;
+  for (k = 0; k < n; k++) {
+    on *= E[k];
+    nn *= D[k];
+    cnt[k] = 0;
+    if (k) Dc *= D[k];
+  }
+  nv = op_alloc_like(v, D[0], Dc);
+  if (v->im && !nv->im) oc_make_complex(nv);
+  for (t = 0; t < on; t++) {
+    oc_idx dst = 0, s = 1;
+    for (k = 0; k < n; k++) {
+      dst += cnt[k] * s;
+      s *= D[k];
+    }
+    op_copy_elem(nv, dst, v, t);
+    for (k = 0; k < n && ++cnt[k] == E[k]; k++) cnt[k] = 0;
+  }
+  (void)nn;
+  oc_set_dims(nv, n, D);
+  return nv;
+}
+
+/* Prepare N-D indexed assignment: compute index lists against base (growing
+ * it as needed). rhs (may be NULL) sizes colons of an empty base. On return
+ * *slot may hold a new, unique base; D gets its dims (n entries). */
+static void op_nd_prepare(OV **slot, int n, OV **idx, const OV *rhs, op_ix *ix, oc_idx *D) {
+  OV *base = *slot;
+  oc_idx E[OC_MAXDIMS], rdims[OC_MAXDIMS];
+  int k, nr = 0, ri = 0, grow = 0;
+  if (n > OC_MAXDIMS) oc_error("index: too many subscripts");
+  op_eff_dims(base, n, E);
+  if (rhs) {
+    oc_idx d[OC_MAXDIMS];
+    int nd = oc_get_dims(rhs, d);
+    for (k = 0; k < nd; k++)
+      if (d[k] != 1) rdims[nr++] = d[k];
+  }
+  for (k = 0; k < n; k++) {
+    oc_idx ext = E[k];
+    /* a colon over an empty dimension of an empty base takes the next
+       non-singleton extent of the right-hand side (A = []; A(:,:,2) = ones(2,3)) */
+    if (op_is_colon(idx[k]) && oc_numel(base) == 0 && ext == 0) ext = ri < nr ? rdims[ri++] : 1;
+    op_ix_make(idx[k], ext, &ix[k], k, n, 1);
+    D[k] = ix[k].maxp > E[k] ? ix[k].maxp : E[k];
+    if (ix[k].colon && D[k] < ext) D[k] = ext;
+    if (D[k] != E[k]) grow = 1;
+  }
+  if (grow) {
+    oc_idx on = 1;
+    for (k = 0; k < n; k++) on *= E[k];
+    if (on == 0) {
+      /* empty base: just allocate the new shape */
+      oc_idx c = 1;
+      OV *nv;
+      for (k = 1; k < n; k++) c *= D[k];
+      nv = op_alloc_like(base, D[0], c);
+      if (base->im) oc_make_complex(nv);
+      oc_set_dims(nv, n, D);
+      oc_set(slot, nv);
+    } else {
+      oc_set(slot, op_regrid(base, n, E, D));
+    }
+  }
+}
+
+/* A(idx...) = rhs is conformant when the non-singleton extents agree in order. */
+static int op_nd_conform(const op_ix *ix, int n, const OV *rhs) {
+  oc_idx a[OC_MAXDIMS], b[OC_MAXDIMS], d[OC_MAXDIMS];
+  int na = 0, nb = 0, k, nd = oc_get_dims(rhs, d);
+  for (k = 0; k < n; k++)
+    if (ix[k].n != 1) a[na++] = ix[k].n;
+  for (k = 0; k < nd; k++)
+    if (d[k] != 1) b[nb++] = d[k];
+  if (na != nb) return 0;
+  for (k = 0; k < na; k++)
+    if (a[k] != b[k]) return 0;
+  return 1;
+}
+
+/* Exchange the contents of two values (not their reference counts). */
+static void op_swap_contents(OV *a, OV *b) {
+  OV t = *a;
+  int32_t ra = a->refc, rb = b->refc;
+  *a = *b;
+  *b = t;
+  a->refc = ra;
+  b->refc = rb;
+  /* inline scalar storage moved with the struct: repoint it */
+  if (a->re == b->sbuf) a->re = a->sbuf;
+  if (a->im == b->sbuf + 1) a->im = a->sbuf + 1;
+  if (b->re == a->sbuf) b->re = b->sbuf;
+  if (b->im == a->sbuf + 1) b->im = b->sbuf + 1;
+}
+
 static OV *op_index_impl(OV *x, int n, OV **idx);
 
 OV *oc_index(OV *x, int n, OV **idx) {
@@ -828,21 +1043,16 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
     }
     res = op_alloc_like(x, rr, rc);
     for (k = 0; k < ix.n; k++) op_copy_elem(res, k, x, op_ixat(&ix, k));
+    /* an N-D numeric index gives its shape to the result */
+    if (!ix.colon && !ix.logical && rr == idx[0]->r && rc == idx[0]->c) oc_copy_dims(res, idx[0]);
     op_ix_free(&ix);
     if (res->im) oc_narrow(res);
     return res;
   }
+  if (n >= 3) return op_index_nd(x, n, idx);
   {
     op_ix ir, ic;
     oc_idx i, j;
-    int k;
-    for (k = 2; k < n; k++) {
-      if (!op_is_colon(idx[k])) {
-        oc_idx q = oc_numel(idx[k]) == 1 ? (oc_idx)idx[k]->re[0] : -1;
-        if (q != 1) oc_error_id("Octave:index-out-of-bounds", "index (_,_,%lld): out of bound; value %lld out of bound 1",
-                                (long long)q, (long long)q);
-      }
-    }
     op_ix_make(idx[0], x->r, &ir, 0, 2, 0);
     op_ix_make(idx[1], x->c, &ic, 1, 2, 0);
     res = op_alloc_like(x, ir.n, ic.n);
@@ -964,9 +1174,12 @@ OV *oc_end(OV *x, int k, int n) {
   if (!x) return oc_scalar(0);
   if (x->cls == OC_FUNC) oc_error("'end': nonconformant arguments");
   if (n == 1) return oc_scalar((double)oc_numel(x));
-  if (k == 0) return oc_scalar((double)x->r);
-  if (k == 1) return oc_scalar((double)x->c);
-  return oc_scalar(1);
+  {
+    oc_idx E[OC_MAXDIMS];
+    if (n > OC_MAXDIMS || k >= n) return oc_scalar(1);
+    op_eff_dims(x, n, E);
+    return oc_scalar((double)E[k]);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1202,13 +1415,35 @@ static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
     }
     for (k = 0; k < K; k++) op_put_elem(base, op_ixat(&ix, k), rhs, rn == 1 ? 0 : k);
     op_ix_free(&ix);
+  } else if (n >= 3) {
+    op_ix ix[OC_MAXDIMS];
+    oc_idx D[OC_MAXDIMS], cnt[OC_MAXDIMS], stride[OC_MAXDIMS], t;
+    int k;
+    op_nd_prepare(slot, n, idx, rhs, ix, D);
+    base = *slot;
+    K = 1;
+    for (k = 0; k < n; k++) {
+      K *= ix[k].n;
+      stride[k] = k ? stride[k - 1] * D[k - 1] : 1;
+      cnt[k] = 0;
+    }
+    if (rn != 1 && !op_nd_conform(ix, n, rhs)) {
+      char a[256];
+      int m = 0;
+      for (k = 0; k < n; k++) m += snprintf(a + m, sizeof a - (size_t)m, k ? "x%lld" : "%lld", (long long)ix[k].n);
+      for (k = 0; k < n; k++) op_ix_free(&ix[k]);
+      oc_error_id("Octave:nonconformant-args", "=: nonconformant arguments (op1 is %s, op2 is %s)", a, oc_dims_str(rhs));
+    }
+    for (t = 0; t < K; t++) {
+      oc_idx dst = 0;
+      for (k = 0; k < n; k++) dst += op_ixat(&ix[k], cnt[k]) * stride[k];
+      op_put_elem(base, dst, rhs, rn == 1 ? 0 : t);
+      for (k = 0; k < n && ++cnt[k] == ix[k].n; k++) cnt[k] = 0;
+    }
+    for (k = 0; k < n; k++) op_ix_free(&ix[k]);
   } else {
     op_ix ir, ic;
     oc_idx i, j, R, C;
-    int k;
-    for (k = 2; k < n; k++)
-      if (!op_is_colon(idx[k]) && !(oc_numel(idx[k]) == 1 && idx[k]->re[0] == 1))
-        oc_error("N-dimensional indexed assignment is not supported by octc");
     if (op_is_colon(idx[0]) && base->r == 0)
       op_ix_make(idx[0], (rn == 1) ? 1 : (op_is_colon(idx[1]) ? rhs->r : (oc_numel(idx[1]) == 1 ? rn : rhs->r)), &ir,
                  0, 2, 1);
@@ -1257,6 +1492,23 @@ static oc_idx op_single_pos(OV *base, int n, OV **idx) {
       else if (base->r <= 1) op_resize(base, 1, p + 1);
       else oc_error("Octave:index out of bound; value %lld out of bound %lld", (long long)(p + 1), (long long)N);
     }
+    return p;
+  } else if (n >= 3) {
+    /* caller holds base == *slot-equivalent; regridding replaces its contents */
+    op_ix ix[OC_MAXDIMS];
+    oc_idx D[OC_MAXDIMS], p = 0, s = 1;
+    OV *tmp = oc_ref(base);
+    int k, bad = 0;
+    op_nd_prepare(&tmp, n, idx, NULL, ix, D);
+    for (k = 0; k < n; k++) {
+      if (ix[k].n != 1) bad = 1;
+      else p += op_ixat(&ix[k], 0) * s;
+      s *= D[k];
+      op_ix_free(&ix[k]);
+    }
+    if (tmp != base) op_swap_contents(base, tmp);
+    oc_unref(tmp);
+    if (bad) oc_error("invalid number of elements in indexed assignment; a single element is required");
     return p;
   } else {
     op_ix ir, ic;
@@ -1456,6 +1708,70 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
       if (!del[k]) op_copy_elem(res, m++, x, k);
     free(del);
     op_ix_free(&ix);
+    return res;
+  }
+  if (n >= 3) {
+    /* exactly one subscript may select less than its whole extent; those
+       slices are removed along that dimension */
+    op_ix ix[OC_MAXDIMS];
+    oc_idx E[OC_MAXDIMS], D[OC_MAXDIMS], cnt[OC_MAXDIMS], t, on = 1, keep = 0, Dc = 1;
+    char *del = NULL;
+    int k, which = -1;
+    if (n > OC_MAXDIMS) oc_error("index: too many subscripts");
+    op_eff_dims(x, n, E);
+    for (k = 0; k < n; k++) {
+      op_ix_make(idx[k], E[k], &ix[k], k, n, 0);
+      on *= E[k];
+      cnt[k] = 0;
+    }
+    for (k = 0; k < n; k++) {
+      int full = ix[k].colon;
+      if (!full) {
+        char *seen = (char *)oc_calloc((size_t)(E[k] ? E[k] : 1), 1);
+        oc_idx q, m = 0;
+        for (q = 0; q < ix[k].n; q++)
+          if (!seen[ix[k].p[q]]) {
+            seen[ix[k].p[q]] = 1;
+            m++;
+          }
+        full = m == E[k];
+        if (!full) {
+          if (which >= 0) {
+            free(seen);
+            free(del);
+            for (k = 0; k < n; k++) op_ix_free(&ix[k]);
+            oc_error("a null assignment can only have one non-colon index");
+          }
+          which = k;
+          del = seen;
+        } else
+          free(seen);
+      }
+    }
+    if (which < 0) {
+      /* everything deleted: Octave keeps the shape with a zero first extent */
+      for (k = 0; k < n; k++) op_ix_free(&ix[k]);
+      res = op_alloc_like(x, 0, 0);
+      for (k = 0; k < n; k++) D[k] = k == 0 ? 0 : E[k];
+      oc_set_dims(res, n, D);
+      return res;
+    }
+    for (k = 0; k < n; k++) D[k] = E[k];
+    for (t = 0; t < E[which]; t++)
+      if (!del[t]) keep++;
+    D[which] = keep;
+    for (k = 1; k < n; k++) Dc *= D[k];
+    res = op_alloc_like(x, D[0], Dc);
+    {
+      oc_idx dst = 0;
+      for (t = 0; t < on; t++) {
+        if (!del[cnt[which]]) op_copy_elem(res, dst++, x, t);
+        for (k = 0; k < n && ++cnt[k] == E[k]; k++) cnt[k] = 0;
+      }
+    }
+    free(del);
+    for (k = 0; k < n; k++) op_ix_free(&ix[k]);
+    oc_set_dims(res, n, D);
     return res;
   }
   {

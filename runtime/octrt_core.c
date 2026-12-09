@@ -582,7 +582,7 @@ OV *oc_convert(const OV *v, int cls) {
     oc_error("invalid conversion from cell array");
   }
   if (v->cls > OC_UINT64) oc_error("invalid conversion from %s to %s", oc_class_name(v->cls), oc_class_name(cls));
-  w = oc_alloc((oc_class)cls, v->r, v->c);
+  w = oc_alloc((oc_class)cls, v->r, v->c); oc_copy_dims(w, v);
   if (cls == OC_LOGICAL) {
     if (v->im) oc_error("logical: complex values cannot be converted to logical");
     for (i = 0; i < n; i++) {
@@ -1007,8 +1007,8 @@ void oc_nargchk(const char *fname, int nin, int lo, int hi) {
 void oc_nargoutchk(const char *fname, int nout, int hi) {
   if (nout > hi) oc_error("%s: function called with too many outputs", fname);
 }
-int oc_parse_dims(const char *fname, int nin, OV **in, oc_idx *r, oc_idx *c, int def_cls) {
-  int cls = def_cls, n = nin, i;
+int oc_parse_dims_nd(const char *fname, int nin, OV **in, int *ndp, oc_idx *dims, int def_cls) {
+  int cls = def_cls, n = nin, i, nd = 0;
   while (n > 0 && in[n - 1]->cls == OC_CHAR) {
     char *s = oc_to_cstr(in[n - 1]);
     int k = oc_class_from_name(s);
@@ -1029,7 +1029,8 @@ int oc_parse_dims(const char *fname, int nin, OV **in, oc_idx *r, oc_idx *c, int
     n -= 2;
   }
   if (n == 0) {
-    *r = *c = 1;
+    dims[0] = dims[1] = 1;
+    nd = 2;
   } else if (n == 1) {
     OV *d = in[0];
     oc_idx k = oc_numel(d);
@@ -1037,37 +1038,52 @@ int oc_parse_dims(const char *fname, int nin, OV **in, oc_idx *r, oc_idx *c, int
     if (k == 1) {
       double x = d->re[0];
       if (x != x) oc_error("%s: NaN is invalid as size specification", fname);
-      *r = *c = x < 0 ? 0 : (oc_idx)x;
+      dims[0] = dims[1] = x < 0 ? 0 : (oc_idx)x;
+      nd = 2;
     } else if (k >= 2) {
-      *r = d->re[0] < 0 ? 0 : (oc_idx)d->re[0];
-      *c = d->re[1] < 0 ? 0 : (oc_idx)d->re[1];
-      for (i = 2; i < k; i++)
-        if (d->re[i] != 1) oc_error("%s: N-dimensional arrays are not supported by octc", fname);
+      if (k > OC_MAXDIMS) oc_error("%s: too many dimensions", fname);
+      for (i = 0; i < k; i++) {
+        if (d->re[i] != d->re[i]) oc_error("%s: NaN is invalid as size specification", fname);
+        dims[i] = d->re[i] < 0 ? 0 : (oc_idx)d->re[i];
+      }
+      nd = (int)k;
     } else {
-      *r = *c = 0;
+      dims[0] = dims[1] = 0;
+      nd = 2;
     }
   } else {
-    double x = oc_to_double(in[0], fname), y = oc_to_double(in[1], fname);
-    if (x != x || y != y) oc_error("%s: NaN is invalid as size specification", fname);
-    *r = x < 0 ? 0 : (oc_idx)x;
-    *c = y < 0 ? 0 : (oc_idx)y;
-    for (i = 2; i < n; i++)
-      if (oc_to_double(in[i], fname) != 1) oc_error("%s: N-dimensional arrays are not supported by octc", fname);
+    if (n > OC_MAXDIMS) oc_error("%s: too many dimensions", fname);
+    for (i = 0; i < n; i++) {
+      double x = oc_to_double(in[i], fname);
+      if (x != x) oc_error("%s: NaN is invalid as size specification", fname);
+      dims[i] = x < 0 ? 0 : (oc_idx)x;
+    }
+    nd = n;
   }
+  while (nd > 2 && dims[nd - 1] == 1) nd--;
+  *ndp = nd;
   return cls;
 }
 
+int oc_parse_dims(const char *fname, int nin, OV **in, oc_idx *r, oc_idx *c, int def_cls) {
+  oc_idx d[OC_MAXDIMS];
+  int nd, cls = oc_parse_dims_nd(fname, nin, in, &nd, d, def_cls), k;
+  *r = d[0];
+  *c = 1;
+  for (k = 1; k < nd; k++) *c *= d[k];
+  return cls;
+}
 OV *oc_real_part(const OV *v) {
   OV *w;
   if (v->cls > OC_UINT64) oc_error("real: wrong type argument '%s'", oc_class_name(v->cls));
-  w = oc_alloc(v->cls == OC_CHAR || v->cls == OC_LOGICAL ? OC_DOUBLE : (oc_class)v->cls, v->r, v->c);
+  w = oc_alloc(v->cls == OC_CHAR || v->cls == OC_LOGICAL ? OC_DOUBLE : (oc_class)v->cls, v->r, v->c); oc_copy_dims(w, v);
   if (oc_numel(v)) memcpy(w->re, v->re, sizeof(double) * (size_t)oc_numel(v));
   return w;
 }
 OV *oc_imag_part(const OV *v) {
   OV *w;
   if (v->cls > OC_UINT64) oc_error("imag: wrong type argument '%s'", oc_class_name(v->cls));
-  w = oc_alloc(v->cls == OC_CHAR || v->cls == OC_LOGICAL ? OC_DOUBLE : (oc_class)v->cls, v->r, v->c);
+  w = oc_alloc(v->cls == OC_CHAR || v->cls == OC_LOGICAL ? OC_DOUBLE : (oc_class)v->cls, v->r, v->c); oc_copy_dims(w, v);
   if (v->im && oc_numel(v)) memcpy(w->re, v->im, sizeof(double) * (size_t)oc_numel(v));
   return w;
 }
@@ -1150,10 +1166,14 @@ OV *oc_cell_from_values(int n, OV **v, int row) {
 }
 int oc_dims_match(const OV *a, const OV *b) { return a->r == b->r && a->c == b->c; }
 const char *oc_dims_str(const OV *v) {
-  static char buf[4][48];
+  static char buf[4][160];
   static int k = 0;
+  oc_idx d[OC_MAXDIMS];
+  int nd = oc_get_dims(v, d), i;
+  size_t m = 0;
   k = (k + 1) & 3;
-  snprintf(buf[k], sizeof(buf[k]), "%lldx%lld", (long long)v->r, (long long)v->c);
+  for (i = 0; i < nd && m < sizeof(buf[k]); i++)
+    m += (size_t)snprintf(buf[k] + m, sizeof(buf[k]) - m, i ? "x%lld" : "%lld", (long long)d[i]);
   return buf[k];
 }
 double oc_now(void) {
@@ -1408,8 +1428,46 @@ static const char *cr_func_text(const OV *v) {
   return v->f->text ? v->f->text : (v->f->name ? v->f->name : "<function>");
 }
 
-void oc_print_value(OV *v, const char *name, int ind) {
-  oc_idx n = oc_numel(v), i, j;
+/* N-D numeric/char/logical display: one "ans(:,:,k,...) =" block per page,
+ * each formatted on its own like Octave. Returns 1 if v was handled. */
+static int cr_print_nd_pages(OV *v, int ind) {
+  oc_idx d[OC_MAXDIMS], cnt[OC_MAXDIMS], pages = 1, p, psz;
+  int nd = oc_get_dims(v, d), k;
+  if (nd <= 2 || v->cls == OC_CELL || v->cls == OC_STRUCT || v->cls == OC_FUNC || oc_numel(v) == 0) return 0;
+  for (k = 2; k < nd; k++) {
+    pages *= d[k];
+    cnt[k] = 0;
+  }
+  psz = d[0] * d[1];
+  for (p = 0; p < pages; p++) {
+    OV *pg = v->im ? oc_alloc_cplx((oc_class)v->cls, d[0], d[1]) : oc_alloc((oc_class)v->cls, d[0], d[1]);
+    char lbl[256];
+    size_t m = 0;
+    if (psz) memcpy(pg->re, v->re + p * psz, sizeof(double) * (size_t)psz);
+    if (v->im && psz) memcpy(pg->im, v->im + p * psz, sizeof(double) * (size_t)psz);
+    pg->dq = v->dq;
+    m += (size_t)snprintf(lbl + m, sizeof lbl - m, "ans(:,:");
+    for (k = 2; k < nd && m < sizeof lbl; k++) m += (size_t)snprintf(lbl + m, sizeof lbl - m, ",%lld", (long long)(cnt[k] + 1));
+    if (m < sizeof lbl) snprintf(lbl + m, sizeof lbl - m, ")");
+    cr_pad(ind);
+    printf("%s =\n\n", lbl);
+    if (pg->cls == OC_CHAR) {
+      cr_print_charmat(pg, ind);
+      putchar('\n');
+    } else if (psz == 1) {
+      char buf[160];
+      cr_scalar_str(buf, sizeof(buf), pg);
+      cr_pad(ind);
+      printf("%s\n\n", buf);
+    } else
+      cr_print_numeric_rows(pg, ind, 1);
+    oc_unref(pg);
+    for (k = 2; k < nd && ++cnt[k] == d[k]; k++) cnt[k] = 0;
+  }
+  return 1;
+}
+
+void oc_print_value(OV *v, const char *name, int ind) {  oc_idx n = oc_numel(v), i, j;
   char buf[160];
   switch (v->cls) {
   case OC_CELL:
@@ -1465,6 +1523,12 @@ void oc_print_value(OV *v, const char *name, int ind) {
     else printf("%s = @%s\n", name, v->f->name);
     return;
   case OC_CHAR:
+    if (oc_ndims(v) > 2 && n > 0) {
+      cr_pad(ind);
+      printf("%s =\n\n", name);
+      cr_print_nd_pages(v, ind);
+      return;
+    }
     if (v->r == 1 || n == 0) {
       char *s = n ? oc_row_cstr(v, 0) : oc_strdup("");
       cr_pad(ind);
@@ -1493,6 +1557,7 @@ void oc_print_value(OV *v, const char *name, int ind) {
   }
   cr_pad(ind);
   printf("%s =\n\n", name);
+  if (cr_print_nd_pages(v, ind)) return;
   if (v->magic == 3) printf("Diagonal Matrix\n\n");
   cr_print_numeric_rows(v, ind, 1);
 }
@@ -1541,6 +1606,7 @@ void oc_disp(OV *v) {
     break;
   }
   if (n == 0) return;
+  if (cr_print_nd_pages(v, 0)) return;
   if (n == 1) {
     cr_scalar_str(buf, sizeof(buf), v);
     printf("%s\n", buf);

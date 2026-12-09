@@ -659,7 +659,7 @@ OCB(merge) {
     OV *m = in[0], *r;
     oc_idx k, n = oc_numel(m);
     if (!oc_hasdata_cls(in[1]->cls) || !oc_hasdata_cls(in[2]->cls)) oc_error("merge: TVAL and FVAL must be arrays");
-    r = oc_alloc(OC_DOUBLE, m->r, m->c);
+    r = oc_alloc(OC_DOUBLE, m->r, m->c); oc_copy_dims(r, m);
     for (k = 0; k < n; k++) {
       OV *src = m->re[k] != 0 ? in[1] : in[2];
       r->re[k] = oc_numel(src) == 1 ? src->re[0] : src->re[k];

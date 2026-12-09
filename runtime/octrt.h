@@ -330,6 +330,7 @@ void oc_nargoutchk(const char *fname, int nout, int hi);
 /* Parse dimension arguments like zeros(n), zeros(r,c), zeros([r c]), zeros(..., 'class').
  * Returns class (default def_cls) and fills r,c. */
 int oc_parse_dims(const char *fname, int nin, OV **in, oc_idx *r, oc_idx *c, int def_cls);
+int oc_parse_dims_nd(const char *fname, int nin, OV **in, int *nd, oc_idx *dims, int def_cls); /* N-D sizes */
 OV *oc_real_part(const OV *v);
 OV *oc_imag_part(const OV *v);
 OV *oc_reshape(const OV *v, oc_idx r, oc_idx c);

@@ -300,7 +300,7 @@ static OV *sx_charpred(const char *fname, int nin, OV **in, int (*f)(int)) {
   x = in[0];
   if (x->cls == OC_CELL || x->cls == OC_STRUCT || x->cls == OC_FUNC)
     oc_error("%s: wrong type argument '%s'", fname, oc_class_name(x->cls));
-  res = oc_alloc(OC_LOGICAL, x->r, x->c);
+  res = oc_alloc(OC_LOGICAL, x->r, x->c); oc_copy_dims(res, x);
   if (x->cls == OC_CHAR)
     for (i = 0; i < oc_numel(x); i++) res->re[i] = f((int)x->re[i]) ? 1 : 0;
   return res;
@@ -415,8 +415,17 @@ OCB(cell) {
   oc_idx r, c;
   OC_BI_PROLOGUE;
   if (nin == 0) { out[0] = oc_cell_new(0, 0); return; }
-  oc_parse_dims("cell", nin, in, &r, &c, OC_DOUBLE);
-  out[0] = oc_cell_new(r, c);
+  {
+    oc_idx d[OC_MAXDIMS];
+    int nd;
+    oc_parse_dims_nd("cell", nin, in, &nd, d, OC_DOUBLE);
+    r = d[0];
+    c = 1;
+    for (nd = nd; nd > 1; nd--) c *= d[nd - 1];
+    out[0] = oc_cell_new(r, c);
+    oc_parse_dims_nd("cell", nin, in, &nd, d, OC_DOUBLE);
+    oc_set_dims(out[0], nd, d);
+  }
 }
 
 static void sx_setfield(OV *s, oc_idx e, const char *name, OV *v) {
@@ -970,7 +979,7 @@ static OV *sx_strcmp(const char *fname, int nin, OV **in, int ci, int withn) {
     if (a->cls == OC_CELL && b->cls == OC_CELL) {
       if (oc_isscalar(a) || oc_isscalar(b) || (a->r == b->r && a->c == b->c)) {
         const OV *big = oc_isscalar(a) ? b : a;
-        res = oc_alloc(OC_LOGICAL, big->r, big->c);
+        res = oc_alloc(OC_LOGICAL, big->r, big->c); oc_copy_dims(res, big);
         for (i = 0; i < oc_numel(big); i++) {
           const OV *x = oc_isscalar(a) ? a->cell[0] : a->cell[i];
           const OV *y = oc_isscalar(b) ? b->cell[0] : b->cell[i];
@@ -982,7 +991,7 @@ static OV *sx_strcmp(const char *fname, int nin, OV **in, int ci, int withn) {
     }
     cc = a->cls == OC_CELL ? a : b;
     other = a->cls == OC_CELL ? b : a;
-    res = oc_alloc(OC_LOGICAL, cc->r, cc->c);
+    res = oc_alloc(OC_LOGICAL, cc->r, cc->c); oc_copy_dims(res, cc);
     if (other->cls == OC_CHAR && other->r <= 1)
       for (i = 0; i < oc_numel(cc); i++) res->re[i] = sx_streq1(cc->cell[i], other, ci, n);
     return res;
@@ -1439,7 +1448,7 @@ OCB(str2double) {
   if (nin != 1) oc_error("Invalid call to str2double");
   x = in[0];
   if (x->cls == OC_CELL) {
-    res = oc_alloc(OC_DOUBLE, x->r, x->c);
+    res = oc_alloc(OC_DOUBLE, x->r, x->c); oc_copy_dims(res, x);
     for (i = 0; i < oc_numel(x); i++) {
       OV *e = x->cell[i];
       res->re[i] = NAN;
@@ -1463,7 +1472,7 @@ OCB(str2double) {
   } else if (oc_isempty(x)) {
     res = oc_scalar(NAN);
   } else {
-    res = oc_alloc(OC_DOUBLE, x->r, x->c);
+    res = oc_alloc(OC_DOUBLE, x->r, x->c); oc_copy_dims(res, x);
     for (i = 0; i < oc_numel(res); i++) res->re[i] = NAN;
   }
   oc_narrow(res);
