@@ -123,3 +123,20 @@ a2 = 20
    2   2   2
    2   2   2
    2   2   2
+st =
+
+  1x1x2 struct array containing the fields:
+
+    x
+
+c3 = {1x1x2 Cell Array}
+   1   2   3   4   0   0   0   0
+n = 1
+   2   2   2
+   2   2   2
+   2   2   2
+   2   2   2
+   7   8
+   2   2   2
+   5   6
+   7   8

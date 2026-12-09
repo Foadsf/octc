@@ -102,8 +102,8 @@ g = double(int8(A));
 disp(size(g));
 h = abs(-A);
 disp(size(h));
-s(1, 1, 2).x = 5;
-s
+st(1, 1, 2).x = 5;
+st
 c3 = cell(1, 1, 2)
 m = A;
 m(m > 4) = 0;
