@@ -57,6 +57,10 @@ static std::string readFile(const fs::path &p) {
 }
 
 static void writeFile(const fs::path &p, const std::string &s) {
+  if (p.has_parent_path()) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+  }
   std::ofstream out(p, std::ios::binary);
   if (!out) throw std::runtime_error("cannot write '" + p.string() + "'");
   out << s;
@@ -526,6 +530,10 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
     else if (multi) out = (o.output.empty() ? stem : o.output) + "-" + t;
     else out = stem;
     if (win && out.extension() != ".exe") out += ".exe";
+    if (out.has_parent_path()) {
+      std::error_code dec;
+      fs::create_directories(out.parent_path(), dec);  // -o dist/App creates dist/
+    }
     std::vector<std::string> cmd = compileCommand(tc, o, triple, cfile, out);
     int r = runCommand(cmd);
     if (r != 0) {
