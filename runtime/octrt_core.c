@@ -1484,6 +1484,11 @@ void oc_print_value(OV *v, const char *name, int ind) {  oc_idx n = oc_numel(v),
       printf("%s = {}(%s)\n", name, oc_dims_str(v));
       return;
     }
+    if (oc_ndims(v) > 2) {
+      cr_pad(ind);
+      printf("%s = {%s Cell Array}\n", name, oc_dims_str(v));
+      return;
+    }
     cr_pad(ind);
     printf("%s =\n", name);
     cr_pad(ind);
@@ -1586,6 +1591,10 @@ void oc_disp(OV *v) {
   case OC_CELL:
     if (n == 0) {
       printf("{}(%s)\n", oc_dims_str(v));
+      return;
+    }
+    if (oc_ndims(v) > 2) {
+      printf("{%s Cell Array}\n", oc_dims_str(v));
       return;
     }
     printf("{\n");
@@ -2413,7 +2422,16 @@ static void cr_mapfun(const char *who, int cellmode, int nin, OV **in, int nout,
         if (results[e]) anyv = 1;
       if (!anyv && n > 0) break;
     }
-    if (uniform) {
+    if (uniform && n > 0 && results[k * n] && results[k * n]->cls == OC_CELL) {
+      /* 1x1 cell results concatenate into a cell array (Octave allows this) */
+      res = oc_cell_new(in[1]->r, in[1]->c);
+      for (e = 0; e < n; e++) {
+        OV *r = results[k * n + e];
+        if (!r || r->cls != OC_CELL || oc_numel(r) != 1)
+          oc_error("%s: all values must be scalars when UniformOutput = true; use the 'UniformOutput', false options", who);
+        oc_set(&res->cell[e], oc_ref(r->cell[0]));
+      }
+    } else if (uniform) {
       int cls = OC_DOUBLE, cplx = 0;
       for (e = 0; e < n; e++) {
         OV *r = results[k * n + e];
@@ -2438,6 +2456,7 @@ static void cr_mapfun(const char *who, int cellmode, int nin, OV **in, int nout,
         if (results[k * n + e]) oc_set(&res->cell[e], oc_ref(results[k * n + e]));
       }
     }
+    oc_copy_dims(res, in[1]);
     out[k] = res;
   }
   for (e = 0; e < n * no; e++) oc_unref(results[e]);

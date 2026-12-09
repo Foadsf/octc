@@ -87,3 +87,39 @@ disp(size([ones(2, 2, 2), zeros(2, 1, 2)]));
 nd = ndims(ones(1, 1, 1, 1))
 sz = size(zeros(3, 1, 2), 2)
 [a1, a2] = size(zeros(3, 4, 5))
+
+% shape through arrayfun/cellfun, N-D struct and cell display
+A = reshape(1:8, 2, 2, 2);
+c = arrayfun(@(x) x * 2, A);
+disp(size(c));
+d = cellfun(@(x) x + 1, num2cell(A));
+disp(size(d));
+e = cellfun(@(x) {x}, num2cell(A));
+disp(size(e));
+f = logical(A > 3);
+disp(size(f));
+g = double(int8(A));
+disp(size(g));
+h = abs(-A);
+disp(size(h));
+s(1, 1, 2).x = 5;
+s
+c3 = cell(1, 1, 2)
+m = A;
+m(m > 4) = 0;
+disp(m(:)');
+n = any(A(:) > 7)
+z = round(A / 3);
+disp(size(z));
+y = mod(A, 3);
+disp(size(y));
+p = A.^2;
+disp(size(p));
+q = 1 - A;
+disp(size(q));
+idx = find(A > 6);
+disp(idx');
+w = isnan(A) | A > 4;
+disp(size(w));
+v = A(:, :, 2)';
+disp(v);
