@@ -72,7 +72,7 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: Install QEMU user-mode emulators
-        run: sudo apt-get update && sudo apt-get install -y qemu-user-static
+        run: sudo apt-get update && sudo apt-get install -y qemu-user
       - name: Build octc
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
       - name: Build for every target
@@ -85,11 +85,11 @@ jobs:
       - name: Run linux-x64 (static musl) binaries
         run: python3 tests/run_tests.py --octc build/octc --target linux-x64
       - name: Run linux-arm64 binaries under QEMU
-        run: python3 tests/run_tests.py --octc build/octc --target linux-arm64 --runner qemu-aarch64-static
+        run: python3 tests/run_tests.py --octc build/octc --target linux-arm64 --runner qemu-aarch64
       - name: Run linux-riscv64 binaries under QEMU
-        run: python3 tests/run_tests.py --octc build/octc --target linux-riscv64 --runner qemu-riscv64-static
+        run: python3 tests/run_tests.py --octc build/octc --target linux-riscv64 --runner qemu-riscv64
       - name: Run linux-armv7 binaries under QEMU
-        run: python3 tests/run_tests.py --octc build/octc --target linux-armv7 --runner qemu-arm-static
+        run: python3 tests/run_tests.py --octc build/octc --target linux-armv7 --runner qemu-arm
       - name: Static-linkage check
         run: |
           build/octc build examples/hello.m --target linux-arm64 -o hello-arm64
@@ -103,7 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install GNU Octave and build tools
-        run: sudo apt-get update && sudo apt-get install -y octave-cli cmake g++
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends octave cmake g++
       - name: Build octc
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
       - name: Regenerate expectations with the distro Octave and compare

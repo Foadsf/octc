@@ -37,14 +37,14 @@ jobs:
       - name: Smoke test (native or QEMU)
         if: startsWith(matrix.target, 'linux')
         run: |
-          sudo apt-get update && sudo apt-get install -y qemu-user-static
+          sudo apt-get update && sudo apt-get install -y qemu-user
           BIN=dist/${{ matrix.target }}/octc
           file "$BIN"
           case "${{ matrix.target }}" in
             linux-x64) RUN="" ;;
-            linux-arm64) RUN=qemu-aarch64-static ;;
-            linux-armv7) RUN=qemu-arm-static ;;
-            linux-riscv64) RUN=qemu-riscv64-static ;;
+            linux-arm64) RUN=qemu-aarch64 ;;
+            linux-armv7) RUN=qemu-arm ;;
+            linux-riscv64) RUN=qemu-riscv64 ;;
           esac
           $RUN "$BIN" version
           $RUN "$BIN" emit-c examples/hello.m -o /tmp/hello.c

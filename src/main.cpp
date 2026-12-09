@@ -125,6 +125,14 @@ static std::string findExe(const std::string &name) {
   return "";
 }
 
+static bool hostArchIsArm() {
+#if defined(__aarch64__) || defined(_M_ARM64) || defined(__arm__)
+  return true;
+#else
+  return false;
+#endif
+}
+
 static std::string hostOS() {
 #if defined(_WIN32)
   return "windows";
@@ -312,7 +320,7 @@ static Toolchain findToolchain(const Options &o, bool cross) {
   return {};
 }
 
-static std::vector<std::string> compileCommand(const Toolchain &tc, const Options &o, const std::string &triple,
+static std::vector<std::string> compileCommand(const Toolchain &tc, const Options &o, std::string triple,
                                                const fs::path &cfile, const fs::path &out) {
   std::vector<std::string> c;
   bool win = triple.empty() ? hostOS() == "windows" : tripleIsWindows(triple);
@@ -326,6 +334,10 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   }
   if (tc.kind == "zig") c = {tc.exe, "cc"};
   else c = {tc.exe};
+  // Zig treats "native OS + -mcpu=baseline" as a foreign target and then links no libSystem on
+  // macOS; naming the macOS triple explicitly makes it use its bundled libSystem stubs.
+  if (tc.kind == "zig" && triple.empty() && hostOS() == "macos" && !o.nativeCpu)
+    triple = std::string(hostArchIsArm() ? "aarch64" : "x86_64") + "-macos";
   if (!triple.empty()) {
     c.push_back("-target");
     c.push_back(triple);
