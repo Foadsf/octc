@@ -1127,6 +1127,9 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
   case GT_HGGROUP:
     if (gui_get(o, "LevelStep")) gui_contour_changed(o, canon);
     break;
+  case GT_UITABLE:
+    gui_table_changed(o, canon);
+    break;
   case GT_ROOT:
     if (gui_ieq(canon, "CurrentFigure") && gui_is_handle_ov(nv)) {
       gui_obj *f = gui_from_handle(nv->re[0]);
@@ -1208,6 +1211,11 @@ static OV *gui_get_value(gui_obj *o, const char *name) {
     double l[2];
     gui_axis_lim(o, gui_ieq(name, "ZLim") ? 2 : gui_ieq(name, "YLim"), l);
     return gui_vecv(2, l);
+  }
+  if (o->type == GT_UITABLE && gui_ieq(name, "Extent")) {
+    double ex[4];
+    gui_table_extent(o, ex);
+    return gui_vecv(4, ex);
   }
   if (o->type == GT_AXES && (gui_ieq(name, "XTick") || gui_ieq(name, "YTick") || gui_ieq(name, "ZTick"))) {
     int k = gui_ieq(name, "ZTick") ? 2 : gui_ieq(name, "YTick");
@@ -1475,6 +1483,7 @@ static gui_obj *gui_hit(gui_obj *parent, double x, double y) {
 
 static int gui_focusable(gui_obj *c) {
   int st;
+  if (c && c->alive && c->type == GT_UITABLE) return !gui_is(c, "Enable", "off");
   if (!c || !c->alive || c->type != GT_UICONTROL || !gui_enabled(c) || gui_is(c, "Enable", "inactive")) return 0;
   st = gui_style(c);
   return st != US_TEXT && st != US_FRAME;
@@ -1513,6 +1522,7 @@ static void gui_set_focus(gui_obj *fig, gui_obj *o) {
   if (old == o) return;
   fig->focus = o;
   fig->dirty = 1;
+  if (old && old->alive && old->type == GT_UITABLE) gui_table_blur(fig, old);
   if (old && old->alive && old->type == GT_UICONTROL && gui_style(old) == US_EDIT) {
     gui_edit_commit(fig, old, 1);
     if (old->alive) {
@@ -2004,7 +2014,9 @@ static void gui_on_event(void *user, const gb_event *e) {
       fig->dirty = 1;
       break;
     }
-    if (o && o->type == GT_UICONTROL && gui_style(o) == US_LIST) {
+    if (o && o->type == GT_UITABLE && gui_table_event(fig, o, e)) {
+      /* scrolled the table */
+    } else if (o && o->type == GT_UICONTROL && gui_style(o) == US_LIST) {
       o->ltop -= (int)lround(e->wheel * 3);
       if (o->ltop < 0) o->ltop = 0;
       gui_dirty(o);
@@ -2038,9 +2050,13 @@ static void gui_on_event(void *user, const gb_event *e) {
       }
       break;
     }
+    if (!fig->capture && fig->focus && fig->focus->alive && fig->focus->type == GT_UITABLE && fig->focus->t_pop_r >= 0)
+      gui_table_event(fig, fig->focus, e);
     if (fig->capture) {
       o = fig->capture;
-      if (o->type == GT_UICONTROL && gui_style(o) == US_SLIDER) {
+      if (o->type == GT_UITABLE) {
+        gui_table_event(fig, o, e);
+      } else if (o->type == GT_UICONTROL && gui_style(o) == US_SLIDER) {
         gui_slider_set_from_px(o, 1.0, e->x, e->y);
       } else if (o->type == GT_UICONTROL && gui_style(o) == US_EDIT && o->ebuf) {
         o->ecaret = gui_edit_hit(o, 1.0, e->x);
@@ -2089,6 +2105,9 @@ static void gui_on_event(void *user, const gb_event *e) {
       }
       break;
     }
+    if (fig->focus && fig->focus->alive && fig->focus->type == GT_UITABLE && fig->focus->t_pop_r >= 0 &&
+        gui_table_event(fig, fig->focus, e))
+      break;
     o = gui_hit(fig, e->x, e->y);
     gui_update_current_point(fig, e->x, e->y);
     gui_put(fig, "SelectionType", oc_str(e->button == 3 || (e->mods & GB_MOD_CTRL) ? "alt"
@@ -2097,6 +2116,19 @@ static void gui_on_event(void *user, const gb_event *e) {
                                                                                    : "normal"));
     gui_put(fig, "CurrentObject", o ? oc_scalar(o->h) : oc_empty());
     if (o && o->type == GT_AXES) gui_put(fig, "CurrentAxes", oc_scalar(o->h));
+    if (o && o->type == GT_UITABLE) {
+      if (!gui_is(o, "Enable", "off")) {
+        if (fig->focus != o) gui_set_focus(fig, o);
+        if (o->alive && fig->alive) {
+          fig->capture = o;
+          fig->focus_visible = 0;
+          if (!gui_table_event(fig, o, e)) fig->capture = NULL;
+        }
+      }
+      if (fig->alive) gui_fire(fig, "WindowButtonDownFcn", NULL);
+      if (fig->alive && o->alive) gui_fire(o, "ButtonDownFcn", NULL);
+      break;
+    }
     if (!o || o->type != GT_UICONTROL) {
       gui_set_focus(fig, NULL);
       if (!fig->alive) break;
@@ -2221,6 +2253,7 @@ static void gui_on_event(void *user, const gb_event *e) {
     fig->press = NULL;
     fig->dirty = 1;
     gui_update_current_point(fig, e->x, e->y);
+    if (o && o->alive && o->type == GT_UITABLE) gui_table_event(fig, o, e);
     if (o && o->alive && o->type == GT_UICONTROL) {
       int inside = e->x >= o->lx && e->x < o->lx + o->lw && e->y >= o->ly && e->y < o->ly + o->lh;
       int st = gui_style(o);
@@ -2260,6 +2293,11 @@ static void gui_on_event(void *user, const gb_event *e) {
     }
     if (gui_menu_accel(fig, e)) break;
     gui_put(fig, "CurrentCharacter", oc_str(e->text));
+    if (o && o->alive && o->type == GT_UITABLE) {
+      if (!gui_cb_empty(gui_get(o, "KeyPressFcn"))) gui_fire(o, "KeyPressFcn", gui_key_evt(o, e, "KeyPress"));
+      if (o->alive && fig->alive && gui_table_event(fig, o, e)) break;
+      if (!fig->alive) break;
+    }
     if (o && o->alive && o->type == GT_UICONTROL && !gui_cb_empty(gui_get(o, "KeyPressFcn"))) {
       gui_fire(o, "KeyPressFcn", gui_key_evt(o, e, "KeyPress"));
       break;
@@ -2380,7 +2418,8 @@ static void gui_on_event(void *user, const gb_event *e) {
   }
   case GB_EV_KEY_UP: {
     gui_obj *o = fig->focus;
-    if (o && o->alive && o->type == GT_UICONTROL && !gui_cb_empty(gui_get(o, "KeyReleaseFcn"))) {
+    if (o && o->alive && (o->type == GT_UICONTROL || o->type == GT_UITABLE) &&
+        !gui_cb_empty(gui_get(o, "KeyReleaseFcn"))) {
       gui_fire(o, "KeyReleaseFcn", gui_key_evt(o, e, "KeyRelease"));
       break;
     }
@@ -2628,7 +2667,7 @@ static gui_obj *gui_make_child(int type, const char *fname, int nin, OV **in, in
   gui_obj *p = gui_lead_parent(nin, in, &k), *o;
   if (!p) p = gui_pairs_parent(nin, in, k);
   if (!p) p = gui_current_figure(1);
-  if (type == GT_UICONTROL || type == GT_UIPANEL || type == GT_UIBUTTONGROUP) {
+  if (type == GT_UICONTROL || type == GT_UIPANEL || type == GT_UIBUTTONGROUP || type == GT_UITABLE) {
     if (p->type != GT_FIGURE && p->type != GT_UIPANEL && p->type != GT_UIBUTTONGROUP)
       oc_error("%s: parent must be a figure, uipanel or uibuttongroup", fname);
   }

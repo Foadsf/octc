@@ -95,6 +95,7 @@ struct gui_obj {
   double t_cw[256];             /* last computed column widths */
   int t_ncw;
   double t_rowh, t_hdrh, t_rnw; /* row height, column header height, row header width */
+  int t_fs[4];                  /* selection last reported to CellSelectionCallback */
 
   /* axes */
   int color_index;
@@ -195,8 +196,12 @@ static void gui_paint_axes3d(gui_obj *ax, gcv *cv);
 static void gui_paint_scene2d(gui_obj *ax, gcv *cv, double x0, double y0, double x1, double y1);
 static void gui_paint_uitable(gui_obj *t, gcv *cv, gui_obj *fig);
 static void gui_paint_colorbar(gui_obj *cb, gcv *cv);
-static void gui_table_event(gui_obj *fig, gui_obj *t, const gb_event *e);
+static int gui_table_event(gui_obj *fig, gui_obj *t, const gb_event *e); /* 1 if consumed */
 static void gui_table_init(gui_obj *t);
+static void gui_table_blur(gui_obj *fig, gui_obj *t);
+static void gui_table_changed(gui_obj *t, const char *canon);
+static void gui_table_extent(gui_obj *t, double *e4);
+static void gui_on_event(void *user, const gb_event *e);
 static void gui_contour_changed(gui_obj *hg, const char *canon);
 static void gui_contour_on_surface(gui_obj *ax, gui_obj *sf, int three);
 static int gui_parse_color(OV *v, double *rgb);
