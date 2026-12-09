@@ -6422,4 +6422,1149 @@ OCB(trapz) {
       o->re[i + j * stride] = (have_xy && oc_numel(x) == 1) ? x->re[0] * 0.5 * acc : 0.5 * acc;
     }
   out[0] = o;
+}/* ================================================================== */
+/* ODE: odeset/odeget, ode23/ode45 (explicit RK), ode15s/lsode (stiff)  */
+/* ================================================================== */
+
+static const char *const nm_ode_names[] = {"AbsTol", "BDF", "Events", "InitialSlope", "InitialStep", "JConstant", "JPattern", "Jacobian",
+                                           "MStateDependence", "Mass", "MassSingular", "MaxOrder", "MaxStep", "MvPattern", "NonNegative",
+                                           "NormControl", "OutputFcn", "OutputSel", "Refine", "RelTol", "Stats", "Vectorized"};
+#define NM_NODE 22
+
+static const char *nm_ieq_prefix(const char *a, const char *b) { /* b starts with a (case-insensitive) */
+  size_t i;
+  for (i = 0; a[i]; i++) {
+    char x = a[i], y = b[i];
+    if (!y) return NULL;
+    if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+    if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+    if (x != y) return NULL;
+  }
+  return b;
 }
+
+/* index of a known option, -1 if none; errors when the abbreviation is ambiguous */
+static int nm_ode_match(const char *name) {
+  int k, hit = -1, nhit = 0, exact = -1;
+  size_t l = strlen(name);
+  for (k = 0; k < NM_NODE; k++)
+    if (strlen(nm_ode_names[k]) == l && nm_ieq_prefix(name, nm_ode_names[k])) exact = k;
+  if (exact >= 0) return exact;
+  for (k = 0; k < NM_NODE; k++)
+    if (nm_ieq_prefix(name, nm_ode_names[k])) {
+      hit = k;
+      nhit++;
+    }
+  if (nhit == 1) return hit;
+  if (nhit > 1) {
+    char buf[512] = "";
+    size_t len = 0;
+    int first = 1;
+    for (k = 0; k < NM_NODE; k++)
+      if (nm_ieq_prefix(name, nm_ode_names[k])) {
+        len += (size_t)snprintf(buf + len, sizeof buf - len, "%s'%s'", first ? "" : ", ", nm_ode_names[k]);
+        first = 0;
+      }
+    oc_error("argument '%s' matches more than one Parameter: %s.", name, buf);
+  }
+  return -1;
+}
+
+typedef struct {
+  OV *val[NM_NODE];
+  int nx;
+  char **xname;
+  OV **xval;
+} NmOdeOpts;
+
+static void nm_odeopts_init(NmOdeOpts *o) { memset(o, 0, sizeof *o); }
+static void nm_odeopts_free(NmOdeOpts *o) {
+  int k;
+  for (k = 0; k < NM_NODE; k++) oc_unref(o->val[k]);
+  for (k = 0; k < o->nx; k++) {
+    free(o->xname[k]);
+    oc_unref(o->xval[k]);
+  }
+  free(o->xname);
+  free(o->xval);
+}
+static void nm_odeopts_set(NmOdeOpts *o, const char *name, OV *v) {
+  int k = nm_ode_match(name);
+  if (k >= 0) {
+    oc_unref(o->val[k]);
+    o->val[k] = oc_ref(v);
+    return;
+  }
+  for (k = 0; k < o->nx; k++)
+    if (!strcmp(o->xname[k], name)) {
+      oc_unref(o->xval[k]);
+      o->xval[k] = oc_ref(v);
+      return;
+    }
+  o->xname = (char **)oc_realloc(o->xname, sizeof(char *) * (size_t)(o->nx + 1));
+  o->xval = (OV **)oc_realloc(o->xval, sizeof(OV *) * (size_t)(o->nx + 1));
+  o->xname[o->nx] = oc_strdup(name);
+  o->xval[o->nx++] = oc_ref(v);
+}
+
+static int nm_cmp_cstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static void nm_odeopts_parse(NmOdeOpts *o, int nin, OV **in, const char *fn) {
+  int i = 0, f;
+  while (i < nin) {
+    OV *a = in[i];
+    if (a->cls == OC_STRUCT) {
+      for (f = 0; f < a->nf; f++) nm_odeopts_set(o, a->fn[f], a->sv[f]);
+      i++;
+    } else if (a->cls == OC_CHAR) {
+      char *nm = oc_to_cstr(a);
+      if (i + 1 >= nin) {
+        free(nm);
+        oc_error("%s: no value for parameter '%s'", fn, "?");
+      }
+      nm_odeopts_set(o, nm, in[i + 1]);
+      free(nm);
+      i += 2;
+    } else oc_error("%s: argument must be a struct or a name/value pair", fn);
+  }
+}
+
+static OV *nm_odeopts_to_struct(NmOdeOpts *o) {
+  OV *s = oc_struct_new(1, 1);
+  int k;
+  for (k = 0; k < NM_NODE; k++) oc_struct_set(s, 0, nm_ode_names[k], o->val[k] ? oc_ref(o->val[k]) : oc_empty());
+  if (o->nx) {
+    int *ord = (int *)oc_malloc(sizeof(int) * (size_t)o->nx), q, r;
+    for (q = 0; q < o->nx; q++) ord[q] = q;
+    for (q = 1; q < o->nx; q++) {
+      int t = ord[q];
+      for (r = q - 1; r >= 0 && strcmp(o->xname[ord[r]], o->xname[t]) > 0; r--) ord[r + 1] = ord[r];
+      ord[r + 1] = t;
+    }
+    for (q = 0; q < o->nx; q++) {
+      oc_warning_id("Octave:invalid-input-arg", "odeset: unknown option \"%s\"\n", o->xname[ord[q]]);
+      oc_struct_set(s, 0, o->xname[ord[q]], oc_ref(o->xval[ord[q]]));
+    }
+    free(ord);
+  }
+  (void)nm_cmp_cstr;
+  return s;
+}
+
+OCB(odeset) {
+  NmOdeOpts o;
+  OC_BI_PROLOGUE;
+  if (nin == 0 && nout == 0) {
+    static const char *const lines[] = {
+        "List of the most common ODE solver options.", "Default values are in square brackets.", "",
+        "             AbsTol:  scalar or vector, >0, [1e-6]", "                BDF:  binary, {[\"off\"], \"on\"}",
+        "             Events:  function_handle, []", "       InitialSlope:  vector, []", "        InitialStep:  scalar, >0, []",
+        "           Jacobian:  matrix or function_handle, []", "          JConstant:  binary, {[\"off\"], \"on\"}",
+        "           JPattern:  sparse matrix, []", "               Mass:  matrix or function_handle, []",
+        "       MassSingular:  switch, {[\"maybe\"], \"no\", \"yes\"}", "           MaxOrder:  switch, {[5], 1, 2, 3, 4, }",
+        "            MaxStep:  scalar, >0, []", "   MStateDependence:  switch, {[\"weak\"], \"none\", \"strong\"}",
+        "          MvPattern:  sparse matrix, []", "        NonNegative:  vector of integers, []",
+        "        NormControl:  binary, {[\"off\"], \"on\"}", "          OutputFcn:  function_handle, []",
+        "          OutputSel:  scalar or vector, []", "             Refine:  scalar, integer, >0, []",
+        "             RelTol:  scalar, >0, [1e-3]", "              Stats:  binary, {[\"off\"], \"on\"}",
+        "         Vectorized:  binary, {[\"off\"], \"on\"}"};
+    size_t k;
+    for (k = 0; k < sizeof(lines) / sizeof(lines[0]); k++) printf("%s\n", lines[k]);
+    return;
+  }
+  nm_odeopts_init(&o);
+  nm_odeopts_parse(&o, nin, in, "odeset");
+  out[0] = nm_odeopts_to_struct(&o);
+  nm_odeopts_free(&o);
+}
+
+OCB(odeget) {
+  OV *s, *v;
+  char *f;
+  int idx;
+  OC_BI_PROLOGUE;
+  oc_nargchk("odeget", nin, 2, 3);
+  s = in[0];
+  if (s->cls != OC_STRUCT || oc_numel(s) < 1) oc_error("odeget: ODE_OPT must be a non-empty struct");
+  if (in[1]->cls != OC_CHAR || oc_numel(in[1]) < 1) oc_error("odeget: FIELD must be a non-empty string");
+  f = oc_to_cstr(in[1]);
+  idx = oc_struct_findfield(s, f);
+  if (idx < 0) {
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", f);
+    free(f);
+    oc_error_id("Octave:odeget:InvalidPropName", "odeget: Unrecognized property name \"%s\".", buf);
+  }
+  free(f);
+  v = oc_struct_get(s, 0, s->fn[idx]);
+  if (oc_isempty(v) && v->cls != OC_CHAR) out[0] = nin == 3 ? oc_ref(in[2]) : oc_empty();
+  else if (oc_isempty(v)) out[0] = nin == 3 ? oc_ref(in[2]) : oc_empty();
+  else out[0] = oc_ref(v);
+}
+
+/* ---------------- lsode_options ---------------- */
+
+static struct {
+  int init;
+  double rtol, hinit, hmax, hmin, maxord, steplimit, ml, mu;
+  int stiff, banded;
+  double *atol;
+  oc_idx natol;
+} nm_lso;
+
+static void nm_lso_init(void) {
+  if (nm_lso.init) return;
+  nm_lso.init = 1;
+  nm_lso.rtol = 1.4901161193847656e-08;
+  nm_lso.hinit = -1;
+  nm_lso.hmax = -1;
+  nm_lso.hmin = 0;
+  nm_lso.maxord = -1;
+  nm_lso.steplimit = 100000;
+  nm_lso.stiff = 1;
+  nm_lso.banded = 0;
+  nm_lso.atol = (double *)oc_malloc(sizeof(double));
+  nm_lso.atol[0] = 1.4901161193847656e-08;
+  nm_lso.natol = 1;
+}
+
+static const char *const nm_lso_keys[] = {"absolute tolerance", "relative tolerance", "integration method", "initial step size", "maximum order",
+                                          "maximum step size", "minimum step size", "step limit", "jacobian type", "lower jacobian subdiagonals",
+                                          "upper jacobian subdiagonals"};
+
+static OV *nm_lso_get(int k) {
+  switch (k) {
+  case 0:
+    if (nm_lso.natol == 1) return oc_scalar(nm_lso.atol[0]);
+    else {
+      OV *v = oc_alloc(OC_DOUBLE, nm_lso.natol, 1);
+      memcpy(v->re, nm_lso.atol, sizeof(double) * (size_t)nm_lso.natol);
+      return v;
+    }
+  case 1: return oc_scalar(nm_lso.rtol);
+  case 2: return oc_str(nm_lso.stiff ? "stiff" : "non-stiff");
+  case 3: return oc_scalar(nm_lso.hinit);
+  case 4: return oc_scalar(nm_lso.maxord);
+  case 5: return oc_scalar(nm_lso.hmax);
+  case 6: return oc_scalar(nm_lso.hmin);
+  case 7: return oc_scalar(nm_lso.steplimit);
+  case 8: return oc_str(nm_lso.banded ? "banded" : "full");
+  case 9: return oc_scalar(nm_lso.ml);
+  default: return oc_scalar(nm_lso.mu);
+  }
+}
+
+OCB(lsode_options) {
+  int k, hit = -1;
+  OC_BI_PROLOGUE;
+  nm_lso_init();
+  if (nin > 2) oc_error("Invalid call to lsode_options");
+  if (nin == 0) {
+    printf("\nOptions for LSODE include:\n\n  keyword                                             value\n  -------                                             -----\n");
+    for (k = 0; k < 11; k++) {
+      OV *v = nm_lso_get(k);
+      char buf[160];
+      if (v->cls == OC_CHAR) {
+        char *s = oc_to_cstr(v);
+        snprintf(buf, sizeof buf, "%s", s);
+        free(s);
+      } else if (oc_numel(v) == 1) snprintf(buf, sizeof buf, "%.6g", v->re[0]);
+      else {
+        oc_idx q;
+        size_t l = 0;
+        buf[0] = 0;
+        for (q = 0; q < oc_numel(v) && l < 140; q++) l += (size_t)snprintf(buf + l, sizeof buf - l, "%s%.6g", q ? " " : "", v->re[q]);
+      }
+      printf("  %-52s%s\n", nm_lso_keys[k], buf);
+      oc_unref(v);
+    }
+    printf("\n");
+    return;
+  }
+  if (in[0]->cls != OC_CHAR) oc_error("lsode_options: expecting keyword as first argument");
+  {
+    char *kw = oc_to_cstr(in[0]);
+    size_t l = strlen(kw);
+    for (k = 0; k < 11; k++) {
+      size_t q;
+      int ok = strlen(nm_lso_keys[k]) >= l;
+      for (q = 0; ok && q < l; q++) {
+        char a = kw[q], b = nm_lso_keys[k][q];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (a != b) ok = 0;
+      }
+      if (ok) {
+        hit = k;
+        break;
+      }
+    }
+    if (hit < 0) {
+      oc_warning("lsode_options: no match for `%s'", kw);
+      free(kw);
+      return;
+    }
+    free(kw);
+  }
+  if (nin == 1) {
+    out[0] = nm_lso_get(hit);
+    return;
+  }
+  {
+    OV *v = in[1];
+    switch (hit) {
+    case 0: {
+      oc_idx n = oc_numel(v), q;
+      if (v->cls > OC_UINT64 || n < 1) oc_error("lsode_options: absolute tolerance must be a numeric vector");
+      free(nm_lso.atol);
+      nm_lso.atol = (double *)oc_malloc(sizeof(double) * (size_t)n);
+      for (q = 0; q < n; q++) nm_lso.atol[q] = v->re[q];
+      nm_lso.natol = n;
+      break;
+    }
+    case 1: nm_lso.rtol = oc_to_double(v, "lsode_options"); break;
+    case 2: {
+      char *s;
+      if (v->cls != OC_CHAR) oc_error("lsode_options: expecting a string value for method");
+      s = oc_to_cstr(v);
+      if (!strcmp(s, "stiff") || !strcmp(s, "bdf")) nm_lso.stiff = 1;
+      else if (!strcmp(s, "non-stiff") || !strcmp(s, "adams")) nm_lso.stiff = 0;
+      else {
+        free(s);
+        oc_error("lsode_options: method must be \"stiff\", \"bdf\", \"non-stiff\", or \"adams\"");
+      }
+      free(s);
+      break;
+    }
+    case 3: nm_lso.hinit = oc_to_double(v, "lsode_options"); break;
+    case 4: nm_lso.maxord = oc_to_double(v, "lsode_options"); break;
+    case 5: nm_lso.hmax = oc_to_double(v, "lsode_options"); break;
+    case 6: nm_lso.hmin = oc_to_double(v, "lsode_options"); break;
+    case 7: nm_lso.steplimit = oc_to_double(v, "lsode_options"); break;
+    case 8: {
+      char *s;
+      if (v->cls != OC_CHAR) oc_error("lsode_options: expecting a string value for jacobian type");
+      s = oc_to_cstr(v);
+      nm_lso.banded = !strcmp(s, "banded");
+      free(s);
+      break;
+    }
+    case 9: nm_lso.ml = oc_to_double(v, "lsode_options"); break;
+    default: nm_lso.mu = oc_to_double(v, "lsode_options"); break;
+    }
+  }
+}
+
+/* ---------------- hamming / hanning ---------------- */
+
+static void nm_window(const char *fn, int nin, OV **in, OV **out, int hann) {
+  double m;
+  int periodic = 0;
+  oc_idx n, i;
+  OV *w;
+  if (nin < 1 || nin > 2) oc_error("Invalid call to %s", fn);
+  m = oc_to_double(in[0], fn);
+  if (!(oc_numel(in[0]) == 1 && m == floor(m) && m > 0)) oc_error("%s: M must be a positive integer", fn);
+  if (nin == 2) {
+    char *s;
+    if (in[1]->cls != OC_CHAR) oc_error("%s: window type must be either \"periodic\" or \"symmetric\"", fn);
+    s = oc_to_cstr(in[1]);
+    if (!strcmp(s, "periodic")) periodic = 1;
+    else if (strcmp(s, "symmetric")) {
+      free(s);
+      oc_error("%s: window type must be either \"periodic\" or \"symmetric\"", fn);
+    }
+    free(s);
+  }
+  n = (oc_idx)m;
+  w = oc_alloc(OC_DOUBLE, n, 1);
+  if (n == 1) {
+    w->re[0] = 1;
+  } else {
+    double N = periodic ? (double)n : (double)(n - 1);
+    for (i = 0; i < n; i++) {
+      double arg = 2 * NM_PI * (double)i / N;
+      w->re[i] = hann ? 0.5 - 0.5 * cos(arg) : 0.54 - 0.46 * cos(arg);
+    }
+  }
+  out[0] = w;
+}
+OCB(hamming) { OC_BI_PROLOGUE; nm_window("hamming", nin, in, out, 0); }
+OCB(hanning) { OC_BI_PROLOGUE; nm_window("hanning", nin, in, out, 1); }
+
+/* ---------------- explicit Runge-Kutta solvers (ode23, ode45), following integrate_adaptive ---------------- */
+
+typedef struct {
+  OV *fh;
+  int nextra;
+  OV **extra;
+  oc_idx n;
+  int swap;          /* lsode: f (x, t) */
+  OV *mass_fh;       /* function handle returning the mass matrix */
+  int mass_state;    /* mass function takes (t, x) */
+  int nfev;
+  const char *name;
+} NmOdeFn;
+
+static void nm_ode_eval(NmOdeFn *F, double t, const double *x, double *dx) {
+  OV *a[16], *xv, *tv, *r = NULL;
+  int na = 0, k;
+  oc_idx i;
+  if (F->nextra > 12) oc_error("%s: too many extra arguments", F->name);
+  xv = oc_alloc(OC_DOUBLE, F->n, 1);
+  memcpy(xv->re, x, sizeof(double) * (size_t)F->n);
+  tv = oc_scalar(t);
+  if (F->swap) {
+    a[na++] = xv;
+    a[na++] = tv;
+  } else {
+    a[na++] = tv;
+    a[na++] = xv;
+  }
+  for (k = 0; k < F->nextra; k++) a[na++] = F->extra[k];
+  oc_call(F->fh, na, a, 1, &r);
+  if (!r) oc_error("%s: FCN returned no value", F->name);
+  if (r->sp) {
+    OV *f = oc_sp_full(r);
+    oc_unref(r);
+    r = f;
+  }
+  if (r->cls > OC_UINT64 || oc_numel(r) != F->n) {
+    oc_unref(xv);
+    oc_unref(tv);
+    oc_unref(r);
+    oc_error("%s: FCN must return a vector of length %lld", F->name, (long long)F->n);
+  }
+  for (i = 0; i < F->n; i++) dx[i] = r->re[i];
+  if (F->mass_fh) {
+    OV *m, *sol, *margs[16];
+    int nm = 0;
+    if (F->mass_state) {
+      margs[nm++] = tv;
+      margs[nm++] = xv;
+    } else margs[nm++] = tv;
+    for (k = 0; k < F->nextra; k++) margs[nm++] = F->extra[k];
+    m = NULL;
+    oc_call(F->mass_fh, nm, margs, 1, &m);
+    sol = oc_mldivide(m, r);
+    for (i = 0; i < F->n; i++) dx[i] = sol->re[i];
+    oc_unref(m);
+    oc_unref(sol);
+  }
+  F->nfev++;
+  oc_unref(xv);
+  oc_unref(tv);
+  oc_unref(r);
+}
+
+typedef struct {
+  double *t, *x;
+  oc_idx n, cnt, cap;
+} NmSeries;
+static void nm_series_push(NmSeries *s, double t, const double *x) {
+  if (s->cnt == s->cap) {
+    s->cap = s->cap * 2 + 16;
+    s->t = (double *)oc_realloc(s->t, sizeof(double) * (size_t)s->cap);
+    s->x = (double *)oc_realloc(s->x, sizeof(double) * (size_t)(s->cap * s->n));
+  }
+  s->t[s->cnt] = t;
+  memcpy(s->x + s->cnt * s->n, x, sizeof(double) * (size_t)s->n);
+  s->cnt++;
+}
+
+static double nm_absrel_norm(const double *x, const double *xold, const double *y, oc_idx n, const double *atol, oc_idx nat, double rtol, int normcontrol) {
+  oc_idx i;
+  if (normcontrol) {
+    double nx = 0, no = 0, ne = 0, sc, at = 0;
+    for (i = 0; i < n; i++) {
+      nx += x[i] * x[i];
+      no += xold[i] * xold[i];
+      ne += (x[i] - y[i]) * (x[i] - y[i]);
+    }
+    for (i = 0; i < nat; i++)
+      if (atol[i] > at) at = atol[i];
+    sc = fmax(at, rtol * fmax(sqrt(nx), sqrt(no)));
+    return sqrt(ne) / sc;
+  } else {
+    double r = 0;
+    for (i = 0; i < n; i++) {
+      double sc = fmax(atol[nat == 1 ? 0 : i], rtol * fmax(fabs(x[i]), fabs(xold[i]))), v = fabs(x[i] - y[i]) / sc;
+      if (v > r || v != v) r = v;
+    }
+    return r;
+  }
+}
+
+static double nm_start_step(int order, NmOdeFn *F, double t0, const double *x0, const double *atol, oc_idx nat, double rtol, int normcontrol) {
+  oc_idx n = F->n, i;
+  double *y = (double *)oc_malloc(sizeof(double) * (size_t)n), *x1 = (double *)oc_malloc(sizeof(double) * (size_t)n),
+         *yh = (double *)oc_malloc(sizeof(double) * (size_t)n), *z = (double *)oc_calloc((size_t)n, sizeof(double)), *dd = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  double d0, d1, d2, h0, h1, h;
+  d0 = nm_absrel_norm(x0, x0, z, n, atol, nat, rtol, normcontrol);
+  nm_ode_eval(F, t0, x0, y);
+  d1 = nm_absrel_norm(y, y, z, n, atol, nat, rtol, normcontrol);
+  if (d0 < 1e-5 || d1 < 1e-5) h0 = 1e-6;
+  else h0 = .01 * (d0 / d1);
+  for (i = 0; i < n; i++) x1[i] = x0[i] + h0 * y[i];
+  nm_ode_eval(F, t0 + h0, x1, yh);
+  for (i = 0; i < n; i++) dd[i] = yh[i] - y[i];
+  d2 = (1 / h0) * nm_absrel_norm(dd, dd, z, n, atol, nat, rtol, normcontrol);
+  if (fmax(d1, d2) <= 1e-15) h1 = fmax(1e-6, h0 * 1e-3);
+  else h1 = pow(1e-2 / fmax(d1, d2), 1.0 / (double)(order + 1));
+  h = fmin(100 * h0, h1);
+  free(y); free(x1); free(yh); free(z); free(dd);
+  return h;
+}
+
+static void nm_rk_interp(int order, double t0, double t1, const double *x0, const double *x1, const double *k, int nk, oc_idx n, double tq, double *xq) {
+  double dt = t1 - t0, s = (tq - t0) / dt;
+  oc_idx i;
+  if (order == 3) {
+    double c1 = (1 + 2 * s) * pow(1 - s, 2), c2 = s * pow(1 - s, 2) * dt, c3 = (3 - 2 * s) * pow(s, 2), c4 = (s - 1) * pow(s, 2) * dt;
+    for (i = 0; i < n; i++) xq[i] = c1 * x0[i] + c2 * k[i] + c3 * x1[i] + c4 * k[i + (nk - 1) * n];
+  } else {
+    static const double cu[7] = {6025192743.0 / 30085553152.0, 0.0, 51252292925.0 / 65400821598.0, -2691868925.0 / 45128329728.0,
+                                 187940372067.0 / 1594534317056.0, -1776094331.0 / 19743644256.0, 11237099.0 / 235043384.0};
+    double s2 = pow(s, 2), s3 = pow(s, 3), s4 = pow(s, 4);
+    double c1 = 1 - 11 * s2 + 18 * s3 - 8 * s4, c2 = s - 4 * s2 + 5 * s3 - 2 * s4, c3 = 16 * s2 - 32 * s3 + 16 * s4, c4 = -5 * s2 + 14 * s3 - 8 * s4,
+           c5 = s2 - 3 * s3 + 2 * s4;
+    for (i = 0; i < n; i++) {
+      double acc = 0, uh;
+      int j;
+      for (j = 0; j < 7; j++) acc += k[i + j * n] * cu[j];
+      uh = x0[i] + (1.0 / 2.0) * dt * acc;
+      xq[i] = c1 * x0[i] + c2 * (dt * k[i]) + c3 * uh + c4 * x1[i] + c5 * (dt * k[i + 6 * n]);
+    }
+  }
+}
+
+/* one step of the Runge-Kutta pair; k has n x nk entries (first column preset when fsal != 0) */
+static void nm_rk_step(int order, NmOdeFn *F, double t, const double *x, double dt, double t_next, int fsal, double *k, double *xnext, double *xest) {
+  oc_idx n = F->n, i;
+  int j, m;
+  double *xt = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  if (order == 3) {
+    static const double c[3] = {2.0 / 9, 1.0 / 3, 4.0 / 9}, cp[4] = {7.0 / 24, 1.0 / 4, 1.0 / 3, 1.0 / 8};
+    double a21 = dt * (1.0 / 2), a32 = dt * (3.0 / 4);
+    if (!fsal) nm_ode_eval(F, t, x, k);
+    for (i = 0; i < n; i++) xt[i] = x[i] + k[i] * a21;
+    nm_ode_eval(F, t + dt * (1.0 / 2), xt, k + n);
+    for (i = 0; i < n; i++) xt[i] = x[i] + k[i + n] * a32;
+    nm_ode_eval(F, t + dt * (3.0 / 4), xt, k + 2 * n);
+    for (i = 0; i < n; i++) {
+      double acc = 0;
+      for (j = 0; j < 3; j++) acc += k[i + j * n] * (dt * c[j]);
+      xnext[i] = x[i] + acc;
+    }
+    nm_ode_eval(F, t_next, xnext, k + 3 * n);
+    for (i = 0; i < n; i++) {
+      double acc = 0;
+      for (j = 0; j < 4; j++) acc += k[i + j * n] * (dt * cp[j]);
+      xest[i] = x[i] + acc;
+    }
+  } else {
+    static const double a[6][6] = {{0, 0, 0, 0, 0, 0},
+                                   {1.0 / 5, 0, 0, 0, 0, 0},
+                                   {3.0 / 40, 9.0 / 40, 0, 0, 0, 0},
+                                   {44.0 / 45, -56.0 / 15, 32.0 / 9, 0, 0, 0},
+                                   {19372.0 / 6561, -25360.0 / 2187, 64448.0 / 6561, -212.0 / 729, 0, 0},
+                                   {9017.0 / 3168, -355.0 / 33, 46732.0 / 5247, 49.0 / 176, -5103.0 / 18656, 0}};
+    static const double b[7] = {0, 1.0 / 5, 3.0 / 10, 4.0 / 5, 8.0 / 9, 1, 1};
+    static const double c[6] = {35.0 / 384, 0, 500.0 / 1113, 125.0 / 192, -2187.0 / 6784, 11.0 / 84};
+    static const double cp[7] = {5179.0 / 57600, 0, 7571.0 / 16695, 393.0 / 640, -92097.0 / 339200, 187.0 / 2100, 1.0 / 40};
+    if (!fsal) nm_ode_eval(F, t, x, k);
+    for (j = 1; j < 6; j++) {
+      for (i = 0; i < n; i++) {
+        double acc = 0;
+        for (m = 0; m < j; m++) acc += k[i + m * n] * (dt * a[j][m]);
+        xt[i] = x[i] + acc;
+      }
+      nm_ode_eval(F, t + dt * b[j], xt, k + j * n);
+    }
+    for (i = 0; i < n; i++) {
+      double acc = 0;
+      for (j = 0; j < 6; j++) acc += k[i + j * n] * (dt * c[j]);
+      xnext[i] = x[i] + acc;
+    }
+    nm_ode_eval(F, t_next, xnext, k + 6 * n);
+    for (i = 0; i < n; i++) {
+      double acc = 0;
+      for (j = 0; j < 7; j++) acc += k[i + j * n] * (dt * cp[j]);
+      xest[i] = x[i] + acc;
+    }
+  }
+  free(xt);
+}
+
+static void nm_kahan(double *sum, double *comp, double term) {
+  double y = term - *comp, t = *sum + y;
+  *comp = (t - *sum) - y;
+  *sum = t;
+}
+
+typedef struct {
+  NmSeries ode, outp;
+  int nsteps, ncycles;
+} NmRkResult;
+
+static void nm_integrate_adaptive(int order, NmOdeFn *F, const double *tspan, int nt, const double *x0, const double *atol, oc_idx nat, double rtol,
+                                  double dt0, int have_dt0, double hmax, int refine, int normcontrol, const OV *nonneg, NmRkResult *R) {
+  oc_idx n = F->n, i;
+  int fixed_times = nt > 2, nk = order == 3 ? 4 : 7, dir = tspan[nt - 1] > tspan[0] ? 1 : -1, have_k = 0, iout = 0;
+  double t_old = tspan[0], t_new, dt, comp = 0, facmin = 0.8, facmax = 1.5, fac = pow(0.38, 1.0 / (double)(order + 1));
+  double *x_old = (double *)oc_malloc(sizeof(double) * (size_t)n), *x_new = (double *)oc_malloc(sizeof(double) * (size_t)n),
+         *x_est = (double *)oc_malloc(sizeof(double) * (size_t)n), *k = (double *)oc_malloc(sizeof(double) * (size_t)(n * nk)),
+         *kold = (double *)oc_malloc(sizeof(double) * (size_t)(n * nk)), *xq = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  int ireject = 0;
+  memset(R, 0, sizeof *R);
+  R->ode.n = R->outp.n = n;
+  memcpy(x_old, x0, sizeof(double) * (size_t)n);
+  nm_series_push(&R->ode, t_old, x_old);
+  nm_series_push(&R->outp, t_old, x_old);
+  dt = have_dt0 ? dt0 : nm_start_step(order, F, t_old, x_old, atol, nat, rtol, normcontrol) * (double)dir;
+  dt = (double)dir * fmin(fabs(dt), hmax);
+  if (refine < 1) refine = 1;
+  while (dir * t_old < dir * tspan[nt - 1]) {
+    double err, t_next;
+    t_new = t_old;
+    nm_kahan(&t_new, &comp, dt);
+    t_next = t_new;
+    if (have_k) memcpy(k, kold, sizeof(double) * (size_t)n); /* FSAL: last stage of the previous step */
+    if (have_k) {
+      /* kold holds the previous k; its last column is the first stage of this step */
+      memcpy(k, kold + (nk - 1) * n, sizeof(double) * (size_t)n);
+    }
+    nm_rk_step(order, F, t_old, x_old, dt, t_next, have_k, k, x_new, x_est);
+    R->ncycles++;
+    if (nonneg)
+      for (i = 0; i < oc_numel(nonneg); i++) {
+        oc_idx q = (oc_idx)nonneg->re[i] - 1;
+        if (q >= 0 && q < n) {
+          x_new[q] = fabs(x_new[q]);
+          x_est[q] = fabs(x_est[q]);
+        }
+      }
+    err = nm_absrel_norm(x_new, x_old, x_est, n, atol, nat, rtol, normcontrol);
+    if (err <= 1) {
+      R->nsteps++;
+      ireject = 0;
+      nm_series_push(&R->ode, t_new, x_new);
+      if (fixed_times) {
+        int q;
+        for (q = iout + 1; q < nt; q++) {
+          if (dir * tspan[q] > dir * t_old && dir * tspan[q] <= dir * t_new) {
+            nm_rk_interp(order, t_old, t_new, x_old, x_new, k, nk, n, tspan[q], xq);
+            nm_series_push(&R->outp, tspan[q], xq);
+            iout = q;
+          } else if (dir * tspan[q] > dir * t_new) break;
+        }
+      } else if (refine > 1) {
+        int r;
+        for (r = 1; r <= refine; r++) {
+          double tq = t_old + (t_new - t_old) * (double)r / (double)refine;
+          if (r == refine) tq = t_new;
+          nm_rk_interp(order, t_old, t_new, x_old, x_new, k, nk, n, tq, xq);
+          nm_series_push(&R->outp, tq, xq);
+        }
+      } else nm_series_push(&R->outp, t_new, x_new);
+      t_old = t_new;
+      memcpy(x_old, x_new, sizeof(double) * (size_t)n);
+      memcpy(kold, k, sizeof(double) * (size_t)(n * nk));
+      have_k = 1;
+    } else {
+      ireject++;
+      if (ireject >= 5000)
+        oc_error("integrate_adaptive: Solving was not successful.  The iterative integration loop exited at time t = %f before the endpoint at "
+                 "tend = %f was reached.  This happened because the iterative integration loop did not find a valid solution at this time stamp.  Try "
+                 "to reduce the value of 'InitialStep' and/or 'MaxStep' with the command 'odeset'.\n",
+                 t_old, tspan[nt - 1]);
+    }
+    err += DBL_EPSILON;
+    dt *= fmin(facmax, fmax(facmin, fac * pow(1 / err, 1.0 / (double)(order + 1))));
+    dt = (double)dir * fmin(fabs(dt), hmax);
+    {
+      double tl = R->ode.t[R->ode.cnt - 1], sp = nextafter(fabs(tl), INFINITY) - fabs(tl);
+      if (!(fabs(dt) > sp)) break;
+    }
+    dt = (double)dir * fmin(fabs(dt), fabs(tspan[nt - 1] - t_old));
+  }
+  if (dir * R->ode.t[R->ode.cnt - 1] < dir * tspan[nt - 1])
+    oc_warning_id("integrate_adaptive:unexpected_termination",
+                  " Solving was not successful.  The iterative integration loop exited at time t = %f before the endpoint at tend = %f was reached.  "
+                  "This may happen if the stepsize becomes too small.  Try to reduce the value of 'InitialStep' and/or 'MaxStep' with the command 'odeset'.",
+                  R->ode.t[R->ode.cnt - 1], tspan[nt - 1]);
+  free(x_old); free(x_new); free(x_est); free(k); free(kold); free(xq);
+}
+
+/* option fetch helpers */
+static OV *nm_ofield(const OV *opts, const char *name) {
+  OV *v;
+  if (!opts || opts->cls != OC_STRUCT || oc_numel(opts) < 1) return NULL;
+  v = oc_struct_get(opts, 0, name);
+  if (!v || oc_isempty(v)) return NULL;
+  return v;
+}
+static int nm_ostr_on(const OV *opts, const char *name) {
+  OV *v = nm_ofield(opts, name);
+  return v && v->cls == OC_CHAR && oc_str_ieq(v, "on");
+}
+
+static OV *nm_fn_arg(OV *f, const char *solver) {
+  if (f->cls == OC_FUNC) return oc_ref(f);
+  if (f->cls == OC_CHAR) {
+    char *nm = oc_to_cstr(f);
+    oc_fn p = oc_lookup_fn(nm);
+    char buf[200];
+    OV *h;
+    if (!p) {
+      snprintf(buf, sizeof buf, "%s", nm);
+      free(nm);
+      oc_error_id("Octave:invalid-input-arg", "%s: function \"%s\" not found", solver, buf);
+    }
+    h = oc_fhandle(p, nm);
+    free(nm);
+    return h;
+  }
+  oc_error_id("Octave:invalid-input-arg", "%s: FCN must be a valid function handle", solver);
+  return NULL;
+}
+
+static void nm_ode_common_args(const char *solver, int nin, OV **in, OV **fh, const OV **opts, int *nextra, OV ***extra, double **tspan, int *nt,
+                               double **y0, oc_idx *n) {
+  OV *tr = in[1], *init = in[2];
+  oc_idx i;
+  if (nin < 3) oc_error("Invalid call to %s", solver);
+  if (tr->cls > OC_UINT64 || !(nm_isvec(tr)) || tr->cls == OC_CHAR) oc_error_id("Octave:invalid-input-arg", "%s: TRANGE must be a numeric vector", solver);
+  if (oc_numel(tr) < 2) oc_error_id("Octave:invalid-input-arg", "%s: TRANGE must contain at least 2 elements", solver);
+  if (tr->re[1] == tr->re[0]) oc_error_id("Octave:invalid-input-arg", "%s: invalid time span, TRANGE(1) == TRANGE(2)", solver);
+  if (init->cls > OC_UINT64 || init->cls == OC_CHAR || !(nm_isvec(init) || oc_numel(init) == 1)) oc_error_id("Octave:invalid-input-arg", "%s: INIT must be a numeric vector", solver);
+  *fh = nm_fn_arg(in[0], solver);
+  *nt = (int)oc_numel(tr);
+  *tspan = (double *)oc_malloc(sizeof(double) * (size_t)*nt);
+  for (i = 0; i < *nt; i++) (*tspan)[i] = tr->re[i];
+  *n = oc_numel(init);
+  *y0 = (double *)oc_malloc(sizeof(double) * (size_t)*n);
+  for (i = 0; i < *n; i++) (*y0)[i] = init->re[i];
+  *opts = NULL;
+  *nextra = 0;
+  *extra = NULL;
+  if (nin >= 4) {
+    if (in[3]->cls != OC_STRUCT) {
+      *nextra = nin - 3;
+      *extra = in + 3;
+    } else {
+      *opts = in[3];
+      *nextra = nin - 4;
+      *extra = in + 4;
+    }
+  }
+}
+
+static OV *nm_series_to_t(const NmSeries *s, int row) {
+  OV *t = oc_alloc(OC_DOUBLE, row ? 1 : s->cnt, row ? s->cnt : 1);
+  memcpy(t->re, s->t, sizeof(double) * (size_t)s->cnt);
+  return t;
+}
+static OV *nm_series_to_x(const NmSeries *s, int rows_are_times) {
+  oc_idx i, k;
+  OV *x = rows_are_times ? oc_alloc(OC_DOUBLE, s->cnt, s->n) : oc_alloc(OC_DOUBLE, s->n, s->cnt);
+  for (i = 0; i < s->cnt; i++)
+    for (k = 0; k < s->n; k++) {
+      if (rows_are_times) x->re[i + k * s->cnt] = s->x[k + i * s->n];
+      else x->re[k + i * s->n] = s->x[k + i * s->n];
+    }
+  return x;
+}
+
+static void nm_ode_rk_builtin(const char *solver, int order, int refine_default, int nin, OV **in, int nout, OV **out) {
+  OV *fh, **extra;
+  const OV *opts;
+  int nextra, nt, normcontrol, refine;
+  double *tspan, *y0, rtol = 1e-3, hmax, dt0 = 0;
+  oc_idx n, i;
+  double *atol;
+  oc_idx nat = 1;
+  NmOdeFn F;
+  NmRkResult R;
+  OV *v, *nonneg = NULL;
+  int have_dt0 = 0;
+  nm_ode_common_args(solver, nin, in, &fh, &opts, &nextra, &extra, &tspan, &nt, &y0, &n);
+  memset(&F, 0, sizeof F);
+  F.fh = fh;
+  F.nextra = nextra;
+  F.extra = extra;
+  F.n = n;
+  F.name = solver;
+  atol = (double *)oc_malloc(sizeof(double) * (size_t)(n > 0 ? n : 1));
+  atol[0] = 1e-6;
+  if ((v = nm_ofield(opts, "AbsTol")) != NULL) {
+    nat = oc_numel(v);
+    if (nat != 1 && nat != n) oc_error("%s: AbsTol must be a scalar or a vector of the same length as INIT", solver);
+    for (i = 0; i < nat; i++) atol[i] = v->re[i];
+  }
+  if ((v = nm_ofield(opts, "RelTol")) != NULL) rtol = oc_to_double(v, solver);
+  hmax = 0.1 * fabs(tspan[nt - 1] - tspan[0]);
+  if ((v = nm_ofield(opts, "MaxStep")) != NULL) hmax = oc_to_double(v, solver);
+  refine = refine_default;
+  if ((v = nm_ofield(opts, "Refine")) != NULL) refine = (int)oc_to_double(v, solver);
+  if (nt > 2) refine = 1;
+  normcontrol = nm_ostr_on(opts, "NormControl");
+  if ((v = nm_ofield(opts, "InitialStep")) != NULL) {
+    dt0 = (tspan[nt - 1] > tspan[0] ? 1.0 : -1.0) * oc_to_double(v, solver);
+    have_dt0 = 1;
+  }
+  if ((v = nm_ofield(opts, "Mass")) != NULL && v->cls == OC_FUNC) {
+    F.mass_fh = v;
+    F.mass_state = !(nm_ofield(opts, "MStateDependence") && oc_str_ieq(nm_ofield(opts, "MStateDependence"), "none"));
+  }
+  if ((v = nm_ofield(opts, "NonNegative")) != NULL && !nm_ofield(opts, "Mass")) nonneg = v;
+  if (nout == 0) oc_error("%s: plotting is not available; call with output arguments", solver);
+  nm_integrate_adaptive(order, &F, tspan, nt, y0, atol, nat, rtol, dt0, have_dt0, hmax, refine, normcontrol, nonneg, &R);
+  if (nm_ostr_on(opts, "Stats")) {
+    printf("Number of successful steps: %d\n", R.nsteps);
+    printf("Number of failed attempts:  %d\n", R.ncycles - R.nsteps);
+    printf("Number of function calls:   %d\n", (order == 3 ? 3 : 6) * R.ncycles + 1);
+  }
+  if (nout == 1) {
+    OV *s = oc_struct_new(1, 1);
+    oc_struct_set(s, 0, "x", nm_series_to_t(&R.ode, 1));
+    oc_struct_set(s, 0, "y", nm_series_to_x(&R.ode, 0));
+    oc_struct_set(s, 0, "solver", oc_str(solver));
+    out[0] = s;
+  } else {
+    out[0] = nm_series_to_t(&R.outp, 0);
+    out[1] = nm_series_to_x(&R.outp, 1);
+    for (i = 2; i < nout && i < 5; i++) out[i] = oc_empty();
+  }
+  free(R.ode.t); free(R.ode.x); free(R.outp.t); free(R.outp.x);
+  free(tspan); free(y0); free(atol);
+  oc_unref(fh);
+}
+
+OCB(ode23) { OC_BI_PROLOGUE; nm_ode_rk_builtin("ode23", 3, 1, nin, in, nout, out); }
+OCB(ode45) { OC_BI_PROLOGUE; nm_ode_rk_builtin("ode45", 5, 4, nin, in, nout, out); }
+
+/* ---------------- stiff solver: Radau IIA (order 5) with step doubling ---------------- */
+
+static int nm_dense_lu(double *A, int *piv, int m) {
+  int i, j, k;
+  for (k = 0; k < m; k++) {
+    int p = k;
+    double mx = fabs(A[k + k * m]);
+    for (i = k + 1; i < m; i++)
+      if (fabs(A[i + k * m]) > mx) {
+        mx = fabs(A[i + k * m]);
+        p = i;
+      }
+    piv[k] = p;
+    if (mx == 0) return -1;
+    if (p != k)
+      for (j = 0; j < m; j++) {
+        double t = A[k + j * m];
+        A[k + j * m] = A[p + j * m];
+        A[p + j * m] = t;
+      }
+    for (i = k + 1; i < m; i++) {
+      double f = A[i + k * m] /= A[k + k * m];
+      if (f != 0)
+        for (j = k + 1; j < m; j++) A[i + j * m] -= f * A[k + j * m];
+    }
+  }
+  return 0;
+}
+static void nm_dense_lusolve(const double *A, const int *piv, int m, double *b) {
+  int i, k;
+  for (k = 0; k < m; k++) {
+    double t;
+    if (piv[k] != k) {
+      t = b[k];
+      b[k] = b[piv[k]];
+      b[piv[k]] = t;
+    }
+    for (i = k + 1; i < m; i++) b[i] -= A[i + k * m] * b[k];
+  }
+  for (k = m - 1; k >= 0; k--) {
+    b[k] /= A[k + k * m];
+    for (i = 0; i < k; i++) b[i] -= A[i + k * m] * b[k];
+  }
+}
+
+static void nm_fd_jac(NmOdeFn *F, double t, const double *y, const double *f0, double *J) {
+  oc_idx n = F->n, i, j;
+  double *yp = (double *)oc_malloc(sizeof(double) * (size_t)n), *fp = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  memcpy(yp, y, sizeof(double) * (size_t)n);
+  for (j = 0; j < n; j++) {
+    double d = sqrt(DBL_EPSILON) * fmax(fabs(y[j]), 1e-3);
+    yp[j] = y[j] + d;
+    d = yp[j] - y[j];
+    nm_ode_eval(F, t, yp, fp);
+    for (i = 0; i < n; i++) J[i + j * n] = (fp[i] - f0[i]) / d;
+    yp[j] = y[j];
+  }
+  free(yp);
+  free(fp);
+}
+
+/* one Radau IIA step of size h from (t,y) with Jacobian J; returns 0 on success */
+static int nm_radau_step(NmOdeFn *F, double t, const double *y, double h, const double *J, const double *atol, oc_idx nat, double rtol, double *ynew) {
+  static const double s6 = 2.449489742783178;
+  const double c[3] = {(4 - s6) / 10, (4 + s6) / 10, 1};
+  const double A[3][3] = {{(88 - 7 * s6) / 360, (296 - 169 * s6) / 1800, (-2 + 3 * s6) / 225},
+                          {(296 + 169 * s6) / 1800, (88 + 7 * s6) / 360, (-2 - 3 * s6) / 225},
+                          {(16 - s6) / 36, (16 + s6) / 36, 1.0 / 9}};
+  oc_idx n = F->n, i, j;
+  int m = (int)(3 * n), it, a, b, rc;
+  double *M = (double *)oc_malloc(sizeof(double) * (size_t)m * (size_t)m), *Z = (double *)oc_calloc((size_t)m, sizeof(double)),
+         *G = (double *)oc_malloc(sizeof(double) * (size_t)m), *Fv = (double *)oc_malloc(sizeof(double) * (size_t)m),
+         *yt = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  int *piv = (int *)oc_malloc(sizeof(int) * (size_t)m);
+  int ok = -1;
+  for (a = 0; a < 3; a++)
+    for (b = 0; b < 3; b++)
+      for (j = 0; j < n; j++)
+        for (i = 0; i < n; i++) M[(a * n + i) + (b * n + j) * m] = (a == b && i == j ? 1.0 : 0.0) - h * A[a][b] * J[i + j * n];
+  rc = nm_dense_lu(M, piv, m);
+  if (rc == 0) {
+    double prev = 1e300;
+    for (it = 0; it < 15; it++) {
+      double dn = 0;
+      for (a = 0; a < 3; a++) {
+        for (i = 0; i < n; i++) yt[i] = y[i] + Z[a * n + i];
+        nm_ode_eval(F, t + c[a] * h, yt, Fv + a * n);
+      }
+      for (a = 0; a < 3; a++)
+        for (i = 0; i < n; i++) {
+          double s = 0;
+          for (b = 0; b < 3; b++) s += A[a][b] * Fv[b * n + i];
+          G[a * n + i] = -(Z[a * n + i] - h * s);
+        }
+      nm_dense_lusolve(M, piv, m, G);
+      for (a = 0; a < 3; a++)
+        for (i = 0; i < n; i++) {
+          double sc = atol[nat == 1 ? 0 : i] + rtol * fabs(y[i]), v = fabs(G[a * n + i]) / sc;
+          Z[a * n + i] += G[a * n + i];
+          if (v > dn) dn = v;
+        }
+      if (!(dn == dn)) break;
+      if (dn < 1e-4) {
+        ok = 0;
+        break;
+      }
+      if (it > 2 && dn > 2 * prev) break;
+      prev = dn;
+    }
+  }
+  if (ok == 0)
+    for (i = 0; i < n; i++) ynew[i] = y[i] + Z[2 * n + i];
+  free(M); free(Z); free(G); free(Fv); free(yt); free(piv);
+  return ok;
+}
+
+/* integrate across tspan; outputs at tspan entries (nt>2 or force_out) else all steps */
+static int nm_stiff_integrate(NmOdeFn *F, const double *tspan, int nt, const double *y0, const double *atol, oc_idx nat, double rtol, double h0,
+                              double hmax, long steplimit, int steps_out, NmSeries *outp, int *nsteps) {
+  oc_idx n = F->n, i;
+  int dir = tspan[nt - 1] > tspan[0] ? 1 : -1, iout = 1;
+  double t = tspan[0], tend = tspan[nt - 1], h;
+  double *y = (double *)oc_malloc(sizeof(double) * (size_t)n), *f0 = (double *)oc_malloc(sizeof(double) * (size_t)n),
+         *J = (double *)oc_malloc(sizeof(double) * (size_t)(n * n)), *y1 = (double *)oc_malloc(sizeof(double) * (size_t)n),
+         *ya = (double *)oc_malloc(sizeof(double) * (size_t)n), *y2 = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  long taken = 0;
+  int fail = 0;
+  *nsteps = 0;
+  memcpy(y, y0, sizeof(double) * (size_t)n);
+  nm_series_push(outp, t, y);
+  nm_ode_eval(F, t, y, f0);
+  if (h0 > 0) h = h0;
+  else {
+    double d0 = 0, d1 = 0;
+    for (i = 0; i < n; i++) {
+      double sc = atol[nat == 1 ? 0 : i] + rtol * fabs(y[i]);
+      d0 = fmax(d0, fabs(y[i]) / sc);
+      d1 = fmax(d1, fabs(f0[i]) / sc);
+    }
+    h = (d0 < 1e-5 || d1 < 1e-5) ? 1e-6 : 0.01 * d0 / d1;
+    h = fmin(h, fabs(tend - t));
+  }
+  h = fmin(h, hmax);
+  while (dir * t < dir * tend) {
+    double hs = h, err = 0, tn, fac;
+    int last = 0, ok;
+    double nextout = tspan[iout < nt ? iout : nt - 1];
+    if (taken++ > steplimit) {
+      fail = 1;
+      break;
+    }
+    if (nt > 2 || !steps_out) {
+      if (dir * (t + hs) >= dir * nextout * (1 - 0.0) - 1e-14 * fabs(nextout)) {
+        hs = nextout - t;
+        last = 1;
+      }
+    } else if (dir * (t + hs) >= dir * tend) {
+      hs = tend - t;
+      last = 1;
+    }
+    nm_ode_eval(F, t, y, f0);
+    nm_fd_jac(F, t, y, f0, J);
+    ok = nm_radau_step(F, t, y, hs, J, atol, nat, rtol, y1);
+    if (ok == 0) {
+      ok = nm_radau_step(F, t, y, hs / 2, J, atol, nat, rtol, ya);
+      if (ok == 0) ok = nm_radau_step(F, t + hs / 2, ya, hs / 2, J, atol, nat, rtol, y2);
+    }
+    if (ok != 0) {
+      h = fabs(hs) / 4;
+      h *= dir;
+      h = fabs(h);
+      if (h < 1e-14 * fmax(1.0, fabs(t))) {
+        fail = 2;
+        break;
+      }
+      continue;
+    }
+    for (i = 0; i < n; i++) {
+      double sc = atol[nat == 1 ? 0 : i] + rtol * fmax(fabs(y[i]), fabs(y2[i])), v = fabs(y2[i] - y1[i]) / 31.0 / sc;
+      if (v > err || v != v) err = v;
+    }
+    if (err <= 1) {
+      tn = last ? (nt > 2 || !steps_out ? nextout : tend) : t + hs;
+      for (i = 0; i < n; i++) y[i] = y2[i] + (y2[i] - y1[i]) / 31.0;
+      t = tn;
+      (*nsteps)++;
+      if (nt > 2 || !steps_out) {
+        if (last) {
+          nm_series_push(outp, t, y);
+          iout++;
+        }
+      } else nm_series_push(outp, t, y);
+    }
+    fac = 0.9 * pow(1.0 / fmax(err, 1e-10), 1.0 / 6.0);
+    fac = fmin(5.0, fmax(0.2, fac));
+    if (err > 1 && fac > 0.9) fac = 0.9;
+    h = fmin(fabs(hs) * fac, hmax);
+    if (err <= 1 && last) h = fmax(h, fabs(hs));
+    if (h < 1e-14 * fmax(1.0, fabs(t))) {
+      fail = 2;
+      break;
+    }
+    (void)dir;
+  }
+  free(y); free(f0); free(J); free(y1); free(ya); free(y2);
+  return fail;
+}
+
+OCB(ode15s) {
+  OC_BI_PROLOGUE;
+  OV *fh, **extra, *v;
+  const OV *opts;
+  int nextra, nt, nsteps = 0, fail;
+  double *tspan, *y0, rtol = 1e-3, hmax, h0 = 0, *atol;
+  oc_idx n, nat = 1, i;
+  NmOdeFn F;
+  NmSeries S;
+  nm_ode_common_args("ode15s", nin, in, &fh, &opts, &nextra, &extra, &tspan, &nt, &y0, &n);
+  memset(&F, 0, sizeof F);
+  F.fh = fh;
+  F.nextra = nextra;
+  F.extra = extra;
+  F.n = n;
+  F.name = "ode15s";
+  atol = (double *)oc_malloc(sizeof(double) * (size_t)(n > 0 ? n : 1));
+  atol[0] = 1e-6;
+  if ((v = nm_ofield(opts, "AbsTol")) != NULL) {
+    nat = oc_numel(v);
+    if (nat != 1 && nat != n) oc_error("ode15s: AbsTol must be a scalar or a vector of the same length as INIT");
+    for (i = 0; i < nat; i++) atol[i] = v->re[i];
+  }
+  if ((v = nm_ofield(opts, "RelTol")) != NULL) rtol = oc_to_double(v, "ode15s");
+  hmax = fabs(tspan[nt - 1] - tspan[0]);
+  if ((v = nm_ofield(opts, "MaxStep")) != NULL) hmax = oc_to_double(v, "ode15s");
+  if ((v = nm_ofield(opts, "InitialStep")) != NULL) h0 = fabs(oc_to_double(v, "ode15s"));
+  if ((v = nm_ofield(opts, "Mass")) != NULL && v->cls == OC_FUNC) {
+    F.mass_fh = v;
+    F.mass_state = 0;
+  } else if (v != NULL && v->cls <= OC_UINT64 && oc_numel(v) == n * n) {
+    OV *mv = v;
+    (void)mv;
+    oc_error("ode15s: constant Mass matrices are not supported; pass a function handle");
+  }
+  memset(&S, 0, sizeof S);
+  S.n = n;
+  fail = nm_stiff_integrate(&F, tspan, nt, y0, atol, nat, rtol, h0, hmax, 1000000, 1, &S, &nsteps);
+  if (fail)
+    oc_warning_id("Octave:ode15s:unexpected-termination", "ode15s: solver failed before reaching the end of the time span");
+  if (nout <= 1) {
+    OV *s = oc_struct_new(1, 1);
+    oc_struct_set(s, 0, "x", nm_series_to_t(&S, 1));
+    oc_struct_set(s, 0, "y", nm_series_to_x(&S, 0));
+    oc_struct_set(s, 0, "solver", oc_str("ode15s"));
+    out[0] = s;
+  } else {
+    out[0] = nm_series_to_t(&S, 0);
+    out[1] = nm_series_to_x(&S, 1);
+    for (i = 2; i < nout && i < 5; i++) out[i] = oc_empty();
+  }
+  free(S.t); free(S.x); free(tspan); free(y0); free(atol);
+  oc_unref(fh);
+}
+
+OCB(lsode) {
+  OC_BI_PROLOGUE;
+  OV *fh, *x0 = NULL, *tv;
+  int nt, fail, nsteps = 0;
+  double *tspan, *y0, rtol, hmax;
+  oc_idx n, i, k, nat;
+  NmOdeFn F;
+  NmSeries S;
+  OV *X;
+  if (nin < 3 || nin > 4) oc_error("Invalid call to lsode");
+  nm_lso_init();
+  x0 = in[1];
+  tv = in[2];
+  if (in[0]->cls == OC_CELL && oc_numel(in[0]) >= 1) fh = nm_fn_arg(in[0]->cell[0], "lsode");
+  else fh = nm_fn_arg(in[0], "lsode");
+  if (x0->cls > OC_UINT64 || tv->cls > OC_UINT64) oc_error("lsode: initial state X_0 and time vector T must be numeric");
+  n = oc_numel(x0);
+  nt = (int)oc_numel(tv);
+  tspan = (double *)oc_malloc(sizeof(double) * (size_t)(nt > 1 ? nt : 2));
+  for (i = 0; i < nt; i++) tspan[i] = tv->re[i];
+  y0 = (double *)oc_malloc(sizeof(double) * (size_t)n);
+  for (i = 0; i < n; i++) y0[i] = x0->re[i];
+  memset(&F, 0, sizeof F);
+  F.fh = fh;
+  F.n = n;
+  F.swap = 1;
+  F.name = "lsode";
+  rtol = nm_lso.rtol;
+  nat = nm_lso.natol;
+  if (nat != 1 && nat != n) nat = 1;
+  memset(&S, 0, sizeof S);
+  S.n = n;
+  hmax = nt > 1 ? fabs(tspan[nt - 1] - tspan[0]) : 1;
+  if (nm_lso.hmax > 0) hmax = nm_lso.hmax;
+  if (nt < 2) {
+    nm_series_push(&S, tspan[0], y0);
+    fail = 0;
+  } else {
+    double *ts2 = tspan;
+    int nt2 = nt;
+    if (nt == 2) {
+      ts2 = (double *)oc_malloc(sizeof(double) * 3);
+      ts2[0] = tspan[0];
+      ts2[1] = tspan[1];
+      ts2[2] = tspan[1];
+      nt2 = 3;
+    }
+    fail = nm_stiff_integrate(&F, ts2, nt2, y0, nm_lso.atol, nat, fmin(rtol, 1e-9) > 0 ? fmin(rtol, 1e-9) : rtol, nm_lso.hinit > 0 ? nm_lso.hinit : 0,
+                              hmax, (long)nm_lso.steplimit * 20, 0, &S, &nsteps);
+    if (ts2 != tspan) free(ts2);
+  }
+  X = oc_alloc(OC_DOUBLE, S.cnt, n);
+  for (i = 0; i < S.cnt; i++)
+    for (k = 0; k < n; k++) X->re[i + k * S.cnt] = S.x[k + i * n];
+  out[0] = X;
+  if (nout > 1) out[1] = oc_scalar(fail ? -1 : 2);
+  if (nout > 2) out[2] = oc_str(fail ? "excess work on this call (perhaps wrong integration method)" : "successful exit");
+  if (nout <= 1 && fail) oc_error("lsode: %s", "excess work on this call (perhaps wrong integration method)");
+  free(S.t); free(S.x); free(tspan); free(y0);
+  oc_unref(fh);
+}
+
