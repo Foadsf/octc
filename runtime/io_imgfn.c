@@ -55,7 +55,7 @@ OCB(imread) {
   io_img im;
   const char *err = NULL;
   OC_BI_PROLOGUE;
-  if (nin < 1) oc_error("Invalid call to imread");
+  if (nin < 1) io_usage_error("imread");
   if (in[0]->cls != OC_CHAR) oc_error("imread: FILENAME must be a string");
   fn = oc_to_cstr(in[0]);
   i = 1;
@@ -223,7 +223,7 @@ OCB(imfinfo) {
   double size = 0, mtime = 0;
   OV *s;
   OC_BI_PROLOGUE;
-  oc_nargchk("imfinfo", nin, 1, 2);
+  io_nargchk("imfinfo", nin, 1, 2);
   if (in[0]->cls != OC_CHAR) oc_error("imfinfo: FILENAME must be a string");
   if (nin > 1 && in[1]->cls != OC_CHAR) oc_error("imfinfo: EXT must be a string");
   fn = oc_to_cstr(in[0]);
@@ -334,7 +334,7 @@ OCB(imwrite) {
   const char *pext;
   int quality = 75;
   OC_BI_PROLOGUE;
-  if (nin < 2) oc_error("Invalid call to imwrite");
+  if (nin < 2) io_usage_error("imwrite");
   img = in[0];
   if (in[1]->cls == OC_CHAR) {
     fi = 1;
@@ -562,7 +562,7 @@ OCB(rgb2gray) {
   OV *r;
   oc_class cls;
   OC_BI_PROLOGUE;
-  if (nin != 1) oc_error("Invalid call to rgb2gray");
+  if (nin != 1) io_usage_error("rgb2gray");
   x = in[0];
   cls = (oc_class)x->cls;
   if (io_is_colormap(x)) {
@@ -633,7 +633,7 @@ OCB(gray2ind) {
   OV *idx, *map;
   oc_idx i, cnt;
   OC_BI_PROLOGUE;
-  if (nin < 1 || nin > 2) oc_error("Invalid call to gray2ind");
+  if (nin < 1 || nin > 2) io_usage_error("gray2ind");
   I = in[0];
   if (!oc_hasdata_cls(I->cls) || I->im || oc_ndims(I) > 2) oc_error("gray2ind: I must be a grayscale or binary image");
   if (nin == 2) {
@@ -709,7 +709,7 @@ OCB(ind2rgb) {
   oc_idx i, n, H, W;
   OV *R, *G, *B;
   OC_BI_PROLOGUE;
-  if (nin != 2) oc_error("Invalid call to ind2rgb");
+  if (nin != 2) io_usage_error("ind2rgb");
   x = in[0];
   map = in[1];
   io_ind_check("ind2rgb", x, map, &is_int);
@@ -753,7 +753,7 @@ OCB(ind2gray) {
   oc_idx i, n;
   OV *r;
   OC_BI_PROLOGUE;
-  if (nin != 2) oc_error("Invalid call to ind2gray");
+  if (nin != 2) io_usage_error("ind2gray");
   x = in[0];
   map = in[1];
   io_ind_check("ind2gray", x, map, &is_int);

@@ -829,7 +829,7 @@ OCB(unzip) {
   char *dir = NULL;
   int i, k;
   OC_BI_PROLOGUE;
-  oc_nargchk("unzip", nin, 1, 2);
+  io_nargchk("unzip", nin, 1, 2);
   if (in[0]->cls != OC_CHAR && in[0]->cls != OC_CELL) oc_error("unpack: FILE must be a string or cell array of strings");
   io_cellstr_args("unpack", "FILE", in[0], &files);
   if (nin >= 2) {
@@ -888,7 +888,7 @@ OCB(zip) {
   char *zipfile, *rootdir, *target;
   int i;
   OC_BI_PROLOGUE;
-  oc_nargchk("zip", nin, 2, 3);
+  io_nargchk("zip", nin, 2, 3);
   if (in[0]->cls != OC_CHAR) oc_error("zip: ZIPFILE must be a string");
   if (in[1]->cls != OC_CHAR && in[1]->cls != OC_CELL) oc_error("zip: FILES must be a character array or cellstr");
   io_cellstr_args("zip", "FILES", in[1], &pats);
@@ -1017,7 +1017,7 @@ OCB(gzip) {
   char *dir = NULL;
   int i;
   OC_BI_PROLOGUE;
-  oc_nargchk("gzip", nin, 1, 2);
+  io_nargchk("gzip", nin, 1, 2);
   if (in[0]->cls != OC_CHAR && in[0]->cls != OC_CELL) oc_error("gzip: FILES must be a character array or cellstr");
   io_cellstr_args("gzip", "FILES", in[0], &pats);
   if (nin >= 2) dir = io_strarg("gzip", "OUTPUT directory", in[1]);
@@ -1088,7 +1088,7 @@ OCB(gunzip) {
   char *dir = NULL;
   int i;
   OC_BI_PROLOGUE;
-  oc_nargchk("gunzip", nin, 1, 2);
+  io_nargchk("gunzip", nin, 1, 2);
   if (in[0]->cls != OC_CHAR && in[0]->cls != OC_CELL) oc_error("unpack: FILE must be a string or cell array of strings");
   io_cellstr_args("unpack", "FILE", in[0], &pats);
   if (nin >= 2) dir = io_strarg("gunzip", "OUTDIR", in[1]);
@@ -1183,7 +1183,7 @@ OCB(tar) {
   char *tarfile, *rootdir;
   int i;
   OC_BI_PROLOGUE;
-  oc_nargchk("tar", nin, 2, 3);
+  io_nargchk("tar", nin, 2, 3);
   if (in[0]->cls != OC_CHAR) oc_error("tar: TARFILE must be a string");
   if (in[1]->cls != OC_CHAR && in[1]->cls != OC_CELL) oc_error("tar: FILES must be a character array or cellstr");
   io_cellstr_args("tar", "FILES", in[1], &pats);
@@ -1433,12 +1433,12 @@ static void io_untar_args(const char *fn, int nin, OV **in, int nout, OV **out, 
 
 OCB(untar) {
   OC_BI_PROLOGUE;
-  oc_nargchk("untar", nin, 1, 2);
+  io_nargchk("untar", nin, 1, 2);
   io_untar_args("untar", nin, in, nout, out, 0);
 }
 
 OCB(unpack) {
   OC_BI_PROLOGUE;
-  oc_nargchk("unpack", nin, 1, 3);
+  io_nargchk("unpack", nin, 1, 3);
   io_untar_args("unpack", nin, in, nout, out, 1);
 }

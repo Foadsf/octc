@@ -489,7 +489,7 @@ static void io_scanf_driver(const char *fn, const char *data, size_t len, OV *fm
 OCB(sscanf) {
   char *s;
   OC_BI_PROLOGUE;
-  oc_nargchk("sscanf", nin, 2, 3);
+  io_nargchk("sscanf", nin, 2, 3);
   if (in[0]->cls != OC_CHAR && !(oc_isempty(in[0]))) oc_error("sscanf: argument STRING must be a string");
   s = oc_to_cstr(in[0]);
   io_scanf_driver("sscanf", s, strlen(s), in[1], nin >= 3 ? in[2] : NULL, nout, out, NULL);
@@ -505,7 +505,7 @@ OCB(fscanf) {
   unsigned char tmp[8192];
   size_t got;
   OC_BI_PROLOGUE;
-  oc_nargchk("fscanf", nin, 2, 3);
+  io_nargchk("fscanf", nin, 2, 3);
   fid = io_fid_arg("fscanf", in[0]);
   f = oc_fid_file(fid);
   start = ftell(f);

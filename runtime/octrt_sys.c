@@ -306,19 +306,57 @@ OCB(mkdir) {
   free(full);
 }
 
+int io_rmdir_recursive(const char *path); /* octrt_io.c */
+
 OCB(rmdir) {
   char *s;
   int rc;
   OC_BI_PROLOGUE;
   oc_nargchk("rmdir", nin, 1, 2);
+  if (in[0]->cls != OC_CHAR) oc_error("rmdir: DIR must be a string");
   s = sy_str(in[0], "rmdir");
+  if (nin == 2) {
+    char *o = sy_str(in[1], "rmdir");
+    int is_s = !strcmp(o, "s");
+    free(o);
+    if (!is_s) {
+      free(s);
+      oc_error("rmdir: second argument must be \"s\" for recursive removal");
+    }
+    {
+      int isd = 0;
+      if (!sy_stat(s, &isd, NULL, NULL) || !isd) {
+        if (nout > 0) out[0] = oc_logical(0);
+        if (nout > 1) {
 #ifdef _WIN32
-  rc = _rmdir(s);
+          out[1] = oc_str("The system cannot find the path specified.\n");
 #else
-  rc = rmdir(s);
+          out[1] = oc_str("No such file or directory");
+#endif
+        }
+        if (nout > 2) out[2] = oc_str("rmdir");
+        if (nout == 0) {
+          free(s);
+#ifdef _WIN32
+          oc_error("rmdir: operation failed: The system cannot find the path specified.\n");
+#else
+          oc_error("rmdir: operation failed: No such file or directory");
+#endif
+        }
+        free(s);
+        return;
+      }
+    }
+    rc = io_rmdir_recursive(s) ? 0 : -1;
+  } else
+#ifdef _WIN32
+    rc = _rmdir(s);
+#else
+    rc = rmdir(s);
 #endif
   if (nout > 0) out[0] = oc_logical(rc == 0);
   if (nout > 1) out[1] = oc_str(rc == 0 ? "" : strerror(errno));
+  if (nout > 2) out[2] = oc_str(rc == 0 ? "" : "rmdir");
   if (rc != 0 && nout == 0) {
     char msg[600];
     snprintf(msg, sizeof msg, "rmdir: operation failed: %s", strerror(errno));

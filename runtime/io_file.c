@@ -43,7 +43,7 @@ static int io_arch_parse(const char *fn, const OV *v) {
 
 OCB(fopen) {
   OC_BI_PROLOGUE;
-  oc_nargchk("fopen", nin, 1, 4);
+  io_nargchk("fopen", nin, 1, 4);
   if (nin == 1 && oc_hasdata_cls(in[0]->cls) && in[0]->cls != OC_CHAR) {
     int fid = io_fid_arg("fopen", in[0]);
     out[0] = oc_str(oc_fid_name(fid));
@@ -128,7 +128,7 @@ OCB(fopen) {
 
 OCB(fclose) {
   OC_BI_PROLOGUE;
-  oc_nargchk("fclose", nin, 1, 1);
+  io_nargchk("fclose", nin, 1, 1);
   if (in[0]->cls == OC_CHAR && oc_str_eq(in[0], "all")) {
     int fid;
     for (fid = 3; fid < IO_MAXFID; fid++)
@@ -316,7 +316,7 @@ OCB(fread) {
   size_t nv = 0, cap = 0;
   OV *r;
   OC_BI_PROLOGUE;
-  oc_nargchk("fread", nin, 1, 5);
+  io_nargchk("fread", nin, 1, 5);
   fid = io_fid_arg("fread", in[0]);
   f = oc_fid_file(fid);
   be = (fid > 2 && fid < IO_MAXFID) ? io_farch[fid] : 0;
@@ -434,7 +434,7 @@ OCB(fwrite) {
   oc_class outc;
   oc_idx i, n, written = 0;
   OC_BI_PROLOGUE;
-  oc_nargchk("fwrite", nin, 2, 5);
+  io_nargchk("fwrite", nin, 2, 5);
   fid = io_fid_arg("fwrite", in[0]);
   f = oc_fid_file(fid);
   be = (fid > 2 && fid < IO_MAXFID) ? io_farch[fid] : 0;
@@ -478,7 +478,7 @@ OCB(fseek) {
   double off;
   FILE *f;
   OC_BI_PROLOGUE;
-  oc_nargchk("fseek", nin, 2, 3);
+  io_nargchk("fseek", nin, 2, 3);
   fid = io_fid_arg("fseek", in[0]);
   f = oc_fid_file(fid);
   off = oc_to_double(in[1], "fseek");
@@ -520,7 +520,7 @@ OCB(fseek) {
 OCB(ftell) {
   int fid;
   OC_BI_PROLOGUE;
-  oc_nargchk("ftell", nin, 1, 1);
+  io_nargchk("ftell", nin, 1, 1);
   fid = io_fid_arg("ftell", in[0]);
   out[0] = oc_scalar((double)ftell(oc_fid_file(fid)));
 }
@@ -529,7 +529,7 @@ OCB(frewind) {
   int fid;
   FILE *f;
   OC_BI_PROLOGUE;
-  oc_nargchk("frewind", nin, 1, 1);
+  io_nargchk("frewind", nin, 1, 1);
   fid = io_fid_arg("frewind", in[0]);
   f = oc_fid_file(fid);
   fseek(f, 0, SEEK_SET);
@@ -543,7 +543,7 @@ OCB(fskipl) {
   double want = 1, got = 0;
   int ch, pending = 0;
   OC_BI_PROLOGUE;
-  oc_nargchk("fskipl", nin, 1, 2);
+  io_nargchk("fskipl", nin, 1, 2);
   fid = io_fid_arg("fskipl", in[0]);
   f = oc_fid_file(fid);
   if (nin >= 2) want = oc_to_double(in[1], "fskipl");
@@ -561,7 +561,7 @@ OCB(fskipl) {
 OCB(ferror) {
   int fid;
   OC_BI_PROLOGUE;
-  oc_nargchk("ferror", nin, 1, 2);
+  io_nargchk("ferror", nin, 1, 2);
   fid = io_fid_arg("ferror", in[0]);
   {
     FILE *f = oc_fid_file(fid);
@@ -575,7 +575,7 @@ OCB(ferror) {
 OCB(freport) {
   int fid;
   OC_BI_PROLOGUE;
-  oc_nargchk("freport", nin, 0, 0);
+  io_nargchk("freport", nin, 0, 0);
   printf("\n  number  mode  arch       name\n  ------  ----  ----       ----\n");
   for (fid = 0; fid < IO_MAXFID; fid++) {
     if (!io_valid_fid(fid)) continue;
@@ -589,7 +589,7 @@ OCB(freport) {
 OCB(tmpfile) {
   FILE *f;
   OC_BI_PROLOGUE;
-  oc_nargchk("tmpfile", nin, 0, 0);
+  io_nargchk("tmpfile", nin, 0, 0);
   f = tmpfile();
   if (!f) {
     out[0] = oc_scalar(-1);
@@ -612,7 +612,7 @@ OCB(mkstemp) {
   FILE *f = NULL;
   int tries;
   OC_BI_PROLOGUE;
-  oc_nargchk("mkstemp", nin, 1, 2);
+  io_nargchk("mkstemp", nin, 1, 2);
   if (in[0]->cls != OC_CHAR) oc_error("mkstemp: TEMPLATE argument must be a string");
   tmpl = oc_to_cstr(in[0]);
   path = oc_strdup(tmpl);
@@ -672,7 +672,7 @@ OCB(SEEK_END) {
 OCB(feof) {
   int fid;
   OC_BI_PROLOGUE;
-  oc_nargchk("feof", nin, 1, 1);
+  io_nargchk("feof", nin, 1, 1);
   fid = io_fid_arg("feof", in[0]);
   out[0] = oc_logical(feof(oc_fid_file(fid)) != 0);
 }

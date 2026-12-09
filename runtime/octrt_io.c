@@ -24,6 +24,7 @@
 #include <utime.h>
 #endif
 
+#include "io_usage.c"
 #include "io_zlib.c"
 #include "io_archive.c"
 #include "io_image.c"
@@ -34,3 +35,6 @@
 #include "io_save.c"
 #include "io_mat.c"
 #include "io_bin.c"
+#include "io_clip.c"
+#include "io_text.c"
+#include "io_json.c"

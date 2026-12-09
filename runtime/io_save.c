@@ -804,7 +804,7 @@ OCB(load) {
   io_vars vars = {0, 0, 0, 0};
   int am = 0;
   OC_BI_PROLOGUE;
-  if (nin < 1) oc_error("Invalid call to load");
+  if (nin < 1) io_usage_error("load");
   for (i = 0; i < nin; i++) {
     char *s;
     if (in[i]->cls != OC_CHAR) {
@@ -837,7 +837,7 @@ OCB(load) {
   }
   if (!file) {
     io_sl_free(&pats);
-    oc_error("Invalid call to load");
+    io_usage_error("load");
   }
   io_load_file("load", file, ascii, mat, &pats, &vars, &am);
   if (nout >= 1 || 1) {
@@ -909,7 +909,7 @@ static void io_save_do(int nargs, OV **args, int nvars, char *const *vnames, OV 
   }
   if (!file) {
     io_sl_free(&pats);
-    oc_error("Invalid call to save");
+    io_usage_error("save");
   }
   if (structmode) {
     /* save -struct file S [fields...]: fields of the struct S become variables */
@@ -1018,7 +1018,7 @@ OCB(__save__) {
   int i;
   char **names;
   OC_BI_PROLOGUE;
-  if (nin != 3 || in[0]->cls != OC_CELL || in[1]->cls != OC_CELL || in[2]->cls != OC_CELL) oc_error("Invalid call to save");
+  if (nin != 3 || in[0]->cls != OC_CELL || in[1]->cls != OC_CELL || in[2]->cls != OC_CELL) io_usage_error("save");
   names = (char **)oc_calloc((size_t)(oc_numel(in[1]) + 1), sizeof(char *));
   for (i = 0; i < (int)oc_numel(in[1]); i++) names[i] = oc_to_cstr(in[1]->cell[i]);
   io_save_do((int)oc_numel(in[0]), in[0]->cell, (int)oc_numel(in[1]), names, in[2]->cell, "save");
@@ -1054,7 +1054,7 @@ static char *io_home_dir(void) {
 OCB(prefdir) {
   char *h;
   OC_BI_PROLOGUE;
-  oc_nargchk("prefdir", nin, 0, 1);
+  io_nargchk("prefdir", nin, 0, 1);
   h = io_home_dir();
   if (nin > 0 && !io_isdir(h)) io_mkdirs(h);
   out[0] = oc_str(h);
@@ -1185,7 +1185,7 @@ OCB(ispref) {
   OV *prefs;
   char *group;
   OC_BI_PROLOGUE;
-  if (nin < 1 || nin > 2) oc_error("Invalid call to ispref");
+  if (nin < 1 || nin > 2) io_usage_error("ispref");
   if (in[0]->cls != OC_CHAR) oc_error("ispref: GROUP must be a string");
   if (nin == 2 && in[1]->cls != OC_CHAR && !io_is_cellstr(in[1])) oc_error("ispref: PREF must be a string or cellstr");
   group = oc_to_cstr(in[0]);
@@ -1215,7 +1215,7 @@ OCB(addpref) {
   OV *prefs;
   char *group;
   OC_BI_PROLOGUE;
-  if (nin != 3) oc_error("Invalid call to addpref");
+  if (nin != 3) io_usage_error("addpref");
   if (in[0]->cls != OC_CHAR) oc_error("addpref: GROUP must be a string");
   if (in[1]->cls != OC_CHAR && !io_is_cellstr(in[1])) oc_error("addpref: PREF must be a string or cellstr");
   group = oc_to_cstr(in[0]);
@@ -1262,7 +1262,7 @@ OCB(setpref) {
   OV *prefs;
   char *group;
   OC_BI_PROLOGUE;
-  if (nin != 3) oc_error("Invalid call to setpref");
+  if (nin != 3) io_usage_error("setpref");
   if (in[0]->cls != OC_CHAR) oc_error("setpref: GROUP must be a string");
   if (in[1]->cls != OC_CHAR && !io_is_cellstr(in[1])) oc_error("setpref: PREF must be a string or cellstr");
   group = oc_to_cstr(in[0]);
@@ -1293,7 +1293,7 @@ OCB(getpref) {
   OV *prefs;
   char *group;
   OC_BI_PROLOGUE;
-  if (nin > 3) oc_error("Invalid call to getpref");
+  if (nin > 3) io_usage_error("getpref");
   if (nin == 0) {
     prefs = io_prefs_load();
     out[0] = prefs ? prefs : oc_empty();
@@ -1376,7 +1376,7 @@ OCB(rmpref) {
   OV *prefs;
   char *group;
   OC_BI_PROLOGUE;
-  if (nin < 1 || nin > 2) oc_error("Invalid call to rmpref");
+  if (nin < 1 || nin > 2) io_usage_error("rmpref");
   if (in[0]->cls != OC_CHAR) oc_error("rmpref: GROUP must be a string");
   if (nin == 2 && in[1]->cls != OC_CHAR && !io_is_cellstr(in[1])) oc_error("rmpref: PREF must be a string or cell array of strings");
   group = oc_to_cstr(in[0]);
