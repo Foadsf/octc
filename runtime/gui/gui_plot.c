@@ -644,7 +644,7 @@ static void gui_bar_impl(int nin, OV **in, int nout, OV **out, int horiz) {
   gui_obj *ax;
   OV *x = NULL, *y;
   double width = 0.8, rgbc[3];
-  int hascol = 0;
+  int hascol = 0, stacked = 0;
   oc_list hs;
   oc_idx n, i, ns;
   OC_UNUSED(nout);
@@ -661,8 +661,16 @@ static void gui_bar_impl(int nin, OV **in, int nout, OV **out, int horiz) {
     k++;
   }
   if (k < nin && in[k]->cls != OC_CHAR && oc_numel(in[k]) == 1) width = oc_to_double(in[k++], "bar");
-  if (k < nin && in[k]->cls == OC_CHAR && gui_parse_color(in[k], rgbc)) {
-    hascol = 1;
+  while (k < nin && in[k]->cls == OC_CHAR) { /* style words: grouped, stacked, hist, histc; then a colour */
+    char *w = oc_to_cstr(in[k]);
+    int used = 1;
+    if (gui_ieq(w, "stacked")) stacked = 1;
+    else if (gui_ieq(w, "grouped")) stacked = 0;
+    else if (gui_ieq(w, "hist") || gui_ieq(w, "histc")) width = 1;
+    else if (gui_parse_color(in[k], rgbc)) hascol = 1;
+    else used = 0;
+    free(w);
+    if (!used) break;
     k++;
   }
   if (y->r == 1) {
@@ -673,19 +681,25 @@ static void gui_bar_impl(int nin, OV **in, int nout, OV **out, int horiz) {
   n = y->r;
   ns = y->c;
   for (j = 0; j < ns; j++) {
-    double rgb[3], gw = width / (double)ns;
+    double rgb[3], gw = stacked ? width : width / (double)ns;
     OV *X = oc_alloc(OC_DOUBLE, 4, n), *Y = oc_alloc(OC_DOUBLE, 4, n);
     gui_obj *pa;
     if (hascol) memcpy(rgb, rgbc, sizeof rgb);
     else gui_next_color(ax, rgb);
     for (i = 0; i < n; i++) {
-      double xc = x ? x->re[i] : (double)(i + 1), v = y->re[(oc_idx)j * n + i];
-      double x0 = xc - width / 2 + gw * j + (ns > 1 ? gw * 0.05 : 0), x1 = x0 + gw - (ns > 1 ? gw * 0.1 : 0);
+      double xc = x ? x->re[i] : (double)(i + 1), v = y->re[(oc_idx)j * n + i], base = 0;
+      int grp = ns > 1 && !stacked;
+      double x0 = xc - width / 2 + (stacked ? 0 : gw * j) + (grp ? gw * 0.05 : 0), x1 = x0 + gw - (grp ? gw * 0.1 : 0);
       double *bx = horiz ? Y->re : X->re, *by = horiz ? X->re : Y->re;
-      bx[i * 4 + 0] = x0; by[i * 4 + 0] = 0;
+      if (stacked) {
+        oc_idx q;
+        for (q = 0; q < j; q++) base += y->re[q * n + i];
+        v += base;
+      }
+      bx[i * 4 + 0] = x0; by[i * 4 + 0] = base;
       bx[i * 4 + 1] = x0; by[i * 4 + 1] = v;
       bx[i * 4 + 2] = x1; by[i * 4 + 2] = v;
-      bx[i * 4 + 3] = x1; by[i * 4 + 3] = 0;
+      bx[i * 4 + 3] = x1; by[i * 4 + 3] = base;
     }
     pa = gui_new(GT_PATCH, ax);
     gui_put(pa, "XData", X);
@@ -979,62 +993,96 @@ OCB(box) {
 }
 
 OCB(axis) {
-  int k = 0;
+  int k = 0, is3;
   gui_obj *ax;
   OC_BI_PROLOGUE;
   ax = gui_target_axes(nin, in, &k);
   for (; k < nin; k++) {
     if (in[k]->cls != OC_CHAR) {
       OV *v = in[k];
-      if (oc_numel(v) >= 4) {
-        double a[2];
-        a[0] = v->re[0];
-        a[1] = v->re[1];
-        gui_put(ax, "XLim", gui_vecv(2, a));
-        gui_put(ax, "XLimMode", oc_str("manual"));
-        a[0] = v->re[2];
-        a[1] = v->re[3];
-        gui_put(ax, "YLim", gui_vecv(2, a));
-        gui_put(ax, "YLimMode", oc_str("manual"));
+      if (oc_hasdata_cls(v->cls) && (oc_numel(v) == 4 || oc_numel(v) == 6 || oc_numel(v) == 2)) {
+        int ax_i, nax = (int)oc_numel(v) / 2;
+        static const char *const lim[3] = {"XLim", "YLim", "ZLim"}, *const md[3] = {"XLimMode", "YLimMode", "ZLimMode"};
+        for (ax_i = 0; ax_i < nax; ax_i++) {
+          double a[2];
+          gui_axis_lim(ax, ax_i, a); /* non-finite entries keep their automatic value */
+          if (isfinite(v->re[2 * ax_i])) a[0] = v->re[2 * ax_i];
+          if (isfinite(v->re[2 * ax_i + 1])) a[1] = v->re[2 * ax_i + 1];
+          if (!(a[0] < a[1])) oc_error("axis: LIMIT vector must have strictly increasing elements");
+          gui_put(ax, lim[ax_i], gui_vecv(2, a));
+          gui_put(ax, md[ax_i], oc_str("manual"));
+        }
       }
       continue;
     }
     {
       char *s = oc_to_cstr(in[k]);
-      if (gui_ieq(s, "tight")) {
-        double l[2];
+      if (gui_ieq(s, "tight") || gui_ieq(s, "image")) {
+        int ai;
+        static const char *const md[3] = {"XLimMode", "YLimMode", "ZLimMode"},
+                                 *const lm[3] = {"XLimitMethod", "YLimitMethod", "ZLimitMethod"};
         gui_put(ax, "__tight__", oc_str("on"));
-        gui_axis_lim(ax, 0, l);
-        gui_put(ax, "XLim", gui_vecv(2, l));
-        gui_axis_lim(ax, 1, l);
-        gui_put(ax, "YLim", gui_vecv(2, l));
-        gui_put(ax, "XLimMode", oc_str("manual"));
-        gui_put(ax, "YLimMode", oc_str("manual"));
-      } else if (gui_ieq(s, "auto")) {
-        gui_put(ax, "XLimMode", oc_str("auto"));
-        gui_put(ax, "YLimMode", oc_str("auto"));
+        for (ai = 0; ai < 3; ai++) { /* like Octave: automatic limits that hug the data */
+          gui_put(ax, lm[ai], oc_str("tight"));
+          gui_put(ax, md[ai], oc_str("auto"));
+        }
+        if (gui_ieq(s, "image")) {
+          static const double one[3] = {1, 1, 1};
+          gui_put(ax, "DataAspectRatio", gui_vecv(3, one));
+          gui_put(ax, "DataAspectRatioMode", oc_str("manual"));
+        }
+      } else if (gui_ieq(s, "auto") || gui_ieq(s, "normal") || gui_ieq(s, "fill")) {
+        int ai;
+        static const char *const md[3] = {"XLimMode", "YLimMode", "ZLimMode"},
+                                 *const lm[3] = {"XLimitMethod", "YLimitMethod", "ZLimitMethod"};
+        for (ai = 0; ai < 3; ai++) {
+          gui_put(ax, md[ai], oc_str("auto"));
+          gui_put(ax, lm[ai], oc_str("tickaligned"));
+        }
         gui_put(ax, "__tight__", oc_str("off"));
+        if (!gui_ieq(s, "auto")) {
+          gui_put(ax, "DataAspectRatioMode", oc_str("auto"));
+          gui_put(ax, "PlotBoxAspectRatioMode", oc_str("auto"));
+        }
+      } else if (gui_ieq(s, "manual")) {
+        double l[2];
+        int ai;
+        static const char *const lim[3] = {"XLim", "YLim", "ZLim"}, *const md[3] = {"XLimMode", "YLimMode", "ZLimMode"};
+        for (ai = 0; ai < 3; ai++) {
+          gui_axis_lim(ax, ai, l);
+          gui_put(ax, lim[ai], gui_vecv(2, l));
+          gui_put(ax, md[ai], oc_str("manual"));
+        }
       } else if (gui_ieq(s, "off")) gui_put(ax, "Visible", oc_str("off"));
       else if (gui_ieq(s, "on")) gui_put(ax, "Visible", oc_str("on"));
       else if (gui_ieq(s, "ij")) gui_put(ax, "YDir", oc_str("reverse"));
       else if (gui_ieq(s, "xy")) gui_put(ax, "YDir", oc_str("normal"));
-      else if (gui_ieq(s, "equal") || gui_ieq(s, "image")) gui_put(ax, "DataAspectRatioMode", oc_str("manual"));
-      /* square / normal / fill / vis3d: accepted */
+      else if (gui_ieq(s, "equal")) {
+        static const double one[3] = {1, 1, 1};
+        gui_put(ax, "DataAspectRatio", gui_vecv(3, one));
+        gui_put(ax, "DataAspectRatioMode", oc_str("manual"));
+      } else if (gui_ieq(s, "square")) {
+        static const double one[3] = {1, 1, 1};
+        gui_put(ax, "PlotBoxAspectRatio", gui_vecv(3, one));
+        gui_put(ax, "PlotBoxAspectRatioMode", oc_str("manual"));
+      }
+      /* vis3d / padded / tickaligned / label / nolabel: accepted */
       free(s);
     }
   }
   gui_dirty(ax);
+  is3 = gui_axes_is3d(ax);
   if (nout > 0) {
-    double xl[2], yl[2], v[4];
-    gui_axes_limits(ax, xl, yl);
-    v[0] = xl[0];
-    v[1] = xl[1];
-    v[2] = yl[0];
-    v[3] = yl[1];
-    out[0] = gui_vecv(4, v);
+    double v[6], l[2];
+    int ai;
+    for (ai = 0; ai < 3; ai++) {
+      gui_axis_lim(ax, ai, l);
+      v[2 * ai] = l[0];
+      v[2 * ai + 1] = l[1];
+    }
+    out[0] = gui_vecv(is3 ? 6 : 4, v);
   }
 }
-
 static void gui_lim_impl(int nin, OV **in, int nout, OV **out, int y, const char *fname) {
   int k = 0;
   gui_obj *ax = gui_target_axes(nin, in, &k);

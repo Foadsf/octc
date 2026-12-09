@@ -101,6 +101,46 @@ static double gui_new_figure_number(void) {
   }
 }
 
+static const char *gui_type_name(int t);
+static int gui_find(gui_obj *o, const char *name);
+
+/* set(0|fig|panel, 'Default<Type><Property>', value) applies to objects created below that ancestor */
+static void gui_apply_user_defaults(gui_obj *o) {
+  gui_obj *chain[16];
+  int n = 0, k, i;
+  const char *tn;
+  size_t tl;
+  gui_obj *a;
+  if (o->type == GT_ROOT) return;
+  for (a = o->parent; a && n < 16; a = a->parent) chain[n++] = a;
+  tn = gui_type_name(o->type);
+  tl = strlen(tn);
+  for (k = n - 1; k >= 0; k--) /* root first, nearest ancestor last */
+    for (i = 0; i < chain[k]->npr; i++) {
+      const char *nm = chain[k]->pr[i].name;
+      OV *v = chain[k]->pr[i].v;
+      char *s;
+      int idx;
+      if (strncmp(nm, "Default", 7) != 0 || strlen(nm) <= 7 + tl) continue;
+      {
+        size_t q;
+        int ok = 1;
+        for (q = 0; q < tl; q++)
+          if (tolower((unsigned char)nm[7 + q]) != tn[q]) ok = 0;
+        if (!ok) continue;
+      }
+      s = (char *)nm + 7 + tl;
+      if (v->cls == OC_CHAR && v->r == 1) {
+        char *t = oc_to_cstr(v);
+        int rm = gui_ieq(t, "remove") || gui_ieq(t, "factory");
+        free(t);
+        if (rm) continue;
+      }
+      idx = gui_find(o, s);
+      if (idx >= 0) gui_put(o, o->pr[idx].name, oc_ref(v));
+    }
+}
+
 static gui_obj *gui_new(int type, gui_obj *parent) {
   gui_obj *o = (gui_obj *)oc_calloc(1, sizeof(gui_obj));
   o->type = type;
@@ -119,6 +159,7 @@ static gui_obj *gui_new(int type, gui_obj *parent) {
   o->parent = parent;
   if (parent) gui_kid_add(parent, o);
   gui_defaults(o);
+  gui_apply_user_defaults(o);
   gui_dirty(o);
   return o;
 }
@@ -782,7 +823,7 @@ static const char *const gui_def_axes[] = {
     "s:normal", "YDir", "s:normal", "XTick", "e:", "YTick", "e:", "XTickMode", "s:auto", "YTickMode", "s:auto",
     "XTickLabel", "c:", "YTickLabel", "c:", "XTickLabelMode", "s:auto", "YTickLabelMode", "s:auto", "TickDir", "s:in",
     "TickLength", "v:0.01 0.025", "XAxisLocation", "s:bottom", "YAxisLocation", "s:left", "NextPlot", "s:replace",
-    "ColorOrderIndex", "v:1", "LineStyleOrder", "s:-", "CLim", "v:0 1", "CLimMode", "s:auto", "DataAspectRatio",
+    "ColorOrder", "e:", "ColorOrderIndex", "v:1", "LineStyleOrder", "s:-", "CLim", "v:0 1", "CLimMode", "s:auto", "DataAspectRatio",
     "v:1 1 1", "DataAspectRatioMode", "s:auto", "CurrentPoint", "v:0 0 0 0 0 0", "View", "v:0 90",
     "LabelFontSizeMultiplier", "v:1.1", "TitleFontSizeMultiplier", "v:1.1", "TitleFontWeight", "s:bold", "Layer",
     "s:bottom", "PlotBoxAspectRatio", "v:1 1 1", "XMinorTick", "s:off", "YMinorTick", "s:off", "Title", "e:", "XLabel",

@@ -1791,6 +1791,33 @@ static void gui_paint_axes(gui_obj *ax, gcv *cv) {  static const double def_axc[
   ax->prw = ax->lw;
   ax->prh = ax->lh;
   gui_axes_limits(ax, xl, yl);
+  if (!xlog && !ylog && (gui_is(ax, "DataAspectRatioMode", "manual") || gui_is(ax, "PlotBoxAspectRatioMode", "manual")) &&
+      xl[1] > xl[0] && yl[1] > yl[0]) {
+    /* axis equal / square / daspect / pbaspect: the plot box shrinks to the required aspect, centred */
+    double da[3] = {1, 1, 1}, pb[3] = {1, 1, 1}, ar, w = x1 - x0, h = y1 - y0;
+    if (gui_is(ax, "DataAspectRatioMode", "manual")) {
+      gui_vec(ax, "DataAspectRatio", da, 3);
+      ar = da[0] > 0 && da[1] > 0 ? ((yl[1] - yl[0]) / da[1]) / ((xl[1] - xl[0]) / da[0]) : 1;
+    } else {
+      gui_vec(ax, "PlotBoxAspectRatio", pb, 3);
+      ar = pb[0] > 0 && pb[1] > 0 ? pb[1] / pb[0] : 1;
+    }
+    if (w > 0 && h > 0 && ar > 0) {
+      if (h / w > ar) {
+        double nh = w * ar;
+        y0 += (h - nh) / 2;
+        y1 = y0 + nh;
+      } else {
+        double nw = h / ar;
+        x0 += (w - nw) / 2;
+        x1 = x0 + nw;
+      }
+      ax->prx = x0;
+      ax->pry = y0;
+      ax->prw = x1 - x0;
+      ax->prh = y1 - y0;
+    }
+  }
   ax->cache_xl[0] = xl[0];
   ax->cache_xl[1] = xl[1];
   ax->cache_yl[0] = yl[0];
