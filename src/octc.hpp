@@ -11,7 +11,7 @@
 
 namespace octc {
 
-#define OCTC_VERSION "1.0.0"
+#define OCTC_VERSION "0.9.0"
 
 // ---------------------------------------------------------------- diagnostics
 struct CompileError : std::runtime_error {
