@@ -7436,7 +7436,7 @@ static int nm_stiff_integrate(NmOdeFn *F, const double *tspan, int nt, const dou
       h = fabs(hs) / 4;
       h *= dir;
       h = fabs(h);
-      if (h < 1e-14 * fmax(1.0, fabs(t))) {
+      if (!(h > 16 * DBL_EPSILON * fabs(t)) || h < DBL_MIN) { /* step underflow relative to t */
         fail = 2;
         break;
       }
@@ -7463,7 +7463,7 @@ static int nm_stiff_integrate(NmOdeFn *F, const double *tspan, int nt, const dou
     if (err > 1 && fac > 0.9) fac = 0.9;
     h = fmin(fabs(hs) * fac, hmax);
     if (err <= 1 && last) h = fmax(h, fabs(hs));
-    if (h < 1e-14 * fmax(1.0, fabs(t))) {
+    if (!(h > 16 * DBL_EPSILON * fabs(t)) || h < DBL_MIN) { /* step underflow relative to t */
       fail = 2;
       break;
     }
