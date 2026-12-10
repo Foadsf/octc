@@ -10,6 +10,7 @@
 //
 // SPDX-License-Identifier: MIT
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -86,19 +87,45 @@ static std::string quote(const std::string &a) {
 }
 
 static int runCommand(const std::vector<std::string> &argv) {
+  // No shell: exec the argv directly so metacharacters in file names (e.g. "$()") are inert.
+  if (gVerbose) {
+    std::string cmd;
+    for (size_t i = 0; i < argv.size(); i++) cmd += (i ? " " : "") + quote(argv[i]);
+    std::cerr << "+ " << cmd << "\n";
+  }
+  std::cout.flush();
+  if (argv.empty()) return 127;
+#ifdef _WIN32
   std::string cmd;
   for (size_t i = 0; i < argv.size(); i++) cmd += (i ? " " : "") + quote(argv[i]);
-  if (gVerbose) std::cerr << "+ " << cmd << "\n";
-  std::cout.flush();
-#ifdef _WIN32
-  std::string wrapped = "\"" + cmd + "\"";
-  int r = std::system(wrapped.c_str());
-  return r;
+  STARTUPINFOA si{};
+  PROCESS_INFORMATION pi{};
+  si.cb = sizeof(si);
+  std::string mutableCmd = cmd;  // CreateProcessA may modify its command line
+  if (!CreateProcessA(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    return 127;
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  return (int)code;
 #else
-  int r = std::system(cmd.c_str());
-  if (r == -1) return 127;
-  if (WIFEXITED(r)) return WEXITSTATUS(r);
-  return 128 + (WIFSIGNALED(r) ? WTERMSIG(r) : 0);
+  pid_t pid = fork();
+  if (pid < 0) return 127;
+  if (pid == 0) {
+    std::vector<char *> args;
+    args.reserve(argv.size() + 1);
+    for (auto &a : argv) args.push_back(const_cast<char *>(a.c_str()));
+    args.push_back(nullptr);
+    execvp(args[0], args.data());
+    _exit(127);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 #endif
 }
 

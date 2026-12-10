@@ -66,7 +66,7 @@ enum BinOp {
   B_ADD, B_SUB, B_MUL, B_DIV, B_LDIV, B_POW, B_EMUL, B_EDIV, B_ELDIV, B_EPOW,
   B_LT, B_LE, B_GT, B_GE, B_EQ, B_NE, B_AND, B_OR
 };
-enum UnOp { U_NEG, U_NOT, U_PLUS, U_TRANSPOSE, U_CTRANSPOSE };
+enum UnOp { U_NEG, U_NOT, U_PLUS, U_TRANSPOSE, U_CTRANSPOSE, U_PREINC, U_PREDEC };
 
 struct Expr;
 using ExprP = std::shared_ptr<Expr>;

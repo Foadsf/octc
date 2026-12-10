@@ -188,13 +188,20 @@ struct Parser {
     if (isOp("-") || isOp("+") || isOp("!") || isOp("~") || isOp("++") || isOp("--")) {
       Token t = next();
       ExprP x = parseUnary();
-      if (t.text == "+" || t.text == "++") {
+      if (t.text == "++" || t.text == "--") {
+        if (!x || x->k != EK::Id) fail("parse error: prefix ++/-- requires a plain variable");
+        ExprP e = mk(EK::Un, t);
+        e->op = t.text == "++" ? U_PREINC : U_PREDEC;
+        e->a = x;
+        return e;
+      }
+      if (t.text == "+") {
         ExprP e = mk(EK::Un, t);
         e->op = U_PLUS;
         e->a = x;
         return e;
       }
-      if (t.text == "-" || t.text == "--") {
+      if (t.text == "-") {
         // fold negative numeric literals
         if (x->k == EK::Num && !x->paren) {
           x->num = -x->num;
@@ -216,7 +223,7 @@ struct Parser {
   ExprP parsePowerOperand() {
     if (isOp("-") || isOp("+") || isOp("!") || isOp("~")) {
       Token t = next();
-      ExprP x = parsePowerOperand();
+      ExprP x = parsePower();
       ExprP e = mk(EK::Un, t);
       e->op = t.text == "-" ? U_NEG : (t.text == "+" ? U_PLUS : U_NOT);
       e->a = x;
@@ -225,11 +232,11 @@ struct Parser {
     return parsePostfix();
   }
   ExprP parsePower() {
-    ExprP l = parsePostfix();
+    ExprP l = parsePowerOperand();
     for (;;) {
       if (isOp("^") || isOp(".^")) {
         Token t = next();
-        ExprP r = parsePowerOperand();
+        ExprP r = parsePower();  // right-associative: a^b^c == a^(b^c)
         l = bin(t.text == "^" ? B_POW : B_EPOW, t, l, r);
         continue;
       }
@@ -617,10 +624,19 @@ struct Parser {
     // collect raw text to end of line (or ; / , outside quotes)
     std::vector<std::string> words;
     std::string w;
-    bool inq = false, any = false;
+    bool inq = false, indq = false, any = false;
     size_t k = q;
     for (; k < src.size(); k++) {
       char c = src[k];
+      if (indq) {
+        if (c == '\\' && k + 1 < src.size() && src[k + 1] == '"') {
+          w += '"';
+          k++;
+        } else if (c == '"') indq = false;
+        else if (c == '\n') break;
+        else w += c;
+        continue;
+      }
       if (inq) {
         if (c == '\'') {
           if (k + 1 < src.size() && src[k + 1] == '\'') {
@@ -632,6 +648,11 @@ struct Parser {
         continue;
       }
       if (c == '\n' || c == ';' || c == ',' || c == '%' || c == '#') break;
+      if (c == '"') {
+        indq = true;
+        any = true;
+        continue;
+      }
       if (c == '\'' ) {
         inq = true;
         any = true;
@@ -915,6 +936,11 @@ struct Parser {
       while (!is(T::RBrack)) {
         if (is(T::Comma)) {
           next();
+          continue;
+        }
+        if (isOp("~")) {
+          next();
+          f->outs.push_back("~");
           continue;
         }
         if (!is(T::Id)) fail("parse error in function output list");
@@ -1260,7 +1286,10 @@ std::string unparse(const ExprP &e) {
     case EK::Bin: r = unparse(e->a) + " " + binText(e->op) + " " + unparse(e->b); break;
     case EK::AndAnd: r = unparse(e->a) + " && " + unparse(e->b); break;
     case EK::OrOr: r = unparse(e->a) + " || " + unparse(e->b); break;
-    case EK::Un: r = std::string(e->op == U_NEG ? "-" : (e->op == U_NOT ? "!" : "+")) + unparse(e->a); break;
+    case EK::Un:
+      r = std::string(e->op == U_NEG ? "-" : (e->op == U_NOT ? "!" : (e->op == U_PREINC ? "++" : (e->op == U_PREDEC ? "--" : "+")))) +
+          unparse(e->a);
+      break;
     case EK::Postfix: r = unparse(e->a) + (e->op == U_CTRANSPOSE ? "'" : ".'"); break;
     case EK::Index: {
       r = unparse(e->a) + (e->brk == '(' ? " (" : "{");

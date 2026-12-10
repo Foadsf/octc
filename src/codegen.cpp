@@ -116,7 +116,7 @@ struct Scope {
 };
 
 struct CleanupEntry {
-  enum Kind { Loop, Try, Unwind, IterVal } kind;
+  enum Kind { Loop, Try, Unwind, IterVal, Switch } kind;
   std::string data;          // iterval name / loop continue label
   const Block *cleanup = nullptr;
   bool doUntil = false;
@@ -266,6 +266,7 @@ struct FnGen {
   std::string condition(const ExprP &e);
   std::string condValue(const ExprP &e);
   void emitCleanupsForJump(bool toLoop);
+  void emitCleanupsUntil(int stopIdx);  // clean entries above cstack[stopIdx] (exclusive)
   bool specialCall(const StmtP &s, const ExprP &call, const std::string &name, const std::vector<ExprP> &args);
   std::string specialValue(const std::string &name, const std::vector<ExprP> &args, const ExprP &e, bool &handled);
   void display(const std::string &val, const std::string &name) {
@@ -298,9 +299,41 @@ static bool isBuiltinClass(const std::string &n) {
   return n == "handle" || n == "matlab.mixin.Copyable" || n == "matlab.mixin.SetGet" || n == "dynamicprops";
 }
 
+// Anchored glob match for clear patterns: '*' matches any sequence, '?' one char.
+static bool globMatch(const std::string &pat, const std::string &s) {
+  size_t p = 0, n = 0, star = std::string::npos, mark = 0;
+  while (n < s.size()) {
+    if (p < pat.size() && (pat[p] == '?' || pat[p] == s[n])) {
+      p++;
+      n++;
+    } else if (p < pat.size() && pat[p] == '*') {
+      star = p++;
+      mark = n;
+    } else if (star != std::string::npos) {
+      p = star + 1;
+      n = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.size() && pat[p] == '*') p++;
+  return p == pat.size();
+}
+
 static std::string mangleName(const std::string &s) {
+  // injective mangling: '_' -> "__", any other non-alphanumeric -> "_xx" (hex), so
+  // distinct names (e.g. "a.b" vs "a_b") never collide in generated C identifiers
+  static const char *hex = "0123456789abcdef";
   std::string o;
-  for (char c : s) o += (std::isalnum((unsigned char)c) || c == '_') ? c : '_';
+  for (unsigned char c : s) {
+    if (std::isalnum(c)) o += (char)c;
+    else if (c == '_') o += "__";
+    else {
+      o += '_';
+      o += hex[c >> 4];
+      o += hex[c & 15];
+    }
+  }
   return o;
 }
 
@@ -1680,6 +1713,23 @@ std::string FnGen::gx(const ExprP &e) {
       return t;
     }
     case EK::Un: {
+      if (e->op == U_PREINC || e->op == U_PREDEC) {
+        // prefix ++x / --x: x = x +/- 1, value is the new value (plain Id only; the parser rejects other targets)
+        ExprP one = std::make_shared<Expr>(*e);
+        one->k = EK::Num;
+        one->num = 1;
+        one->str = "1";
+        one->imag = false;
+        ExprP b = std::make_shared<Expr>(*e);
+        b->k = EK::Bin;
+        b->op = e->op == U_PREINC ? B_ADD : B_SUB;
+        b->a = e->a;
+        b->b = one;
+        std::string t = tmp();
+        sc(t + " = " + gx(b) + "; " + t + " = " + t + " ? oc_ref(" + t + ") : NULL;");
+        assignTo(e->a, t, false);
+        return t;
+      }
       std::string a = gx(e->a);
       std::string t = tmp();
       int op = e->op == U_NEG ? 0 : (e->op == U_NOT ? 1 : 2);
@@ -1874,6 +1924,28 @@ std::string FnGen::condValue(const ExprP &e) {
   }
   std::string t = gx(e);
   return "oc_istrue(" + t + ")";
+}
+
+void FnGen::emitCleanupsUntil(int stopIdx) {
+  for (int i = (int)cstack.size() - 1; i > stopIdx; i--) {
+    CleanupEntry &c = cstack[i];
+    if (c.kind == CleanupEntry::Try) line("oc_try_pop();");
+    else if (c.kind == CleanupEntry::Unwind) {
+      line("oc_try_pop();");
+      std::vector<CleanupEntry> save(cstack.begin() + i, cstack.end());
+      cstack.erase(cstack.begin() + i, cstack.end());
+      line("{");
+      ind++;
+      genBlock(*c.cleanup);
+      ind--;
+      line("}");
+      cstack.insert(cstack.end(), save.begin(), save.end());
+    } else if (c.kind == CleanupEntry::IterVal) {
+      line("oc_unref(" + c.data + "); " + c.data + " = NULL;");
+    }
+    // Loop / Switch entries above stopIdx cannot occur for a break target (the
+    // search stops at the nearest one), so they need no handling here.
+  }
 }
 
 void FnGen::emitCleanupsForJump(bool toLoop) {
@@ -2160,9 +2232,8 @@ bool FnGen::specialCall(const StmtP &s, const ExprP &call, const std::string &na
     for (auto &kv : vars) {
       bool hit = all;
       for (auto &pat : names) {
-        if (pat.find('*') != std::string::npos) {
-          std::string pre = pat.substr(0, pat.find('*'));
-          if (kv.first.compare(0, pre.size(), pre) == 0) hit = true;
+        if (pat.find_first_of("*?") != std::string::npos) {
+          if (globMatch(pat, kv.first)) hit = true;
         } else if (pat == kv.first) hit = true;
       }
       if (hit && !kv.second.global && !kv.second.persistent) line("oc_set(&" + kv.second.lv + ", NULL);");
@@ -2534,6 +2605,8 @@ void FnGen::genStmt(const StmtP &s) {
       sc(sw + " = " + t + "; " + t + " = NULL;");
       endScope();
       cstack.push_back({CleanupEntry::IterVal, sw, nullptr, false});
+      std::string brkLbl = uniq("swbrk");
+      cstack.push_back({CleanupEntry::Switch, brkLbl, nullptr, false});
       int opened = 0;
       for (auto &cl : s->clauses) {
         std::string c = uniq("c");
@@ -2555,7 +2628,9 @@ void FnGen::genStmt(const StmtP &s) {
         ind--;
         line("}");
       }
-      cstack.pop_back();
+      cstack.pop_back();  // Switch
+      cstack.pop_back();  // IterVal(sw)
+      line(brkLbl + ":;");
       line("oc_unref(" + sw + ");");
       ind--;
       line("}");
@@ -2563,27 +2638,41 @@ void FnGen::genStmt(const StmtP &s) {
     }
     case SK::Break:
     case SK::Continue: {
-      bool inLoop = false;
-      const CleanupEntry *loop = nullptr;
-      for (int i = (int)cstack.size() - 1; i >= 0; i--)
-        if (cstack[i].kind == CleanupEntry::Loop) {
-          inLoop = true;
-          loop = &cstack[i];
-          break;
-        }
-      if (!inLoop) {
-        // Octave: break/continue outside a loop is ignored in scripts (acts like return in functions)
-        if (s->k == SK::Break) {
-          emitCleanupsForJump(false);
-          line("goto " + retLabel + ";");
-        }
+      if (s->k == SK::Continue) {
+        // continue targets the nearest loop only (never a switch)
+        const CleanupEntry *loop = nullptr;
+        for (int i = (int)cstack.size() - 1; i >= 0; i--)
+          if (cstack[i].kind == CleanupEntry::Loop) {
+            loop = &cstack[i];
+            break;
+          }
+        if (!loop) return;  // Octave: continue outside a loop is ignored
+        std::string lbl = loop->doUntil ? loop->data : "";
+        emitCleanupsForJump(true);
+        if (!lbl.empty()) line("goto " + lbl + ";");
+        else line("continue;");
         return;
       }
-      std::string lbl = loop->doUntil && s->k == SK::Continue ? loop->data : "";
+      // break: nearest enclosing loop or switch, whichever is nearer
+      int target = -1;
+      for (int i = (int)cstack.size() - 1; i >= 0; i--)
+        if (cstack[i].kind == CleanupEntry::Loop || cstack[i].kind == CleanupEntry::Switch) {
+          target = i;
+          break;
+        }
+      if (target < 0) {
+        // Octave: break outside a loop is ignored in scripts (acts like return in functions)
+        emitCleanupsForJump(false);
+        line("goto " + retLabel + ";");
+        return;
+      }
+      if (cstack[target].kind == CleanupEntry::Switch) {
+        emitCleanupsUntil(target);
+        line("goto " + cstack[target].data + ";");
+        return;
+      }
       emitCleanupsForJump(true);
-      if (s->k == SK::Break) line("break;");
-      else if (!lbl.empty()) line("goto " + lbl + ";");
-      else line("continue;");
+      line("break;");
       return;
     }
     case SK::Return:
@@ -2713,7 +2802,7 @@ std::string FnGen::genAnon(const ExprP &e) {
     if (fn.empty())
       sub.sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(b->a->name) + "); if (!f_) " +
              sub.undef(b->a->name, b->a->line, b->a->col) + "; f_(NULL, " + cnt + ", " + arr + ", nout, out); }");
-    else sub.sc(fn + "(NULL, " + cnt + ", " + arr + ", nout, out);");
+    else sub.sc(fn + "(" + sub.capsArg(fn) + ", " + cnt + ", " + arr + ", nout, out);");
     if (!ln.empty()) sub.sc("oc_list_free(&" + ln + ");");
     passthrough = true;
   } else if (b->k == EK::Index && b->brk == '(' && !b->paren && b->a->k == EK::Id && sub.isVar(b->a->name)) {
@@ -3040,6 +3129,12 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   fo << "  goto " << g.retLabel << ";\n" << g.retLabel << ":\n";
   if (!f.isScript) {
     for (size_t i = 0; i < f.outs.size(); i++) {
+      if (f.outs[i] == "~") {
+        // ignored output: fill the slot with an empty value (the call machinery
+        // requires every requested output to be non-NULL); callers discard it
+        fo << "  if (" << i << " < (nout > 0 ? nout : 1)) out[" << i << "] = oc_empty();\n";
+        continue;
+      }
       std::string lv = g.vars[f.outs[i]].lv;
       fo << "  if (" << i << " < (nout > 0 ? nout : 1)) {\n";
       fo << "    if (" << lv << ") { out[" << i << "] = oc_ref(" << lv << "); }\n";
@@ -3130,6 +3225,14 @@ std::string Gen::run() {
     methodWrapperFor[mn] = dispatchWrapper(mn, fb);
   }
   const SourceFile &entry = prog.files[prog.entryFile];
+  if (!entry.script && entry.funcs.empty())
+    throw CompileError(entry.path, 1, 1,
+                       "cannot build " + entry.path +
+                           ": the entry file defines no function (e.g. a classdef file cannot be an entry point)");
+  if (!entry.script && entry.cls)
+    throw CompileError(entry.path, 1, 1,
+                       "cannot build " + entry.path +
+                           ": the entry file is a classdef file and cannot be an entry point");
   std::ostringstream o;
   o << "/* Generated by octc " OCTC_VERSION " - GNU Octave ahead-of-time compiler. Do not edit. */\n";
   if (opt.gui == 1 || (opt.gui < 0 && prog.usesGui)) {

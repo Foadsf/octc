@@ -39,6 +39,30 @@ static OC_NORETURN void op_type_error(int op, const OV *a, const OV *b) {
            op_type_desc(b));
 }
 
+/* Checked size arithmetic (bug-hunt cross-cutting pattern): dimension
+ * products are computed in signed oc_idx arithmetic, so an unchecked
+ * product can wrap to a small/negative value and allocate a too-small
+ * buffer. Products feeding an allocation go through these helpers. */
+static int op_mul_ok(oc_idx a, oc_idx b, oc_idx *out) {
+  if (a < 0 || b < 0) return 0;
+  if (a != 0 && b > INT64_MAX / a) return 0;
+  *out = a * b;
+  return 1;
+}
+static oc_idx op_mul_or_err(oc_idx a, oc_idx b, const char *what) {
+  oc_idx r;
+  if (!op_mul_ok(a, b, &r)) oc_error("%s: size overflow", what);
+  return r;
+}
+/* Checked double -> oc_idx cast: out-of-range, NaN and infinite values are
+ * undefined behaviour when cast directly, so validate first. Only integers
+ * in [1, 2^63) pass (indices are 1-based). */
+static int op_dbl_to_idx(double d, oc_idx *out) {
+  if (d != d || d < 1 || d >= 9.223372036854776e18 || d != floor(d)) return 0;
+  *out = (oc_idx)d;
+  return 1;
+}
+
 /* Result class of arithmetic between a and b. */
 static int op_arith_class(int op, const OV *a, const OV *b) {
   int ai = oc_isint_cls(a->cls), bi = oc_isint_cls(b->cls);
@@ -105,6 +129,14 @@ static void op_cpow(double a, double b, double c, double d, double *re, double *
     if (c == 0 && d == 0) {
       *re = 1;
       *im = 0;
+    } else if (c < 0) {
+      /* (0+0i) to a power with negative real part is complex infinity */
+      *re = INFINITY;
+      *im = NAN;
+    } else if (c == 0) {
+      /* (0+0i) to a purely imaginary power: exp (i*d * log 0) */
+      *re = NAN;
+      *im = NAN;
     } else {
       *re = 0;
       *im = 0;
@@ -258,9 +290,9 @@ static OV *op_bexpand(const OV *x, int n, const oc_idx *D) {
   int k;
   oc_get_dims(x, xd);
   for (k = 0; k < n; k++) {
-    tot *= D[k];
+    tot = op_mul_or_err(tot, D[k], "broadcasting");
     cnt[k] = 0;
-    if (k) Dc *= D[k];
+    if (k) Dc = op_mul_or_err(Dc, D[k], "broadcasting");
   }
   r = x->im ? oc_alloc_cplx((oc_class)x->cls, D[0], Dc) : oc_alloc((oc_class)x->cls, D[0], Dc);
   for (t = 0; t < tot; t++) {
@@ -451,12 +483,17 @@ OV *oc_unary(int op, OV *a) {
 }
 
 oc_idx oc_range_count(double base, double inc, double limit) {
-  double q;
+  double q, f;
+  oc_idx n;
   if (base != base || inc != inc || limit != limit) return -1;
   if (inc == 0 || (inc > 0 && limit < base) || (inc < 0 && limit > base)) return 0;
   q = (limit - base) / inc;
   if (isinf(q)) oc_error("range with infinite number of elements cannot be stored");
-  return (oc_idx)floor(q + fabs(q) * 4 * DBL_EPSILON + 4 * DBL_EPSILON) + 1;
+  f = floor(q + fabs(q) * 4 * DBL_EPSILON + 4 * DBL_EPSILON);
+  if (f >= 9.223372036854776e18) oc_error("range with too many elements cannot be stored");
+  n = (oc_idx)f + 1;
+  if (n < 0) oc_error("range with too many elements cannot be stored");
+  return n;
 }
 
 OV *oc_range(OV *basev, OV *incv, OV *limitv) {
@@ -495,7 +532,7 @@ OV *oc_range(OV *basev, OV *incv, OV *limitv) {
 /* Concatenation                                                       */
 /* ------------------------------------------------------------------ */
 static int op_concat_class(int n, OV **v, int *cplx) {
-  int i, cls = -1, any_char = 0, any_single = 0, all_logical = 1, any_int = -1, any = 0;
+  int i, cls = -1, any_char = 0, any_single = 0, any_double = 0, all_logical = 1, any_int = -1, any = 0;
   int any_cell = 0, any_struct = 0, any_func = 0;
   *cplx = 0;
   for (i = 0; i < n; i++) {
@@ -509,6 +546,7 @@ static int op_concat_class(int n, OV **v, int *cplx) {
       if (oc_isint_cls(x->cls) && any_int < 0) any_int = x->cls;
       if (x->cls == OC_CHAR) any_char = 1;
       if (x->cls == OC_SINGLE) any_single = 1;
+      if (x->cls == OC_DOUBLE) any_double = 1;
       if (x->cls != OC_LOGICAL) all_logical = 0;
       if (x->im) *cplx = 1;
     }
@@ -532,9 +570,11 @@ static int op_concat_class(int n, OV **v, int *cplx) {
       if (v[i]->cls != OC_DOUBLE) return v[i]->cls;
     return OC_DOUBLE;
   }
+  /* Octave promotion: integer > single > double > char > logical */
   if (any_int >= 0) cls = any_int;
-  else if (any_char) cls = OC_CHAR;
   else if (any_single) cls = OC_SINGLE;
+  else if (any_double) cls = OC_DOUBLE;
+  else if (any_char) cls = OC_CHAR;
   else if (all_logical) cls = OC_LOGICAL;
   else cls = OC_DOUBLE;
   if (cls == OC_CHAR) *cplx = 0;
@@ -545,11 +585,15 @@ static int op_skip(const OV *x) { return x->r == 0 && x->c == 0 && x->cls != OC_
 
 static OV *op_struct_concat(int n, OV **v, int horiz) {
   /* struct arrays: all must share the same field names */
-  int i, f, first = -1;
+  int i, f, first = -1, firstf = -1;
   oc_idx R = 0, C = 0, off = 0, e;
   OV *res;
   for (i = 0; i < n; i++) {
-    if (v[i]->cls != OC_STRUCT || oc_numel(v[i]) == 0) continue;
+    if (v[i]->cls != OC_STRUCT) continue;
+    /* remember the first struct operand for its field names, even when it
+     * is empty: concatenating only empty structs must keep the fields */
+    if (firstf < 0) firstf = i;
+    if (oc_numel(v[i]) == 0) continue;
     if (first < 0) {
       first = i;
       R = v[i]->r;
@@ -562,7 +606,13 @@ static OV *op_struct_concat(int n, OV **v, int horiz) {
       R += v[i]->r;
     }
   }
-  if (first < 0) return oc_struct_new(0, 0);
+  if (first < 0) {
+    /* all operands empty: keep the fields of the first struct operand */
+    if (firstf < 0) return oc_struct_new(0, 0);
+    res = oc_struct_new(0, 0);
+    for (f = 0; f < v[firstf]->nf; f++) oc_struct_addfield(res, v[firstf]->fn[f]);
+    return res;
+  }
   res = oc_struct_new(R, C);
   for (f = 0; f < v[first]->nf; f++) oc_struct_addfield(res, v[first]->fn[f]);
   for (i = 0; i < n; i++) {
@@ -812,7 +862,11 @@ static void op_ix_make(const OV *v, oc_idx extent, op_ix *ix, int pos, int npos,
       op_ix_free(ix);
       op_badidx(d, pos, npos);
     }
-    q = (oc_idx)d - 1;
+    if (!op_dbl_to_idx(d, &q)) {
+      op_ix_free(ix);
+      op_badidx(d, pos, npos);
+    }
+    q = q - 1;
     if (!grow && q >= extent) {
       op_ix_free(ix);
       op_oob(q + 1, pos, npos, extent);
@@ -877,7 +931,7 @@ static OV *op_index_nd(OV *x, int n, OV **idx) {
   for (k = 0; k < n; k++) {
     op_ix_make(idx[k], E[k], &ix[k], k, n, 0);
     rd[k] = ix[k].n;
-    total *= rd[k];
+    total = op_mul_or_err(total, rd[k], "indexing");
     stride[k] = k ? stride[k - 1] * E[k - 1] : 1;
     cnt[k] = 0;
   }
@@ -903,14 +957,13 @@ static OV *op_index_nd(OV *x, int n, OV **idx) {
 /* Give a (unique) value new dims D (n entries), keeping element (i0,i1,...) at
  * the same subscripts; old dims are E (n entries, same meaning). */
 static OV *op_regrid(OV *v, int n, const oc_idx *E, const oc_idx *D) {
-  oc_idx on = 1, nn = 1, cnt[OC_MAXDIMS], t, Dc = 1;
+  oc_idx on = 1, cnt[OC_MAXDIMS], t, Dc = 1;
   OV *nv;
   int k;
   for (k = 0; k < n; k++) {
-    on *= E[k];
-    nn *= D[k];
+    on = op_mul_or_err(on, E[k], "indexed assignment");
     cnt[k] = 0;
-    if (k) Dc *= D[k];
+    if (k) Dc = op_mul_or_err(Dc, D[k], "indexed assignment");
   }
   nv = op_alloc_like(v, D[0], Dc);
   if (v->im && !nv->im) oc_make_complex(nv);
@@ -923,7 +976,6 @@ static OV *op_regrid(OV *v, int n, const oc_idx *E, const oc_idx *D) {
     op_copy_elem(nv, dst, v, t);
     for (k = 0; k < n && ++cnt[k] == E[k]; k++) cnt[k] = 0;
   }
-  (void)nn;
   oc_set_dims(nv, n, D);
   return nv;
 }
@@ -955,12 +1007,12 @@ static void op_nd_prepare(OV **slot, int n, OV **idx, const OV *rhs, op_ix *ix, 
   }
   if (grow) {
     oc_idx on = 1;
-    for (k = 0; k < n; k++) on *= E[k];
+    for (k = 0; k < n; k++) on = op_mul_or_err(on, E[k], "indexed assignment");
     if (on == 0) {
       /* empty base: just allocate the new shape */
       oc_idx c = 1;
       OV *nv;
-      for (k = 1; k < n; k++) c *= D[k];
+      for (k = 1; k < n; k++) c = op_mul_or_err(c, D[k], "indexed assignment");
       nv = op_alloc_like(base, D[0], c);
       if (base->im) oc_make_complex(nv);
       oc_set_dims(nv, n, D);
@@ -1033,8 +1085,8 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
   if (n == 1 && x->cls <= OC_UINT64 && idx[0]->cls == OC_DOUBLE && idx[0]->r == 1 && idx[0]->c == 1 && !idx[0]->im &&
       idx[0]->magic != 1) {
     double d = idx[0]->re[0];
-    oc_idx q = (oc_idx)d;
-    if ((double)q == d && q >= 1 && q <= oc_numel(x)) {
+    oc_idx q;
+    if (op_dbl_to_idx(d, &q) && q <= oc_numel(x)) {
       if (x->im) {
         res = oc_complex(x->re[q - 1], x->im[q - 1]);
         res->cls = x->cls;
@@ -1048,8 +1100,8 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
   if (n == 2 && x->cls <= OC_UINT64 && idx[0]->cls == OC_DOUBLE && idx[1]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 &&
       oc_numel(idx[1]) == 1 && idx[0]->magic != 1 && idx[1]->magic != 1) {
     double d0 = idx[0]->re[0], d1 = idx[1]->re[0];
-    oc_idx i0 = (oc_idx)d0, i1 = (oc_idx)d1;
-    if ((double)i0 == d0 && (double)i1 == d1 && i0 >= 1 && i1 >= 1 && i0 <= x->r && i1 <= x->c) {
+    oc_idx i0, i1;
+    if (op_dbl_to_idx(d0, &i0) && op_dbl_to_idx(d1, &i1) && i0 <= x->r && i1 <= x->c) {
       oc_idx k = (i0 - 1) + (i1 - 1) * x->r;
       res = x->im ? oc_complex(x->re[k], x->im[k]) : oc_scalar(x->re[k]);
       res->cls = x->cls;
@@ -1153,8 +1205,8 @@ OV *oc_brace(OV *x, int n, OV **idx) {
   OV *r;
   if (x->cls == OC_CELL && n == 1 && idx[0]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 && idx[0]->magic != 1) {
     double d = idx[0]->re[0];
-    oc_idx q = (oc_idx)d;
-    if ((double)q == d && q >= 1 && q <= oc_numel(x)) return oc_ref(x->cell[q - 1]);
+    oc_idx q;
+    if (op_dbl_to_idx(d, &q) && q <= oc_numel(x)) return oc_ref(x->cell[q - 1]);
   }
   m = oc_brace_list(x, n, idx, &lst);
   if (m == 0) {
@@ -1201,7 +1253,12 @@ OV *oc_struct_get(const OV *s, oc_idx e, const char *name) {
 }
 
 void oc_struct_set(OV *s, oc_idx e, const char *name, OV *v) {
-  int f = oc_struct_addfield(s, name);
+  int f;
+  /* (e == 0 on an empty struct is the historical slack slot allocated by
+   * oc_struct_addfield; anything else out of range is a heap overflow) */
+  if (e < 0 || (e >= oc_numel(s) && !(e == 0 && oc_numel(s) == 0)))
+    oc_error("structure assignment: element %lld out of bound %lld", (long long)e + 1, (long long)oc_numel(s));
+  f = oc_struct_addfield(s, name);
   oc_set(&s->sv[f * oc_numel(s) + e], v);
 }
 
@@ -1398,8 +1455,8 @@ static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
   if (base && base->refc == 1 && base->cls <= OC_UINT64 && rhs->cls == base->cls && rn == 1 && !rhs->im &&
       !base->im && n == 1 && idx[0]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 && idx[0]->magic != 1) {
     double d = idx[0]->re[0];
-    oc_idx q = (oc_idx)d;
-    if ((double)q == d && q >= 1 && q <= oc_numel(base)) {
+    oc_idx q;
+    if (op_dbl_to_idx(d, &q) && q <= oc_numel(base)) {
       base->re[q - 1] = rhs->re[0];
       base->magic = 0;
       return;
@@ -1409,8 +1466,8 @@ static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
       !base->im && n == 2 && idx[0]->cls == OC_DOUBLE && idx[1]->cls == OC_DOUBLE && oc_numel(idx[0]) == 1 &&
       oc_numel(idx[1]) == 1 && idx[0]->magic != 1 && idx[1]->magic != 1) {
     double d0 = idx[0]->re[0], d1 = idx[1]->re[0];
-    oc_idx i0 = (oc_idx)d0, i1 = (oc_idx)d1;
-    if ((double)i0 == d0 && (double)i1 == d1 && i0 >= 1 && i1 >= 1 && i0 <= base->r && i1 <= base->c) {
+    oc_idx i0, i1;
+    if (op_dbl_to_idx(d0, &i0) && op_dbl_to_idx(d1, &i1) && i0 <= base->r && i1 <= base->c) {
       base->re[(i0 - 1) + (i1 - 1) * base->r] = rhs->re[0];
       base->magic = 0;
       return;
@@ -1674,7 +1731,20 @@ static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
     f = oc_struct_addfield(base, s->name);
     sub = base->sv[f];
     base->sv[f] = NULL;
-    op_assign_rec(&sub, depth - 1, s + 1, rhs);
+    {
+      /* the slot is restored if the recursion errors (longjmp), so the
+       * struct stays intact for a try/catch that continues afterwards */
+      oc_try t;
+      oc_try_push(&t);
+      if (setjmp(t.jb) == 0) {
+        op_assign_rec(&sub, depth - 1, s + 1, rhs);
+        oc_try_pop();
+      } else {
+        oc_try_caught(&t);
+        base->sv[f] = sub;
+        oc_rethrow_last();
+      }
+    }
     base->sv[f] = sub;
     return;
   }
@@ -1686,7 +1756,19 @@ static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
     p = op_single_pos(base, s->n, s->idx);
     sub = base->cell[p];
     base->cell[p] = NULL;
-    op_assign_rec(&sub, depth - 1, s + 1, rhs);
+    {
+      oc_try t;
+      oc_try_push(&t);
+      if (setjmp(t.jb) == 0) {
+        op_assign_rec(&sub, depth - 1, s + 1, rhs);
+        oc_try_pop();
+      } else {
+        oc_try_caught(&t);
+        if (!sub) sub = oc_empty();
+        base->cell[p] = sub;
+        oc_rethrow_last();
+      }
+    }
     if (!sub) sub = oc_empty();
     base->cell[p] = sub;
     return;
@@ -1737,6 +1819,15 @@ void oc_assign(OV **slot, int depth, const oc_sub *subs, OV *rhs) {
   op_assign_rec(slot, depth, subs, rhs);
 }
 
+/* A peek index value as a 0-based position, or -1 when the subscript cannot
+ * select a single element (colon, empty, non-numeric, out-of-range cast). */
+static oc_idx op_peek_pos(const OV *v) {
+  oc_idx q;
+  if (!v || v->magic == 1 || v->cls > OC_UINT64 || v->sp || !v->re || oc_numel(v) != 1) return -1;
+  if (!op_dbl_to_idx(v->re[0], &q)) return -1;
+  return q - 1;
+}
+
 OV *oc_peek(OV *x, int depth, const oc_sub *subs) {
   int d;
   OV *cur = x ? oc_ref(x) : NULL;
@@ -1753,16 +1844,18 @@ OV *oc_peek(OV *x, int depth, const oc_sub *subs) {
     } else if (s->kind == OC_SUB_BRACE) {
       if (cur->cls == OC_CELL) {
         oc_idx p = -1;
-        if (s->n == 1 && oc_numel(s->idx[0]) == 1 && !op_is_colon(s->idx[0])) p = (oc_idx)s->idx[0]->re[0] - 1;
-        else if (s->n == 2 && oc_numel(s->idx[0]) == 1 && oc_numel(s->idx[1]) == 1)
-          p = ((oc_idx)s->idx[0]->re[0] - 1) + ((oc_idx)s->idx[1]->re[0] - 1) * cur->r;
-        if (p >= 0 && p < oc_numel(cur) && (s->n == 1 || ((oc_idx)s->idx[0]->re[0] <= cur->r)))
-          nx = oc_ref(cur->cell[p]);
+        if (s->n == 1 && !op_is_colon(s->idx[0])) {
+          p = op_peek_pos(s->idx[0]);
+        } else if (s->n == 2 && !op_is_colon(s->idx[0]) && !op_is_colon(s->idx[1])) {
+          oc_idx a = op_peek_pos(s->idx[0]), b = op_peek_pos(s->idx[1]);
+          if (a >= 0 && b >= 0 && a + 1 <= cur->r) p = a + b * cur->r;
+        }
+        if (p >= 0 && p < oc_numel(cur)) nx = oc_ref(cur->cell[p]);
       }
     } else {
       if (cur->cls == OC_STRUCT) {
         oc_idx p = -1;
-        if (s->n == 1 && oc_numel(s->idx[0]) == 1 && !op_is_colon(s->idx[0])) p = (oc_idx)s->idx[0]->re[0] - 1;
+        if (s->n == 1 && !op_is_colon(s->idx[0])) p = op_peek_pos(s->idx[0]);
         if (p >= 0 && p < oc_numel(cur)) {
           int f;
           nx = oc_struct_new(1, 1);

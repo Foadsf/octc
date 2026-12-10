@@ -157,7 +157,12 @@ OCB(cd) {
 #ifdef _WIN32
     if (!h) h = getenv("USERPROFILE");
 #endif
-    if (!h) return;
+    /* S7: with no home directory, report the current directory instead
+     * of returning with out[0] unset. */
+    if (!h) {
+      if (nout > 0) oc_bi_pwd(caps, 0, NULL, 1, out);
+      return;
+    }
     s = oc_strdup(h);
   } else
     s = sy_str(in[0], "cd");
@@ -366,12 +371,19 @@ OCB(rmdir) {
   free(s);
 }
 
-/* simple glob matching for '*' and '?' */
+/* simple glob matching for '*' and '?'; iterative star-backtracking so
+ * adversarial patterns cannot take exponential time (S4: the old
+ * recursion hung on e.g. dir('*a*a*a*...*b') over a long all-'a' name). */
 static int sy_match(const char *pat, const char *s) {
-  if (!*pat) return !*s;
-  if (*pat == '*') return sy_match(pat + 1, s) || (*s && sy_match(pat, s + 1));
-  if (*s && (*pat == '?' || *pat == *s)) return sy_match(pat + 1, s + 1);
-  return 0;
+  const char *star = NULL, *ss = s;
+  while (*s) {
+    if (*pat == '?' || *pat == *s) { pat++; s++; }
+    else if (*pat == '*') { star = pat++; ss = s; }
+    else if (star) { pat = star + 1; s = ++ss; }
+    else return 0;
+  }
+  while (*pat == '*') pat++;
+  return !*pat;
 }
 
 static void sy_delete_file(const char *pat) {
@@ -700,8 +712,12 @@ OCB(merge) {
   {
     OV *m = in[0], *r;
     oc_idx k, n = oc_numel(m);
+    oc_class cls;
     if (!oc_hasdata_cls(in[1]->cls) || !oc_hasdata_cls(in[2]->cls)) oc_error("merge: TVAL and FVAL must be arrays");
-    r = oc_alloc(OC_DOUBLE, m->r, m->c); oc_copy_dims(r, m);
+    /* S3: keep the common class of TVAL/FVAL (e.g. char) instead of
+     * always returning double. */
+    cls = in[1]->cls == in[2]->cls ? (oc_class)in[1]->cls : OC_DOUBLE;
+    r = oc_alloc(cls, m->r, m->c); oc_copy_dims(r, m);
     for (k = 0; k < n; k++) {
       OV *src = m->re[k] != 0 ? in[1] : in[2];
       r->re[k] = oc_numel(src) == 1 ? src->re[0] : src->re[k];
@@ -787,20 +803,30 @@ static int sy_ncap;
 int oc_capture_begin(void) {
   sy_capture *c;
   char dir[2048];
-  static unsigned seq;
   if (sy_ncap >= 32) oc_error("evalc: nested too deeply");
   c = &sy_caps[sy_ncap];
   fflush(stdout);
   fflush(stderr);
   sy_tempdir(dir, sizeof dir);
-  snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-%u.tmp", dir, SY_SEP, (int)
+  /* S6: create the capture file atomically (mkstemp) instead of a
+   * predictable name + fopen, which another process could pre-create
+   * (same TOCTOU class as the mkstemp issue in io_file.c). */
+  snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-XXXXXX", dir, SY_SEP, (int)
 #ifdef _WIN32
            _getpid()
 #else
            getpid()
 #endif
-           , (unsigned)time(NULL), ++seq);
+           , (unsigned)time(NULL));
+#ifdef _WIN32
   c->tf = fopen(c->path, "w+b");
+#else
+  {
+    int fd = mkstemp(c->path);
+    c->tf = fd >= 0 ? fdopen(fd, "w+b") : NULL;
+    if (fd >= 0 && !c->tf) close(fd);
+  }
+#endif
   if (!c->tf) oc_error("evalc: cannot create temporary file '%s'", c->path);
   c->fd1 = sy_dup(1);
   c->fd2 = sy_dup(2);

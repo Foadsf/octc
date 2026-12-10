@@ -1,0 +1,15 @@
+d = tempname();
+mkdir(d);
+old = pwd();
+cd(d);
+fn = char(97 * ones(1, 45));
+fid = fopen(fn, 'w');
+fclose(fid);
+r = dir('*a*a*a*a*a*a*a*a*a*a*b');
+assert(isempty(r));
+r2 = dir('*a*a*a');
+assert(numel(r2) == 1);
+delete(fn);
+cd(old);
+rmdir(d);
+disp('ok bughunt_sys_glob');

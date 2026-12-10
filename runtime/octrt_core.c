@@ -16,13 +16,39 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <io.h>
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 /* ================================================================== */
 /* Memory                                                              */
 /* ================================================================== */
 static OV *cr_freelist = NULL;
+
+/* Checked size arithmetic (bug-hunt cross-cutting pattern): dimension
+ * products are computed in signed oc_idx arithmetic, so an unchecked
+ * product can wrap to a small/negative value and allocate a too-small
+ * buffer. All sizes feeding an allocation go through these helpers. */
+static int cr_mul_ok(oc_idx a, oc_idx b, oc_idx *out) {
+  if (a < 0 || b < 0) return 0;
+  if (a != 0 && b > INT64_MAX / a) return 0;
+  *out = a * b;
+  return 1;
+}
+static oc_idx cr_mul_or_err(oc_idx a, oc_idx b, const char *what) {
+  oc_idx r;
+  if (!cr_mul_ok(a, b, &r)) oc_error("%s: size overflow", what);
+  return r;
+}
+/* Checked double -> oc_idx cast: out-of-range, NaN and infinite values are
+ * undefined behaviour when cast directly, so validate first. */
+static int cr_dbl_to_idx(double d, oc_idx *out) {
+  if (d != d || d < 1 || d >= 9.223372036854776e18 || d != floor(d)) return 0;
+  *out = (oc_idx)d;
+  return 1;
+}
 
 void *oc_malloc(size_t n) {
   void *p = malloc(n ? n : 1);
@@ -134,7 +160,7 @@ OV *oc_alloc(oc_class cls, oc_idx r, oc_idx c) {
   v->cls = (uint8_t)cls;
   v->r = r;
   v->c = c;
-  n = r * c;
+  n = cr_mul_or_err(r, c, "allocation");
   if (cls <= OC_UINT64) {
     if (n <= 1) {
       v->re = v->sbuf;
@@ -176,7 +202,7 @@ void oc_set_dims(OV *v, int nd, const oc_idx *dims) {
   int k;
   while (nd > 2 && dims[nd - 1] == 1) nd--; /* trailing singletons are implicit */
   if (nd > OC_MAXDIMS) oc_error("arrays with more than %d dimensions are not supported", OC_MAXDIMS);
-  for (k = 1; k < (nd < 2 ? 2 : nd); k++) c *= k < nd ? dims[k] : 1;
+  for (k = 1; k < (nd < 2 ? 2 : nd); k++) c = cr_mul_or_err(c, k < nd ? dims[k] : 1, "array dimensions");
   v->r = nd >= 1 ? dims[0] : 1;
   v->c = nd >= 2 ? c : 1;
   free(v->dims);
@@ -199,7 +225,7 @@ OV *oc_alloc_nd(oc_class cls, int nd, const oc_idx *dims) {
   oc_idx c = 1;
   int k;
   OV *v;
-  for (k = 1; k < nd; k++) c *= dims[k] < 0 ? 0 : dims[k];
+  for (k = 1; k < nd; k++) c = cr_mul_or_err(c, dims[k] < 0 ? 0 : dims[k], "array dimensions");
   v = oc_alloc(cls, nd >= 1 ? dims[0] : 1, nd >= 2 ? c : 1);
   if (nd > 2) oc_set_dims(v, nd, dims);
   return v;
@@ -237,7 +263,7 @@ void oc_narrow(OV *v) {
 void oc_ensure_cap(OV *v, oc_idx n) {
   oc_idx old = oc_numel(v), nc;
   if (n <= v->cap) return;
-  nc = v->cap * 2;
+  nc = cr_mul_or_err(v->cap, 2, "array growth");
   if (nc < n) nc = n;
   if (nc < 4) nc = 4;
   if (v->cls <= OC_UINT64) {
@@ -329,6 +355,7 @@ OV *oc_struct_new(oc_idx r, oc_idx c) {
 static OFunc *cr_func_dup(const OFunc *f) {
   OFunc *g = (OFunc *)oc_calloc(1, sizeof(OFunc));
   int i;
+  if (!f) return g;
   g->fn = f->fn;
   g->name = f->name ? oc_strdup(f->name) : NULL;
   g->text = f->text ? oc_strdup(f->text) : NULL;
@@ -383,7 +410,7 @@ OV *oc_copy(const OV *v) {
   w = cr_newov();
   w->cls = OC_FUNC;
   w->r = w->c = 1;
-  w->f = cr_func_dup(v->f);
+  w->f = v->f ? cr_func_dup(v->f) : NULL; /* copying an empty handle stays empty */
   return w;
 }
 
@@ -484,6 +511,7 @@ double oc_saturate(int cls, double x) {
 /* Conversions                                                         */
 /* ================================================================== */
 double oc_to_double(const OV *v, const char *ctx) {
+  if (!v) oc_error("%s: value is undefined", ctx ? ctx : "value");
   if (v->sp) { OV *f = oc_sp_full(v); double d = oc_to_double(f, ctx); oc_unref(f); return d; }
   if (v->cls > OC_UINT64) oc_error("%s: wrong type argument '%s'", ctx ? ctx : "value", oc_class_name(v->cls));
   if (oc_numel(v) < 1) oc_error("%s: argument must not be empty", ctx ? ctx : "value");
@@ -491,12 +519,15 @@ double oc_to_double(const OV *v, const char *ctx) {
 }
 oc_idx oc_to_index(const OV *v, const char *ctx) {
   double d = oc_to_double(v, ctx);
+  oc_idx q;
   if (d != floor(d) || d < 1) oc_error("%s: index must be a positive integer", ctx ? ctx : "index");
-  return (oc_idx)d;
+  if (!cr_dbl_to_idx(d, &q)) oc_error("%s: index is too large", ctx ? ctx : "index");
+  return q;
 }
 int oc_to_int(const OV *v, const char *ctx) {
   double d = oc_to_double(v, ctx);
   if (d != d) oc_error("%s: NaN is not a valid integer", ctx ? ctx : "value");
+  if (d < (double)INT_MIN || d > (double)INT_MAX) oc_error("%s: integer is out of range", ctx ? ctx : "value");
   return (int)d;
 }
 char *oc_to_cstr(const OV *v) {
@@ -638,7 +669,19 @@ int oc_isequal(const OV *a, const OV *b) {
       if (da_[k_] != db_[k_]) return 0;
   }
   oc_idx n, i;
-  if (a->cls == OC_OBJECT || b->cls == OC_OBJECT) return a == b;
+  if (a->cls == OC_OBJECT || b->cls == OC_OBJECT) {
+    int f;
+    if (a->cls != b->cls) return 0;
+    if (a->f != b->f) return 0; /* different classes */
+    if (oc_obj_isa(a, "handle")) return a == b; /* handles compare by identity */
+    if (a->nf != b->nf) return 0;
+    for (f = 0; f < a->nf; f++) {
+      int bf = oc_struct_findfield(b, a->fn[f]);
+      if (bf < 0) return 0;
+      if (!oc_isequal(a->sv[f], b->sv[bf])) return 0;
+    }
+    return 1;
+  }
   if (a->sp || b->sp) return oc_sp_isequal(a, b);
   if (a->r != b->r || a->c != b->c) return 0;
   n = oc_numel(a);
@@ -664,7 +707,10 @@ int oc_isequal(const OV *a, const OV *b) {
     free(map);
     return ok;
   }
-  if (a->cls == OC_FUNC) return a->f->fn == b->f->fn;
+  if (a->cls == OC_FUNC) {
+    if (!a->f || !b->f) return a->f == b->f;
+    return a->f->fn == b->f->fn;
+  }
   return 0;
 }
 
@@ -1076,7 +1122,9 @@ void oc_call(OV *fh, int nin, OV **in, int nout, OV **out) {
     if (scratch[0]) oc_unref(scratch[0]);
     return;
   }
+  if (!fh) oc_error("attempt to call an undefined value as a function");
   if (fh->cls == OC_FUNC) {
+    if (!fh->f || !fh->f->fn) oc_error("attempt to call an empty function handle");
     fh->f->fn(fh->f->caps, nin, in, nout, out);
     return;
   }
@@ -1095,6 +1143,7 @@ void oc_call(OV *fh, int nin, OV **in, int nout, OV **out) {
 
 OV *oc_call1(oc_fn f, const char *name, int nin, OV **in) {
   OV *out[1] = {NULL};
+  if (!f) oc_error("attempt to call undefined function '%s'", name);
   f(NULL, nin, in, 1, out);
   if (!out[0]) oc_error("value on right hand side of assignment undefined: %s did not return a value", name);
   return out[0];
@@ -1149,6 +1198,15 @@ void oc_nargchk(const char *fname, int nin, int lo, int hi) {
 void oc_nargoutchk(const char *fname, int nout, int hi) {
   if (nout > hi) oc_error("%s: function called with too many outputs", fname);
 }
+/* A dimension must be a finite integer; negatives are treated as zero
+ * (Octave/MATLAB compatibility, per the zeros/ones documentation). */
+static oc_idx cr_dim_value(const char *fname, double x) {
+  if (x != x) oc_error("%s: NaN is invalid as size specification", fname);
+  if (!isfinite(x)) oc_error("%s: Inf is invalid as size specification", fname);
+  if (x != floor(x)) oc_error("%s: dimension must be an integer", fname);
+  if (x >= 9.223372036854776e18) oc_error("%s: dimension is too large", fname);
+  return x < 0 ? 0 : (oc_idx)x;
+}
 int oc_parse_dims_nd(const char *fname, int nin, OV **in, int *ndp, oc_idx *dims, int def_cls) {
   int cls = def_cls, n = nin, i, nd = 0;
   while (n > 0 && in[n - 1]->cls == OC_CHAR) {
@@ -1157,11 +1215,20 @@ int oc_parse_dims_nd(const char *fname, int nin, OV **in, int *ndp, oc_idx *dims
     free(s);
     if (k < 0) {
       if (n >= 2 && oc_str_eq(in[n - 2], "like")) {
+        /* ("like", <string>): the string is the prototype value, so its
+         * class is char -- same as the value's class everywhere else */
         cls = in[n - 1]->cls;
         n -= 2;
         continue;
       }
       oc_error("%s: invalid class name or dimension argument", fname);
+    }
+    /* a class-name string preceded by "like" is a prototype value, not a
+     * class request: its class is char */
+    if (n >= 2 && in[n - 2]->cls == OC_CHAR && oc_str_eq(in[n - 2], "like")) {
+      cls = OC_CHAR;
+      n -= 2;
+      continue;
     }
     cls = k;
     n--;
@@ -1179,15 +1246,11 @@ int oc_parse_dims_nd(const char *fname, int nin, OV **in, int *ndp, oc_idx *dims
     if (d->cls > OC_UINT64) oc_error("%s: dimensions must be numeric", fname);
     if (k == 1) {
       double x = d->re[0];
-      if (x != x) oc_error("%s: NaN is invalid as size specification", fname);
-      dims[0] = dims[1] = x < 0 ? 0 : (oc_idx)x;
+      dims[0] = dims[1] = cr_dim_value(fname, x);
       nd = 2;
     } else if (k >= 2) {
       if (k > OC_MAXDIMS) oc_error("%s: too many dimensions", fname);
-      for (i = 0; i < k; i++) {
-        if (d->re[i] != d->re[i]) oc_error("%s: NaN is invalid as size specification", fname);
-        dims[i] = d->re[i] < 0 ? 0 : (oc_idx)d->re[i];
-      }
+      for (i = 0; i < k; i++) dims[i] = cr_dim_value(fname, d->re[i]);
       nd = (int)k;
     } else {
       dims[0] = dims[1] = 0;
@@ -1195,11 +1258,7 @@ int oc_parse_dims_nd(const char *fname, int nin, OV **in, int *ndp, oc_idx *dims
     }
   } else {
     if (n > OC_MAXDIMS) oc_error("%s: too many dimensions", fname);
-    for (i = 0; i < n; i++) {
-      double x = oc_to_double(in[i], fname);
-      if (x != x) oc_error("%s: NaN is invalid as size specification", fname);
-      dims[i] = x < 0 ? 0 : (oc_idx)x;
-    }
+    for (i = 0; i < n; i++) dims[i] = cr_dim_value(fname, oc_to_double(in[i], fname));
     nd = n;
   }
   while (nd > 2 && dims[nd - 1] == 1) nd--;
@@ -1212,7 +1271,7 @@ int oc_parse_dims(const char *fname, int nin, OV **in, oc_idx *r, oc_idx *c, int
   int nd, cls = oc_parse_dims_nd(fname, nin, in, &nd, d, def_cls), k;
   *r = d[0];
   *c = 1;
-  for (k = 1; k < nd; k++) *c *= d[k];
+  for (k = 1; k < nd; k++) *c = cr_mul_or_err(*c, d[k], fname);
   return cls;
 }
 OV *oc_real_part(const OV *v) {
@@ -1231,7 +1290,8 @@ OV *oc_imag_part(const OV *v) {
 }
 OV *oc_reshape(const OV *v, oc_idx r, oc_idx c) {
   OV *w;
-  if (r * c != oc_numel(v))
+  oc_idx prod;
+  if (r < 0 || c < 0 || !cr_mul_ok(r, c, &prod) || prod != oc_numel(v))
     oc_error("reshape: can't reshape %s array to %lldx%lld array", oc_dims_str(v), (long long)r, (long long)c);
   w = oc_copy(v);
   if (w->cls == OC_STRUCT || w->cls == OC_CELL || w->cls <= OC_UINT64) {
@@ -1911,14 +1971,52 @@ static int cr_pf_next(cr_pfdata *d, int want_str, double *val, char **str) {
   return a->cls == OC_CHAR ? 3 : 1;
 }
 
+/* Format with a dynamically sized buffer (no fixed-size truncation). */
+static char *cr_pf_vformat(const char *spec, va_list ap) {
+  va_list aq;
+  int need;
+  char *out;
+  va_copy(aq, ap);
+  need = vsnprintf(NULL, 0, spec, aq);
+  va_end(aq);
+  if (need < 0) return oc_strdup("");
+  out = (char *)oc_malloc((size_t)need + 1);
+  va_copy(aq, ap);
+  vsnprintf(out, (size_t)need + 1, spec, aq);
+  va_end(aq);
+  return out;
+}
+static char *cr_pf_format(const char *spec, ...) {
+  va_list ap;
+  char *out;
+  va_start(ap, spec);
+  out = cr_pf_vformat(spec, ap);
+  va_end(ap);
+  return out;
+}
+static void cr_pf_emit_fmt(cr_buf *b, const char *spec, ...) {
+  va_list ap;
+  char *out;
+  va_start(ap, spec);
+  out = cr_pf_vformat(spec, ap);
+  va_end(ap);
+  cr_bputs(b, out);
+  free(out);
+}
+/* A '*' width/precision argument: must be finite and bounded, so the (int)
+ * cast below cannot overflow and the output stays allocatable. */
+static int cr_pf_int(double v, const char *what) {
+  if (v != v || v < -10000000.0 || v > 10000000.0) oc_error("sprintf: %s is too large", what);
+  return (int)v;
+}
+
 static void cr_pf_emit_num(cr_buf *b, const char *flags, int width, int prec, char conv, double x) {
-  char spec[64], out[512];
+  char spec[64];
   int isint = (x == floor(x)) && fabs(x) < 9.2e18;
   if (x != x || isinf(x)) {
     const char *t = x != x ? "NaN" : (x < 0 ? "-Inf" : "Inf");
     snprintf(spec, sizeof(spec), "%%%s%s*s", strchr(flags, '-') ? "-" : "", "");
-    snprintf(out, sizeof(out), spec, width, t);
-    cr_bputs(b, out);
+    cr_pf_emit_fmt(b, spec, width, t);
     return;
   }
   switch (conv) {
@@ -1929,45 +2027,60 @@ static void cr_pf_emit_num(cr_buf *b, const char *flags, int width, int prec, ch
     if (!isint) {
       /* Octave switches non-integer values of integer conversions to %f/%g */
       if (prec >= 0) {
+        char *out;
         snprintf(spec, sizeof(spec), "%%%s*.*f", flags);
-        snprintf(out, sizeof(out), spec, width, prec, x);
+        out = cr_pf_format(spec, width, prec, x);
+        cr_fix_exp(out);
+        cr_bputs(b, out);
+        free(out);
       } else {
+        char *out;
         snprintf(spec, sizeof(spec), "%%%s*g", flags);
-        snprintf(out, sizeof(out), spec, width, x);
+        out = cr_pf_format(spec, width, x);
+        cr_fix_exp(out);
+        cr_bputs(b, out);
+        free(out);
       }
-      cr_fix_exp(out);
     } else if (conv == 'c') {
       snprintf(spec, sizeof(spec), "%%%s*c", flags);
-      snprintf(out, sizeof(out), spec, width, (int)x);
+      cr_pf_emit_fmt(b, spec, width, (int)x);
     } else if (prec < 0) {
       snprintf(spec, sizeof(spec), "%%%s*lld", flags);
-      snprintf(out, sizeof(out), spec, width, (long long)x);
+      cr_pf_emit_fmt(b, spec, width, (long long)x);
     } else {
       snprintf(spec, sizeof(spec), "%%%s*.*lld", flags);
-      snprintf(out, sizeof(out), spec, width, prec, (long long)x);
+      cr_pf_emit_fmt(b, spec, width, prec, (long long)x);
     }
     break;
   case 'x':
   case 'X':
   case 'o':
     if (!isint || x < 0) {
+      char *out;
       snprintf(spec, sizeof(spec), "%%%s*g", flags);
-      snprintf(out, sizeof(out), spec, width, x);
+      out = cr_pf_format(spec, width, x);
+      cr_fix_exp(out);
+      cr_bputs(b, out);
+      free(out);
     } else if (prec < 0) {
       snprintf(spec, sizeof(spec), "%%%s*ll%c", flags, conv);
-      snprintf(out, sizeof(out), spec, width, (unsigned long long)x);
+      cr_pf_emit_fmt(b, spec, width, (unsigned long long)x);
     } else {
       snprintf(spec, sizeof(spec), "%%%s*.*ll%c", flags, conv);
-      snprintf(out, sizeof(out), spec, width, prec, (unsigned long long)x);
+      cr_pf_emit_fmt(b, spec, width, prec, (unsigned long long)x);
     }
     break;
   default: /* f F e E g G a */
-    snprintf(spec, sizeof(spec), "%%%s*.*%c", flags, conv);
-    snprintf(out, sizeof(out), spec, width, prec < 0 ? 6 : prec, x);
-    cr_fix_exp(out);
+    {
+      char *out;
+      snprintf(spec, sizeof(spec), "%%%s*.*%c", flags, conv);
+      out = cr_pf_format(spec, width, prec < 0 ? 6 : prec, x);
+      cr_fix_exp(out);
+      cr_bputs(b, out);
+      free(out);
+    }
     break;
   }
-  cr_bputs(b, out);
 }
 
 char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
@@ -2025,9 +2138,12 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
           double wv;
           char *ws = NULL;
           q++;
-          if (cr_pf_next(&d, 0, &wv, &ws)) width = (int)wv;
+          if (cr_pf_next(&d, 0, &wv, &ws)) width = cr_pf_int(wv, "field width");
         } else {
-          while (q < flen && isdigit((unsigned char)fmt[q])) width = width * 10 + (fmt[q++] - '0');
+          while (q < flen && isdigit((unsigned char)fmt[q])) {
+            width = width * 10 + (fmt[q++] - '0');
+            if (width > 10000000) oc_error("sprintf: field width is too large");
+          }
         }
         if (q < flen && fmt[q] == '.') {
           q++;
@@ -2036,9 +2152,12 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
             double pv;
             char *ps = NULL;
             q++;
-            if (cr_pf_next(&d, 0, &pv, &ps)) prec = (int)pv;
+            if (cr_pf_next(&d, 0, &pv, &ps)) prec = cr_pf_int(pv, "precision");
           } else {
-            while (q < flen && isdigit((unsigned char)fmt[q])) prec = prec * 10 + (fmt[q++] - '0');
+            while (q < flen && isdigit((unsigned char)fmt[q])) {
+              prec = prec * 10 + (fmt[q++] - '0');
+              if (prec > 10000000) oc_error("sprintf: precision is too large");
+            }
           }
         }
         while (q < flen && strchr("lhLqjzt", fmt[q])) q++;
@@ -2061,10 +2180,9 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
           }
           /* no data at all: empty conversion */
           if (conv == 's' || conv == 'c') {
-            char spec[32], out[256];
+            char spec[32];
             snprintf(spec, sizeof(spec), "%%%s*s", flags);
-            snprintf(out, sizeof(out), spec, width, "");
-            cr_bputs(&b, out);
+            cr_pf_emit_fmt(&b, spec, width, "");
           }
           continue;
         }
@@ -2074,10 +2192,9 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
           int kind = cr_pf_next(&d, conv == 's', &val, &str);
           consumed = 1;
           if (kind == 4) {
-            char spec[32], out[256];
+            char spec[32];
             snprintf(spec, sizeof(spec), "%%%s*s", strchr(flags, '-') ? "-" : "");
-            snprintf(out, sizeof(out), spec, width, "");
-            cr_bputs(&b, out);
+            cr_pf_emit_fmt(&b, spec, width, "");
           } else if (kind == 2) {
             char spec[32];
             char *out;
@@ -2091,20 +2208,20 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
             free(str);
           } else if (conv == 's' || conv == 'c') {
             if (val == floor(val) && val >= 0 && val < 256) {
-              char spec[32], out[256], cs[2];
+              char spec[32], cs[2];
               cs[0] = (char)(int)val;
               cs[1] = 0;
               snprintf(spec, sizeof(spec), "%%%s*s", flags);
-              snprintf(out, sizeof(out), spec, width, cs);
-              cr_bputs(&b, out);
+              cr_pf_emit_fmt(&b, spec, width, cs);
             } else if (conv == 's') {
               /* Octave 11 prints nothing for a %s value that is not a character code */
             } else {
-              char spec[32], out[256];
+              char spec[32], *out;
               snprintf(spec, sizeof(spec), "%%%s*.*g", flags);
-              snprintf(out, sizeof(out), spec, width, prec < 0 ? 6 : prec, val);
+              out = cr_pf_format(spec, width, prec < 0 ? 6 : prec, val);
               cr_fix_exp(out);
               cr_bputs(&b, out);
+              free(out);
             }
           } else {
             cr_pf_emit_num(&b, flags, width, prec, conv, val);
@@ -2233,16 +2350,69 @@ OCB(display) {
   oc_nargchk("display", nin, 1, 1);
   oc_display(in[0], "ans");
 }
+static void cr_disp_to_file(OV *v, FILE *f);
 OCB(fdisp) {
   FILE *f;
   OC_BI_PROLOGUE;
   oc_nargchk("fdisp", nin, 2, 2);
   f = oc_fid_file(cr_get_fid(in[0]));
   if (f == stdout) oc_disp(in[1]);
-  else {
-    fflush(stdout);
-    oc_disp(in[1]);
+  else cr_disp_to_file(in[1], f);
+}
+
+/* Display a value to a file. oc_disp prints to stdout, so temporarily
+ * redirect fd 1 onto the file (flushing first), then restore it; the
+ * redirection is undone even if displaying the value errors. */
+static void cr_disp_to_file(OV *v, FILE *f) {
+#ifdef _WIN32
+  int saved = _dup(1);
+  oc_try t;
+  if (saved < 0) oc_error("fdisp: cannot redirect output");
+  fflush(stdout);
+  if (_dup2(_fileno(f), 1) != 0) {
+    _close(saved);
+    oc_error("fdisp: cannot redirect output");
   }
+  oc_try_push(&t);
+  if (setjmp(t.jb) == 0) {
+    oc_disp(v);
+    oc_try_pop();
+  } else {
+    oc_try_caught(&t);
+    fflush(stdout);
+    _dup2(saved, 1);
+    _close(saved);
+    oc_rethrow_last();
+  }
+  fflush(stdout);
+  _dup2(saved, 1);
+  _close(saved);
+  fflush(stdout);
+#else
+  int saved = dup(1);
+  oc_try t;
+  if (saved < 0) oc_error("fdisp: cannot redirect output");
+  fflush(stdout);
+  if (dup2(fileno(f), 1) < 0) {
+    close(saved);
+    oc_error("fdisp: cannot redirect output");
+  }
+  oc_try_push(&t);
+  if (setjmp(t.jb) == 0) {
+    oc_disp(v);
+    oc_try_pop();
+  } else {
+    oc_try_caught(&t);
+    fflush(stdout);
+    dup2(saved, 1);
+    close(saved);
+    oc_rethrow_last();
+  }
+  fflush(stdout);
+  dup2(saved, 1);
+  close(saved);
+  fflush(stdout);
+#endif
 }
 OCB(printf) {
   size_t n;
@@ -2427,15 +2597,26 @@ static int cr_assert_close(const OV *a, const OV *b, double tol) {
 OCB(assert) {
   OC_BI_PROLOGUE;
   if (nin < 1) oc_error("Invalid call to assert");
-  if (nin == 1 || (nin >= 2 && in[1]->cls == OC_CHAR && in[0]->cls != OC_CHAR)) {
+  /* Octave's rule: (cond, errmsg, ...) only when cond is logical and the
+   * next argument is a string; otherwise (observed, expected[, tol]).
+   * In particular assert (1, "x") compares 1 with "x" and must fail. */
+  if (nin == 1 || (nin >= 2 && in[0]->cls == OC_LOGICAL && in[1]->cls == OC_CHAR)) {
     oc_idx i, n = oc_numel(in[0]);
-    int ok = in[0]->cls <= OC_UINT64;
-    for (i = 0; ok && i < n; i++)
-      if (in[0]->re[i] == 0) ok = 0;
+    int ok;
+    if (in[0]->sp) ok = oc_istrue(in[0]);
+    else {
+      ok = in[0]->cls <= OC_UINT64;
+      for (i = 0; ok && i < n; i++)
+        if (in[0]->re[i] == 0 && (!in[0]->im || in[0]->im[i] == 0)) ok = 0;
+    }
     if (!ok) {
       if (nin >= 2) {
         size_t len;
-        char *m = oc_format(in[1], nin - 2, in + 2, &len);
+        char *m;
+        /* assert (cond, msg_id, errmsg, ...): the message is the third
+         * argument when the second looks like an identifier ("a:b") */
+        if (nin >= 3 && in[2]->cls == OC_CHAR && cr_looks_like_id(in[1])) m = oc_format(in[2], nin - 3, in + 3, &len);
+        else m = oc_format(in[1], nin - 2, in + 2, &len);
         cr_set_error("", m);
         cr_raise();
       }
@@ -2445,8 +2626,17 @@ OCB(assert) {
   }
   {
     double tol = nin >= 3 ? oc_to_double(in[2], "assert") : 0.0;
-    if (!cr_assert_close(in[0], in[1], tol)) oc_error("ASSERT errors for:  assert (cond,expected,tol)\n\n  Observed and expected values differ");
+    if ((in[0]->cls == OC_CHAR) != (in[1]->cls == OC_CHAR) ||
+        !cr_assert_close(in[0], in[1], tol))
+      oc_error("ASSERT errors for:  assert (cond,expected,tol)\n\n  Observed and expected values differ");
   }
+}
+/* A warning-query result: a scalar struct with identifier/state fields. */
+static OV *cr_warn_struct(const char *ident, int off) {
+  OV *s = oc_struct_new(1, 1);
+  oc_struct_set(s, 0, "identifier", oc_str(ident));
+  oc_struct_set(s, 0, "state", oc_str(off ? "off" : "on"));
+  return s;
 }
 OCB(warning) {
   char *id = NULL, *msg;
@@ -2455,7 +2645,25 @@ OCB(warning) {
   if (in[0]->cls == OC_CHAR && (oc_str_eq(in[0], "off") || oc_str_eq(in[0], "on") || oc_str_eq(in[0], "query") ||
                                 oc_str_eq(in[0], "error"))) {
     int off = oc_str_eq(in[0], "off");
-    if (oc_str_eq(in[0], "query")) return;
+    if (oc_str_eq(in[0], "query")) {
+      /* warning ("query", ["all" | id]): return the state as a struct */
+      const char *qid = "all";
+      int qoff;
+      if (nin >= 2) {
+        if (in[1]->cls != OC_CHAR) oc_error("warning: ID must be a string");
+        qid = oc_str_eq(in[1], "all") ? "all" : NULL;
+        if (!qid) {
+          char *s = oc_to_cstr(in[1]);
+          qoff = !cr_warning_enabled(s);
+          if (nout > 0) out[0] = cr_warn_struct(s, qoff);
+          free(s);
+          return;
+        }
+      }
+      qoff = cr_warn_all_off;
+      if (nout > 0) out[0] = cr_warn_struct("all", qoff);
+      return;
+    }
     if (nin < 2 || oc_str_eq(in[1], "all")) {
       cr_warn_all_off = off;
       if (!off) {
@@ -2469,7 +2677,35 @@ OCB(warning) {
     }
     return;
   }
-  if (in[0]->cls == OC_STRUCT) return;
+  if (in[0]->cls == OC_STRUCT) {
+    /* warning (s): set the state of each warning in the struct (array) */
+    oc_idx e, n = oc_numel(in[0]);
+    for (e = 0; e < n; e++) {
+      OV *ident = oc_struct_get(in[0], e, "identifier");
+      OV *state = oc_struct_get(in[0], e, "state");
+      char *sid, *sst;
+      int off;
+      if (!ident || !state || ident->cls != OC_CHAR || state->cls != OC_CHAR)
+        oc_error("warning: struct argument must have 'identifier' and 'state' fields");
+      sid = oc_to_cstr(ident);
+      sst = oc_to_cstr(state);
+      if (strcmp(sst, "off") == 0) off = 1;
+      else if (strcmp(sst, "on") == 0) off = 0;
+      else oc_error("warning: unsupported state '%s'", sst);
+      if (strcmp(sid, "all") == 0) {
+        cr_warn_all_off = off;
+        if (!off) {
+          cr_wstate *w;
+          for (w = cr_wlist; w; w = w->next) w->off = 0;
+        }
+      } else {
+        cr_warning_set(sid, off);
+      }
+      free(sid);
+      free(sst);
+    }
+    return;
+  }
   msg = cr_message_from_args(nin, in, &id);
   cr_emit_warning(id ? id : "", msg);
   free(id);
@@ -2572,7 +2808,6 @@ static void cr_mapfun(const char *who, int cellmode, int nin, OV **in, int nout,
     }
     break;
   }
-  (void)errh;
   fh = cr_fn_arg(in[0], who);
   if (nargs < 1) oc_error("Invalid call to %s", who);
   for (i = 1; i <= nargs; i++) {
@@ -2587,7 +2822,32 @@ static void cr_mapfun(const char *who, int cellmode, int nin, OV **in, int nout,
     for (e = 0; e < n; e++) {
       for (i = 0; i < nargs; i++) args[i] = cr_elem_of(in[i + 1], e, cellmode);
       for (k = 0; k < no; k++) o[k] = NULL;
-      oc_call(fh, nargs, args, nout, o);
+      if (errh) {
+        /* a failing function calls the error handler with the error struct
+         * and the inputs for that element, and its return values are used */
+        oc_try t;
+        oc_try_push(&t);
+        if (setjmp(t.jb) == 0) {
+          oc_call(fh, nargs, args, nout, o);
+          oc_try_pop();
+        } else {
+          OV *es, **ha;
+          int j;
+          oc_try_caught(&t);
+          for (k = 0; k < no; k++) o[k] = NULL; /* drop partial outputs */
+          es = oc_struct_new(1, 1);
+          oc_struct_set(es, 0, "message", oc_str(cr_err_msg ? cr_err_msg : ""));
+          oc_struct_set(es, 0, "identifier", oc_str(cr_err_id ? cr_err_id : ""));
+          ha = (OV **)oc_malloc(sizeof(OV *) * (size_t)(nargs + 2));
+          ha[0] = es;
+          for (j = 0; j < nargs; j++) ha[j + 1] = args[j];
+          oc_call(errh, nargs + 1, ha, nout, o);
+          free(ha);
+          oc_unref(es);
+        }
+      } else {
+        oc_call(fh, nargs, args, nout, o);
+      }
       for (i = 0; i < nargs; i++) oc_unref(args[i]);
       for (k = 0; k < no; k++) {
         if (!o[k]) {
@@ -2660,6 +2920,7 @@ OCB(cellfun) {
         oc_idx e, n = oc_numel(in[1]);
         OV *res = oc_alloc(li == 0 || li == 5 || li == 6 ? OC_LOGICAL : OC_DOUBLE, in[1]->r, in[1]->c);
         char *cn = (li == 6 && nin >= 3) ? oc_to_cstr(in[2]) : NULL;
+        if (li == 6 && !cn) oc_error("cellfun: 'isclass' requires a class name argument");
         for (e = 0; e < n; e++) {
           OV *x = in[1]->cell[e];
           double v = 0;
@@ -2668,7 +2929,7 @@ OCB(cellfun) {
           case 1: v = oc_isempty(x) ? 0 : (double)(x->r > x->c ? x->r : x->c); break;
           case 2:
           case 4: v = (double)oc_numel(x); break;
-          case 3: v = 2; break;
+          case 3: v = (double)oc_ndims(x); break;
           case 5: v = x->cls <= OC_UINT64 ? (x->im == NULL) : (x->cls == OC_CHAR); break;
           case 6: v = cn ? strcmp(cn, oc_class_name(x->cls)) == 0 : 0; break;
           }
@@ -3114,7 +3375,7 @@ OV *oc_nargin_of(const OV *f, int out) {
         while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
         if (e > p) {
           n++;
-          var = (e - p == 8 && !strncmp(p, "varargin", 8));
+          var = var || (e - p == 8 && !strncmp(p, "varargin", 8));
         }
         p = q + 1;
       }
