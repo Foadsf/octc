@@ -31,11 +31,11 @@ MAGIC2 = b"10CTCTCO"
 CHUNK_RAW_SIZE = 4 * 1024 * 1024  # 4 MiB solid deflate blocks
 
 # Top-level entries under zig's `lib/` dropped for C11 compilation & cross-compilation.
+# Note: keep `libunwind` — zig cc builds it when linking Linux targets.
 DEFAULT_DROP_TOP = {
     "libcxx",
     "libcxxabi",
     "libtsan",
-    "libunwind",
     "tsan",
     "ubsan",
     "fuzzer",
