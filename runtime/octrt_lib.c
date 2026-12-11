@@ -222,11 +222,18 @@ static lb_cx lb_cerfc_asym(lb_cx z) { /* Re(z) > 0, |z| > 3 */
 }
 static lb_cx lb_cerf(lb_cx z) {
   if (lb_cabs(z) <= 3) return lb_cerf_series(z);
+  /* On the imaginary axis erf(iy) = i*erfi(y) is purely imaginary; the
+   * 1 - erfc_asym(z) form is invalid there (Stokes phenomenon: the
+   * asymptotic erfc expansion drops the constant 1), which gave
+   * erf(4i) a spurious real part of 1. The Taylor series has no
+   * cancellation on the axis (all terms share one sign). */
+  if (z.re == 0) return lb_cerf_series(z);
   if (z.re >= 0) return lb_csub(lb_c(1, 0), lb_cerfc_asym(z));
   { lb_cx e = lb_cerf(lb_c(-z.re, -z.im)); return lb_c(-e.re, -e.im); }
 }
 static lb_cx lb_cerfc(lb_cx z) {
   if (lb_cabs(z) <= 3) return lb_csub(lb_c(1, 0), lb_cerf_series(z));
+  if (z.re == 0) return lb_csub(lb_c(1, 0), lb_cerf_series(z)); /* see lb_cerf */
   if (z.re >= 0) return lb_cerfc_asym(z);
   return lb_csub(lb_c(2, 0), lb_cerfc_asym(lb_c(-z.re, -z.im)));
 }
@@ -1334,7 +1341,9 @@ static int lb_strip_like(int *nin, OV **in) {
   if (*nin >= 2 && lb_isopt(in[*nin - 2], "like")) {
     int c = in[*nin - 1]->cls;
     *nin -= 2;
-    if (!oc_hasdata_cls(c)) oc_error("invalid class for \"like\"");
+    /* Octave: char/struct/cell prototypes are errors, even a class-name
+     * string (zeros(2,2,"like","double")) */
+    if (!oc_hasdata_cls(c) || c == OC_CHAR) oc_error("invalid data type specified");
     return c;
   }
   return -1;
@@ -2501,7 +2510,7 @@ OCB(magic) {
   oc_nargchk("magic", nin, 1, 1);
   n = (oc_idx)floor(lb_scal(in[0], "magic"));
   if (n < 0) n = 0;
-  if (n == 2) { o = lb_dmat(2, 2); o->re[0] = 1; o->re[1] = 4; o->re[2] = 3; o->re[3] = 2; out[0] = o; return; }
+  if (n == 2) { o = lb_dmat(2, 2); o->re[0] = 4; o->re[1] = 1; o->re[2] = 3; o->re[3] = 2; /* Octave magic(2) = [4 3; 1 2] */ out[0] = o; return; }
   o = lb_dmat(n, n);
   lb_magic_fill(o->re, n);
   out[0] = o;
@@ -2553,9 +2562,16 @@ OCB(toeplitz) {
   for (j = 0; j < n; j++)
     for (i = 0; i < m; i++) {
       oc_idx k = i >= j ? i - j : j - i;
-      const OV *src = i >= j ? c : r;
-      o->re[i + j * m] = src->re[k];
-      if (o->im) o->im[i + j * m] = i >= j ? lb_im(c, k) : (nin > 1 ? lb_im(r, k) : -lb_im(c, k));
+      if (nin == 1) {
+        /* Octave 1-arg form: first row is c, first column below the
+         * diagonal is conj(c) */
+        o->re[i + j * m] = c->re[k];
+        if (o->im) o->im[i + j * m] = i > j ? -lb_im(c, k) : lb_im(c, k);
+      } else {
+        const OV *src = i >= j ? c : r;
+        o->re[i + j * m] = src->re[k];
+        if (o->im) o->im[i + j * m] = lb_im(src, k);
+      }
     }
   if (o->im) oc_narrow(o);
   out[0] = o;
@@ -2780,9 +2796,9 @@ LB_MAP1(expm1, OC_LM(expm1), lb_cexpm1, NULL, 0)
 LB_MAP1(log, OC_LM(log), lb_clog, lb_dom_neg, 0)
 LB_MAP1(log10, OC_LM(log10), lb_clog10, lb_dom_neg, 0)
 LB_MAP1(log1p, OC_LM(log1p), lb_clog1p, lb_dom_ltm1, 0)
-LB_MAP1(gamma, lb_gamma, lb_cgamma, NULL, 0)
-LB_MAP1(lgamma, lb_lgamma, lb_clgamma, NULL, 0)
-LB_MAP1(gammaln, lb_lgamma, lb_clgamma, NULL, 0)
+LB_MAP1(gamma, lb_gamma, NULL, NULL, 0) /* Octave: complex gamma is an error */
+LB_MAP1(lgamma, lb_lgamma, NULL, NULL, 0)
+LB_MAP1(gammaln, lb_lgamma, NULL, NULL, 0)
 LB_MAP1(erf, OC_LM(erf), lb_cerf, NULL, 0)
 LB_MAP1(erfc, OC_LM(erfc), lb_cerfc, NULL, 0)
 LB_MAP1(sin, OC_LM(sin), lb_csin, NULL, 0)
@@ -3198,25 +3214,23 @@ OCB(factor) {
   f = (double *)oc_malloc((size_t)cap * sizeof(double));
   if (q < 4) f[nf++] = q;
   else {
-    /* Exact integer arithmetic: a double integer q is m * 2^e with odd
-     * m < 2^53, so after removing factors of 2 the odd remainder is
-     * < 2^53 and trial division up to its square root is bounded
-     * (~3e7 steps with the 6k+/-1 wheel), unlike the old double loop
-     * which could run ~1e10 steps for a large prime factor. */
-    double hi_d = q / 18446744073709551616.0; /* 2^64 */
-    unsigned __int128 qq;
-    if (hi_d >= 18446744073709551616.0) oc_error("factor: Q is too large");
-    qq = ((unsigned __int128)(uint64_t)hi_d << 64) | (uint64_t)fmod(q, 18446744073709551616.0);
-    while ((qq & 1) == 0) {
+    /* Octave refuses Q > flintmax (2^53): above that a double cannot
+     * represent every integer, so exact factorisation is meaningless.
+     * (Audit: the previous __int128 path both broke MSVC/32-bit builds
+     * and accepted inputs Octave rejects.) Q <= 2^53 fits in uint64_t,
+     * and trial division up to sqrt(Q) with the 6k+/-1 wheel is bounded
+     * (~3e7 steps), unlike the old double loop which could run ~1e10
+     * steps for a large prime factor. */
+    uint64_t q64, d = 5, step = 2;
+    if (q > 9007199254740992.0) /* 2^53 = flintmax */
+      oc_error("factor: Q too large to factor (> flintmax)");
+    q64 = (uint64_t)q;
+    while ((q64 & 1) == 0) {
       if (nf == cap) { cap *= 2; f = (double *)oc_realloc(f, (size_t)cap * sizeof(double)); }
       f[nf++] = 2;
-      qq >>= 1;
+      q64 >>= 1;
     }
     {
-      /* the odd remainder fits in 64 bits (see above), so use uint64_t
-       * arithmetic for the wheel loop; 3 is handled first, then the
-       * 6k+/-1 wheel 5, 7, 11, 13, 17, 19, ... (steps 2, 4, 2, 4, ...) */
-      uint64_t q64 = (uint64_t)qq, d = 5, step = 2;
       while (q64 % 3 == 0) {
         if (nf == cap) { cap *= 2; f = (double *)oc_realloc(f, (size_t)cap * sizeof(double)); }
         f[nf++] = 3;
@@ -3294,7 +3308,7 @@ OCB(bitxor) { OC_BI_PROLOGUE; oc_nargchk("bitxor", nin, 2, 2); out[0] = lb_bitop
 static double lb_bshift(double a, double n) {
   if (n != floor(n) || fabs(n) > 1023) oc_error("bitshift: K must be an integer with absolute value at most 1023");
   if (n >= 0) return a * ldexp(1.0, (int)n);
-  return floor(a / ldexp(1.0, (int)-n));
+  return trunc(a / ldexp(1.0, (int)-n)); /* Octave truncates toward zero: bitshift(-3,-1) == -1 */
 }
 OCB(bitshift) {
   OV *o;
@@ -3379,9 +3393,6 @@ static int lb_red_args(const char *fn, int nin, OV **in, int *dim, int *outdoubl
   for (k = nin - 1; k >= 1 && in[k]->cls == OC_CHAR; k--) {
     if (lb_isopt(in[k], "double")) *outdouble = 1;
     else if (lb_isopt(in[k], "native") || lb_isopt(in[k], "extra") || lb_isopt(in[k], "default")) { }
-    else if (lb_isopt(in[k], "all")) { *dim = -1; explicit_dim = 1; }
-    else if (lb_isopt(in[k], "omitnan")) *omitnan = 1;
-    else if (lb_isopt(in[k], "includenan")) *omitnan = 0;
     else oc_error("%s: unrecognized type argument '%s'", fn, oc_to_cstr(in[k]));
     nin = k;
   }
@@ -3908,9 +3919,11 @@ static void lb_f_mode(const double *re, const double *im, oc_idx n, double *ore,
   t = lb_dup(re, n);
   qsort(t, (size_t)n, sizeof(double), lb_dblcmp);
   for (k = 0; k < n; k++) {
-    run = (k > 0 && (t[k] == t[k - 1] || (isnan(t[k]) && isnan(t[k - 1])))) ? run + 1 : 1;
+    if (isnan(t[k])) continue; /* Octave mode ignores NaN */
+    run = (k > 0 && t[k] == t[k - 1]) ? run + 1 : 1;
     if (run > bestrun) { bestrun = run; best = t[k]; }
   }
+  if (bestrun == 0) bestrun = 1; /* all NaN: mode is NaN with frequency 1 */
   free(t);
   *ore = best;
   if (freq) *freq = (double)bestrun;
@@ -3939,9 +3952,10 @@ OCB(mode) {
       f = oc_alloc_nd(OC_DOUBLE, mnd, md);
       for (s = 0; s < mm; s++) {
         oc_idx base = lb_slice_base(&S, s), cnt = 0;
-        for (k = 0; k < n; k++) {
+        if (isnan(m->re[s])) cnt = n > 0 ? 1 : 0; /* all-NaN slice: frequency 1 in Octave */
+        else for (k = 0; k < n; k++) {
           double v = x->re[base + k * stride];
-          if (v == m->re[s] || (isnan(v) && isnan(m->re[s]))) cnt++;
+          if (v == m->re[s]) cnt++;
         }
         f->re[s] = (double)cnt;
       }
@@ -4676,17 +4690,17 @@ static void lb_setop(int op, const char *fn, int nin, OV **in, int nout, OV **ou
   out[0] = lb_set_out(&p, res, nres, row, lb_set_numcls(A, B));
   if (nout > 1) {
     if (op == 0) {
-      /* union: ia/ib index unique elements contributed from each input;
-       * a value present in both A and B appears in both outputs */
+      /* union: ia/ib are disjoint in Octave -- a value present in both
+       * A and B is indexed via ia only */
       oc_idx na = 0, nb = 0;
       OV *oa, *ob;
-      for (i = 0; i < nres; i++) { if (ia[i] >= 0) na++; if (ib[i] >= 0) nb++; }
+      for (i = 0; i < nres; i++) { if (ia[i] >= 0) na++; else if (ib[i] >= 0) nb++; }
       oa = lb_dmat(na, 1);
       ob = lb_dmat(nb, 1);
       na = nb = 0;
       for (i = 0; i < nres; i++) {
         if (ia[i] >= 0) oa->re[na++] = (double)(ia[i] + 1);
-        if (ib[i] >= 0) ob->re[nb++] = (double)(ib[i] + 1);
+        else if (ib[i] >= 0) ob->re[nb++] = (double)(ib[i] + 1);
       }
       out[1] = oa;
       if (nout > 2) out[2] = ob; else oc_unref(ob);
@@ -4723,7 +4737,7 @@ OCB(ismember) {
       for (j = 0; j < s->r; j++) {
         int eq = 1;
         for (k = 0; k < a->c && eq; k++) eq = a->re[i + k * a->r] == s->re[j + k * s->r];
-        if (eq) { tf->re[i] = 1; loc->re[i] = (double)(j + 1); break; }
+        if (eq) { tf->re[i] = 1; loc->re[i] = (double)(j + 1); } /* last occurrence (Octave) */
       }
     out[0] = tf;
     if (nout > 1) out[1] = loc; else oc_unref(loc);
@@ -4737,7 +4751,7 @@ OCB(ismember) {
     if (a->cls == OC_CHAR) {
       char *as = oc_to_cstr(a);
       double l = 0;
-      for (k = 0; k < ns; k++) if (strcmp(as, ss[k]) == 0) { l = (double)(k + 1); break; }
+      for (k = 0; k < ns; k++) if (strcmp(as, ss[k]) == 0) l = (double)(k + 1);
       out[0] = oc_logical(l > 0);
       if (nout > 1) out[1] = oc_scalar(l);
       free(as);
@@ -4748,7 +4762,7 @@ OCB(ismember) {
         char *as;
         if (a->cell[i]->cls != OC_CHAR) continue;
         as = oc_to_cstr(a->cell[i]);
-        for (k = 0; k < ns; k++) if (strcmp(as, ss[k]) == 0) { tf->re[i] = 1; loc->re[i] = (double)(k + 1); break; }
+        for (k = 0; k < ns; k++) if (strcmp(as, ss[k]) == 0) { tf->re[i] = 1; loc->re[i] = (double)(k + 1); }
         free(as);
       }
       out[0] = tf;
@@ -4784,10 +4798,10 @@ OCB(ismember) {
         else lo = mid + 1;
       }
       /* lo-1 is the last element <= v in sorted order; scan equals for the
-       * smallest original index (first occurrence, as Octave does) */
+       * largest original index (last occurrence, as Octave does) */
       if (lo > 0 && s->re[perm[lo - 1]] == v) {
         oc_idx best = perm[lo - 1], q = lo - 1;
-        while (q >= 0 && s->re[perm[q]] == v) { if (perm[q] < best) best = perm[q]; q--; }
+        while (q >= 0 && s->re[perm[q]] == v) { if (perm[q] > best) best = perm[q]; q--; }
         tf->re[i] = 1;
         loc->re[i] = (double)(best + 1);
       }
@@ -4955,7 +4969,10 @@ OCB(diff) {
     if (!(kk >= 0) || kk != floor(kk)) oc_error("diff: order K must be non-negative");
     k = (oc_idx)kk;
   }
-  if (nin > 2) dim = lb_getdim(in[2], "diff");
+  if (nin > 2) {
+    dim = lb_getdim(in[2], "diff");
+    if (dim > oc_ndims(x)) oc_error("diff: DIM must be a valid dimension");
+  }
   if (oc_ndims(x) > 2) {
     int dd = nin > 2 ? dim : lb_defdim(x);
     if (dd >= 2) {
@@ -4973,20 +4990,7 @@ OCB(diff) {
   if (cur->cls == OC_LOGICAL || cur->cls == OC_CHAR) { OV *t2 = oc_convert(cur, OC_DOUBLE); oc_unref(cur); cur = t2; }
   for (t = 0; t < k; t++) {
     OV *nx;
-    if (dim > 2) {
-      /* differencing along a singleton dimension beyond the array yields an
-       * empty array with the input's dims and 0 in the requested dimension */
-      oc_idx dd[OC_MAXDIMS];
-      int nd = oc_get_dims(cur, dd), q, adim = dim > OC_MAXDIMS ? OC_MAXDIMS : (int)dim;
-      OV *e;
-      for (q = nd; q < adim; q++) dd[q] = 1;
-      dd[adim - 1] = 0;
-      e = oc_alloc_nd((oc_class)cur->cls, adim, dd);
-      if (cur->im) oc_make_complex(e);
-      oc_unref(cur);
-      cur = e;
-      break;
-    }
+    if (dim > 2) oc_error("diff: DIM must be a valid dimension");
     nx = lb_diff1(cur, dim);
     oc_unref(cur);
     cur = nx;
@@ -5949,13 +5953,24 @@ OV *oc_mpower(const OV *a, const OV *b) {
       for (j = 0; j < n; j++)
         if (i != j && (a->re[i + j * n] != 0 || lb_im(a, i + j * n) != 0)) diag = 0;
     if (!diag) oc_error("operator ^: non-integer matrix power is not implemented for non-diagonal matrices");
+    if (pc.im != 0) cplx = 1; /* complex exponent: result is complex even for a positive diagonal */
     if (!cplx)
       for (i = 0; i < n; i++) if (a->re[i + i * n] < 0) cplx = 1;
     o = cplx ? oc_alloc_cplx((oc_class)lb_lacls(a, NULL), n, n)
              : oc_alloc((oc_class)lb_lacls(a, NULL), n, n);
     for (i = 0; i < n; i++) {
       lb_cx z = lb_c(a->re[i + i * n], lb_im(a, i + i * n));
-      lb_cx w = lb_cexp(lb_cmul(pc, lb_clog(z)));
+      lb_cx w;
+      if (z.re == 0 && z.im == 0) {
+        /* 0^p: Octave gives 0 for Re(p) > 0, Inf for real p < 0, and
+         * NaN for complex p with Re(p) <= 0. exp(p*log(0)) would
+         * produce NaN from 0 * -Inf in the imaginary part. */
+        if (pc.re > 0) w = lb_c(0, 0);
+        else if (pc.im == 0) w = lb_c(INFINITY, 0);
+        else w = lb_c(NAN, NAN);
+      } else {
+        w = lb_cexp(lb_cmul(pc, lb_clog(z)));
+      }
       o->re[i + i * n] = w.re;
       if (cplx) o->im[i + i * n] = w.im;
     }
@@ -6650,7 +6665,12 @@ OCB(eig) {
           double nr;
           if (n1 >= n2) { vx = v1; vy = v2; }
           else { vx = w1; vy = w2; }
-          if (lb_cabs(vx) == 0 && lb_cabs(vy) == 0) { vx = lb_c(1, 0); vy = lb_c(0, 0); }
+          if (lb_cabs(vx) == 0 && lb_cabs(vy) == 0) {
+            /* A == lam*I: every vector is an eigenvector; use e_j so
+             * repeated eigenvalues still give a nonsingular V
+             * (eig([1i,0;0,1i]) must not return two copies of e_1). */
+            vx = lb_c(j == 0 ? 1 : 0, 0); vy = lb_c(j == 1 ? 1 : 0, 0);
+          }
           nr = sqrt(lb_cabs(vx) * lb_cabs(vx) + lb_cabs(vy) * lb_cabs(vy));
           Vo->re[0 + j * n] = vx.re / nr; Vo->im[0 + j * n] = vx.im / nr;
           Vo->re[1 + j * n] = vy.re / nr; Vo->im[1 + j * n] = vy.im / nr;
@@ -6663,28 +6683,8 @@ OCB(eig) {
     }
     return;
   }
-  {
-    /* Non-finite input: Octave returns NaN eigenvalues instead of erroring. */
-    int bad = 0;
-    for (i = 0; i < n * n; i++) if (!isfinite(a->re[i])) bad = 1;
-    if (bad) {
-      if (nout <= 1) {
-        OV *o = oc_alloc((oc_class)lb_lacls(a, NULL), n, 1);
-        for (i = 0; i < n; i++) o->re[i] = NAN;
-        lb_fixcls(o);
-        out[0] = o;
-      } else {
-        OV *Vo = oc_alloc((oc_class)lb_lacls(a, NULL), n, n);
-        OV *D = oc_alloc((oc_class)lb_lacls(a, NULL), n, n);
-        for (i = 0; i < n * n; i++) { Vo->re[i] = NAN; D->re[i] = NAN; }
-        lb_fixcls(Vo);
-        lb_fixcls(D);
-        out[0] = Vo;
-        out[1] = D;
-      }
-      return;
-    }
-  }
+  for (i = 0; i < n * n; i++)
+    if (!isfinite(a->re[i])) oc_error("eig: input matrix must not contain Inf or NaN values");
   wr = (double *)oc_calloc((size_t)(n > 0 ? n : 1), sizeof(double));
   wi = (double *)oc_calloc((size_t)(n > 0 ? n : 1), sizeof(double));
   V = (double *)oc_calloc((size_t)(n * n > 0 ? n * n : 1), sizeof(double));
@@ -7055,10 +7055,11 @@ OCB(lu) {
   for (i = 0; i < m; i++) perm[i] = i;
   for (i = 0; i < k; i++) if (piv[i] != i) { oc_idx t = perm[i]; perm[i] = perm[piv[i]]; perm[piv[i]] = t; }
   if (nout <= 1) {
-    /* single output is U, the upper-triangular factor (Octave/MATLAB) */
-    OV *Y = oc_alloc((oc_class)cls, k, n);
+    /* single output is the packed L\U (Octave): U on/above the diagonal,
+     * unit-L multipliers below it, same size as A */
+    OV *Y = oc_alloc((oc_class)cls, m, n);
     for (j = 0; j < n; j++)
-      for (i = 0; i <= j && i < k; i++) Y->re[i + j * k] = W[i + j * m];
+      for (i = 0; i < m; i++) Y->re[i + j * m] = W[i + j * m];
     lb_fixcls(Y);
     out[0] = Y;
   } else {
@@ -7265,6 +7266,21 @@ OCB(expm) {
     return;
   }
   A = lb_data(a);
+  {
+    /* diagonal input: expm acts elementwise on the diagonal, which also
+     * propagates Inf/NaN diagonal entries as Octave does */
+    int diag = 1;
+    for (j = 0; j < n && diag; j++)
+      for (i = 0; i < n; i++)
+        if (i != j && A[i + j * n] != 0) diag = 0;
+    if (diag) {
+      o = lb_dmat(n, n);
+      for (i = 0; i < n; i++) o->re[i + i * n] = exp(A[i + i * n]);
+      free(A);
+      out[0] = o;
+      return;
+    }
+  }
   nrm = 0;
   for (i = 0; i < n; i++) {
     double rs = 0;
@@ -7741,8 +7757,9 @@ static OV *lb_conv_full(const OV *a, const OV *b) {
   row = longer->r == 1;
   if (la == lb) row = b->r == 1;
   {
-    int cls = (oc_isint_cls(a->cls) && oc_isint_cls(b->cls)) ? lb_rescls(a, b)
-              : (a->cls == OC_SINGLE || b->cls == OC_SINGLE) ? OC_SINGLE : OC_DOUBLE;
+    /* Octave conv returns double for integer inputs (single only if an
+     * input is single) */
+    int cls = (a->cls == OC_SINGLE || b->cls == OC_SINGLE) ? OC_SINGLE : OC_DOUBLE;
     o = cplx ? oc_alloc_cplx((oc_class)cls, row ? 1 : ly, row ? ly : 1)
              : oc_alloc((oc_class)cls, row ? 1 : ly, row ? ly : 1);
   }
@@ -7971,7 +7988,7 @@ static void lb_pchip_slopes(const double *x, const double *y, oc_idx n, double *
 OCB(interp1) {
   OV *xv, *yv, *xi, *o;
   oc_idx n, ni, k, col, ncols;
-  int method = 0, extrap = 0, k2, rev = 0;
+  int method = 0, extrap = 0, k2, rev = 0, cont = 0; /* 1=left, 2=right continuity */
   double extval = lb_na();
   double *x, *s = NULL;
   OC_BI_PROLOGUE;
@@ -7989,8 +8006,8 @@ OCB(interp1) {
         else if (lb_isopt(in[k2], "spline") || lb_isopt(in[k2], "*spline")) method = 4;
         else if (lb_isopt(in[k2], "pchip") || lb_isopt(in[k2], "cubic") || lb_isopt(in[k2], "*pchip") || lb_isopt(in[k2], "*cubic")) method = 5;
         else if (lb_isopt(in[k2], "extrap")) extrap = 1;
-        else if (lb_isopt(in[k2], "left") || lb_isopt(in[k2], "right"))
-          oc_error("interp1: '%s' extrapolation is not supported", oc_to_cstr(in[k2]));
+        else if (lb_isopt(in[k2], "left")) cont = 1;
+        else if (lb_isopt(in[k2], "right")) cont = 2;
         else oc_error("interp1: invalid METHOD '%s'", oc_to_cstr(in[k2]));
       } else if (nnum != nin) {
         extval = lb_scal(in[k2], "interp1");
@@ -8015,9 +8032,12 @@ OCB(interp1) {
     for (k = 0; k < n; k++) x[k] = xv->re[k];
   } else for (k = 0; k < n; k++) x[k] = (double)(k + 1);
   if (x[n - 1] < x[0]) rev = 1;
-  for (k = 1; k < n; k++)
-    if (rev ? !(x[k] < x[k - 1]) : !(x[k] > x[k - 1]))
-      oc_error("interp1: X must be strictly monotonic");
+  for (k = 1; k < n; k++) {
+    if (rev ? x[k] > x[k - 1] : x[k] < x[k - 1])
+      oc_error("interp1: X must be monotonic");
+    if (x[k] == x[k - 1] && method >= 2)
+      oc_error("interp1: discontinuities not supported for this METHOD");
+  }
   ni = oc_numel(xi);
   if (ncols == 1) o = lb_dmat(xi->r, xi->c);
   else o = lb_dmat((xi->r == 1 || xi->c == 1) ? ni : xi->r, ncols);
@@ -8037,6 +8057,19 @@ OCB(interp1) {
         if (outside && extrap != 1) { o->re[k + col * ni] = extrap == 2 ? extval : lb_na(); continue; }
         while (hi - lo > 1) { oc_idx mid = (lo + hi) / 2; if (xs[mid] <= q) lo = mid; else hi = mid; }
         seg = q < xs[0] ? 0 : q >= xs[n - 1] ? n - 2 : lo;
+        if (method <= 1 && q >= xs[0] && q <= xs[n - 1]) {
+          /* exact hit (possibly a discontinuity): pick the side value.
+           * Default continuity is from the right for increasing X and
+           * from the left for decreasing X (last occurrence in input). */
+          oc_idx first = -1, last = -1, t;
+          for (t = 0; t < n; t++)
+            if (xs[t] == q) { if (first < 0) first = t; last = t; }
+          if (first >= 0) {
+            int side = cont ? cont : (rev ? 1 : 2);
+            o->re[k + col * ni] = ys[side == 1 ? first : last];
+            continue;
+          }
+        }
         switch (method) {
           case 0: v = ys[seg] + (ys[seg + 1] - ys[seg]) * (q - xs[seg]) / (xs[seg + 1] - xs[seg]); break;
           case 1: v = (q - xs[seg] < xs[seg + 1] - q) ? ys[seg] : ys[seg + 1]; break;
@@ -8864,10 +8897,10 @@ static void lb_fftbi(int inv, int nin, OV **in, OV **out) {
     N = (oc_idx)nn;
   }
   if (oc_numel(x) == 0) {
-    /* apply N along the transform dimension; a 0x0 input with the default
-     * dimension returns 0xN, as in Octave */
-    if (x->r == 0 && x->c == 0 && nin <= 2) { out[0] = lb_dmat(0, N); return; }
-    if (dim == 1) { out[0] = lb_dmat(N, x->c); return; }
+    /* apply N along the transform dimension; for an empty input the
+     * default dimension is 1 in Octave (fft([], 2) is 2x0) */
+    int d = nin > 2 ? dim : 1;
+    if (d == 1) { out[0] = lb_dmat(N, x->c); return; }
     out[0] = lb_dmat(x->r, N);
     return;
   }

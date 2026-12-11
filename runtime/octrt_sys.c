@@ -16,6 +16,7 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#include <fcntl.h>
 #include <io.h>
 #include <process.h>
 #include <windows.h>
@@ -811,16 +812,28 @@ int oc_capture_begin(void) {
   /* S6: create the capture file atomically (mkstemp) instead of a
    * predictable name + fopen, which another process could pre-create
    * (same TOCTOU class as the mkstemp issue in io_file.c). */
-  snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-XXXXXX", dir, SY_SEP, (int)
 #ifdef _WIN32
-           _getpid()
+  {
+    /* Windows has no mkstemp: a per-process sequence number keeps
+     * nested evalc captures in distinct files (dropping it made every
+     * nesting level open the same literal "...-XXXXXX" path), and
+     * _O_CREAT|_O_EXCL keeps creation atomic against pre-created files. */
+    static unsigned seq;
+    int fd = -1, tries;
+    c->tf = NULL;
+    for (tries = 0; tries < 100 && fd < 0; tries++) {
+      snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-%u.tmp", dir, SY_SEP,
+               (int)_getpid(), (unsigned)time(NULL), ++seq);
+      fd = _open(c->path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+    }
+    if (fd >= 0) {
+      c->tf = _fdopen(fd, "w+b");
+      if (!c->tf) _close(fd);
+    }
+  }
 #else
-           getpid()
-#endif
-           , (unsigned)time(NULL));
-#ifdef _WIN32
-  c->tf = fopen(c->path, "w+b");
-#else
+  snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-XXXXXX", dir, SY_SEP,
+           (int)getpid(), (unsigned)time(NULL));
   {
     int fd = mkstemp(c->path);
     c->tf = fd >= 0 ? fdopen(fd, "w+b") : NULL;

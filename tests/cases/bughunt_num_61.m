@@ -1,6 +1,7 @@
 caught = 0;
 try
-  reshape(sparse(ones(2, 2)), 4294967296, 4294967296);
+  S = speye([4611686018427387904 2]);
+  r = reshape(S, 2, 4611686018427387904);
 catch
   caught = 1;
 end

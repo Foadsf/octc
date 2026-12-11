@@ -1,13 +1,14 @@
+assert(isequal(full(diag(sparse(eye(3)), 1.5)), [0; 0]));
 caught = 0;
 try
-  diag(sparse(eye(3)), 1.5);
+  triu(sparse(ones(3)), 0.5);
 catch
   caught = 1;
 end
 assert(caught == 1);
 caught = 0;
 try
-  triu(sparse(ones(3)), 0.5);
+  tril(sparse(ones(3)), 0.5);
 catch
   caught = 1;
 end

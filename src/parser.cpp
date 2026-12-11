@@ -223,7 +223,7 @@ struct Parser {
   ExprP parsePowerOperand() {
     if (isOp("-") || isOp("+") || isOp("!") || isOp("~")) {
       Token t = next();
-      ExprP x = parsePower();
+      ExprP x = parsePowerOperand();
       ExprP e = mk(EK::Un, t);
       e->op = t.text == "-" ? U_NEG : (t.text == "+" ? U_PLUS : U_NOT);
       e->a = x;
@@ -232,11 +232,11 @@ struct Parser {
     return parsePostfix();
   }
   ExprP parsePower() {
-    ExprP l = parsePowerOperand();
+    ExprP l = parsePostfix();
     for (;;) {
       if (isOp("^") || isOp(".^")) {
         Token t = next();
-        ExprP r = parsePower();  // right-associative: a^b^c == a^(b^c)
+        ExprP r = parsePowerOperand();  // ^ is LEFT-associative in Octave: 2^3^2 == (2^3)^2 == 64
         l = bin(t.text == "^" ? B_POW : B_EPOW, t, l, r);
         continue;
       }
@@ -936,11 +936,6 @@ struct Parser {
       while (!is(T::RBrack)) {
         if (is(T::Comma)) {
           next();
-          continue;
-        }
-        if (isOp("~")) {
-          next();
-          f->outs.push_back("~");
           continue;
         }
         if (!is(T::Id)) fail("parse error in function output list");

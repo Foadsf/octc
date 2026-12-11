@@ -570,11 +570,12 @@ static int op_concat_class(int n, OV **v, int *cplx) {
       if (v[i]->cls != OC_DOUBLE) return v[i]->cls;
     return OC_DOUBLE;
   }
-  /* Octave promotion: integer > single > double > char > logical */
-  if (any_int >= 0) cls = any_int;
+  /* Octave promotion: char > integer > single > double > logical
+   * ([1 'a'] is char in Octave, unlike MATLAB) */
+  if (any_char) cls = OC_CHAR;
+  else if (any_int >= 0) cls = any_int;
   else if (any_single) cls = OC_SINGLE;
   else if (any_double) cls = OC_DOUBLE;
-  else if (any_char) cls = OC_CHAR;
   else if (all_logical) cls = OC_LOGICAL;
   else cls = OC_DOUBLE;
   if (cls == OC_CHAR) *cplx = 0;
@@ -590,8 +591,6 @@ static OV *op_struct_concat(int n, OV **v, int horiz) {
   OV *res;
   for (i = 0; i < n; i++) {
     if (v[i]->cls != OC_STRUCT) continue;
-    /* remember the first struct operand for its field names, even when it
-     * is empty: concatenating only empty structs must keep the fields */
     if (firstf < 0) firstf = i;
     if (oc_numel(v[i]) == 0) continue;
     if (first < 0) {
@@ -607,11 +606,9 @@ static OV *op_struct_concat(int n, OV **v, int horiz) {
     }
   }
   if (first < 0) {
-    /* all operands empty: keep the fields of the first struct operand */
-    if (firstf < 0) return oc_struct_new(0, 0);
-    res = oc_struct_new(0, 0);
-    for (f = 0; f < v[firstf]->nf; f++) oc_struct_addfield(res, v[firstf]->fn[f]);
-    return res;
+    /* all operands empty: Octave drops the field names entirely */
+    (void)firstf;
+    return oc_struct_new(0, 0);
   }
   res = oc_struct_new(R, C);
   for (f = 0; f < v[first]->nf; f++) oc_struct_addfield(res, v[first]->fn[f]);
@@ -1992,6 +1989,18 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
         }
       cols_all = cnt == x->c;
       free(seen);
+    }
+    if (rows_all && cols_all) {
+      /* Both extents fully selected: Octave deletes rows when the column
+       * subscript is a colon (A(:,:)=[] -> [0 c], A(1:2,:)=[] -> [0 c]),
+       * columns when only the row subscript is (A(:,1:3)=[] -> [r 0]),
+       * and errors when neither is a colon. */
+      if (!ir.colon && !ic.colon) {
+        op_ix_free(&ir);
+        op_ix_free(&ic);
+        oc_error("a null assignment can only have one non-colon index");
+      }
+      if (ic.colon) rows_all = 0; /* fall through to row deletion */
     }
     if (rows_all) {
       del = (char *)oc_calloc((size_t)(x->c ? x->c : 1), 1);

@@ -116,7 +116,7 @@ struct Scope {
 };
 
 struct CleanupEntry {
-  enum Kind { Loop, Try, Unwind, IterVal, Switch } kind;
+  enum Kind { Loop, Try, Unwind, IterVal } kind;
   std::string data;          // iterval name / loop continue label
   const Block *cleanup = nullptr;
   bool doUntil = false;
@@ -266,7 +266,6 @@ struct FnGen {
   std::string condition(const ExprP &e);
   std::string condValue(const ExprP &e);
   void emitCleanupsForJump(bool toLoop);
-  void emitCleanupsUntil(int stopIdx);  // clean entries above cstack[stopIdx] (exclusive)
   bool specialCall(const StmtP &s, const ExprP &call, const std::string &name, const std::vector<ExprP> &args);
   std::string specialValue(const std::string &name, const std::vector<ExprP> &args, const ExprP &e, bool &handled);
   void display(const std::string &val, const std::string &name) {
@@ -1926,28 +1925,6 @@ std::string FnGen::condValue(const ExprP &e) {
   return "oc_istrue(" + t + ")";
 }
 
-void FnGen::emitCleanupsUntil(int stopIdx) {
-  for (int i = (int)cstack.size() - 1; i > stopIdx; i--) {
-    CleanupEntry &c = cstack[i];
-    if (c.kind == CleanupEntry::Try) line("oc_try_pop();");
-    else if (c.kind == CleanupEntry::Unwind) {
-      line("oc_try_pop();");
-      std::vector<CleanupEntry> save(cstack.begin() + i, cstack.end());
-      cstack.erase(cstack.begin() + i, cstack.end());
-      line("{");
-      ind++;
-      genBlock(*c.cleanup);
-      ind--;
-      line("}");
-      cstack.insert(cstack.end(), save.begin(), save.end());
-    } else if (c.kind == CleanupEntry::IterVal) {
-      line("oc_unref(" + c.data + "); " + c.data + " = NULL;");
-    }
-    // Loop / Switch entries above stopIdx cannot occur for a break target (the
-    // search stops at the nearest one), so they need no handling here.
-  }
-}
-
 void FnGen::emitCleanupsForJump(bool toLoop) {
   for (int i = (int)cstack.size() - 1; i >= 0; i--) {
     CleanupEntry &c = cstack[i];
@@ -2605,8 +2582,6 @@ void FnGen::genStmt(const StmtP &s) {
       sc(sw + " = " + t + "; " + t + " = NULL;");
       endScope();
       cstack.push_back({CleanupEntry::IterVal, sw, nullptr, false});
-      std::string brkLbl = uniq("swbrk");
-      cstack.push_back({CleanupEntry::Switch, brkLbl, nullptr, false});
       int opened = 0;
       for (auto &cl : s->clauses) {
         std::string c = uniq("c");
@@ -2628,9 +2603,7 @@ void FnGen::genStmt(const StmtP &s) {
         ind--;
         line("}");
       }
-      cstack.pop_back();  // Switch
       cstack.pop_back();  // IterVal(sw)
-      line(brkLbl + ":;");
       line("oc_unref(" + sw + ");");
       ind--;
       line("}");
@@ -2638,41 +2611,29 @@ void FnGen::genStmt(const StmtP &s) {
     }
     case SK::Break:
     case SK::Continue: {
-      if (s->k == SK::Continue) {
-        // continue targets the nearest loop only (never a switch)
-        const CleanupEntry *loop = nullptr;
-        for (int i = (int)cstack.size() - 1; i >= 0; i--)
-          if (cstack[i].kind == CleanupEntry::Loop) {
-            loop = &cstack[i];
-            break;
-          }
-        if (!loop) return;  // Octave: continue outside a loop is ignored
-        std::string lbl = loop->doUntil ? loop->data : "";
-        emitCleanupsForJump(true);
-        if (!lbl.empty()) line("goto " + lbl + ";");
-        else line("continue;");
-        return;
-      }
-      // break: nearest enclosing loop or switch, whichever is nearer
-      int target = -1;
+      // Octave: break/continue inside a switch target the enclosing LOOP
+      // (there is no C-style switch break; a break with no enclosing loop
+      // is a parse error in Octave).
+      bool inLoop = false;
+      const CleanupEntry *loop = nullptr;
       for (int i = (int)cstack.size() - 1; i >= 0; i--)
-        if (cstack[i].kind == CleanupEntry::Loop || cstack[i].kind == CleanupEntry::Switch) {
-          target = i;
+        if (cstack[i].kind == CleanupEntry::Loop) {
+          inLoop = true;
+          loop = &cstack[i];
           break;
         }
-      if (target < 0) {
-        // Octave: break outside a loop is ignored in scripts (acts like return in functions)
-        emitCleanupsForJump(false);
-        line("goto " + retLabel + ";");
+      if (!inLoop) {
+        if (s->k == SK::Break) {
+          emitCleanupsForJump(false);
+          line("goto " + retLabel + ";");
+        }
         return;
       }
-      if (cstack[target].kind == CleanupEntry::Switch) {
-        emitCleanupsUntil(target);
-        line("goto " + cstack[target].data + ";");
-        return;
-      }
+      std::string lbl = loop->doUntil && s->k == SK::Continue ? loop->data : "";
       emitCleanupsForJump(true);
-      line("break;");
+      if (s->k == SK::Break) line("break;");
+      else if (!lbl.empty()) line("goto " + lbl + ";");
+      else line("continue;");
       return;
     }
     case SK::Return:
@@ -3129,12 +3090,6 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   fo << "  goto " << g.retLabel << ";\n" << g.retLabel << ":\n";
   if (!f.isScript) {
     for (size_t i = 0; i < f.outs.size(); i++) {
-      if (f.outs[i] == "~") {
-        // ignored output: fill the slot with an empty value (the call machinery
-        // requires every requested output to be non-NULL); callers discard it
-        fo << "  if (" << i << " < (nout > 0 ? nout : 1)) out[" << i << "] = oc_empty();\n";
-        continue;
-      }
       std::string lv = g.vars[f.outs[i]].lv;
       fo << "  if (" << i << " < (nout > 0 ? nout : 1)) {\n";
       fo << "    if (" << lv << ") { out[" << i << "] = oc_ref(" << lv << "); }\n";

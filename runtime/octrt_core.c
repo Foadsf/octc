@@ -673,7 +673,7 @@ int oc_isequal(const OV *a, const OV *b) {
     int f;
     if (a->cls != b->cls) return 0;
     if (a->f != b->f) return 0; /* different classes */
-    if (oc_obj_isa(a, "handle")) return a == b; /* handles compare by identity */
+    /* Octave isequal compares property-wise for value AND handle classes */
     if (a->nf != b->nf) return 0;
     for (f = 0; f < a->nf; f++) {
       int bf = oc_struct_findfield(b, a->fn[f]);
@@ -1213,27 +1213,17 @@ int oc_parse_dims_nd(const char *fname, int nin, OV **in, int *ndp, oc_idx *dims
     char *s = oc_to_cstr(in[n - 1]);
     int k = oc_class_from_name(s);
     free(s);
-    if (k < 0) {
-      if (n >= 2 && oc_str_eq(in[n - 2], "like")) {
-        /* ("like", <string>): the string is the prototype value, so its
-         * class is char -- same as the value's class everywhere else */
-        cls = in[n - 1]->cls;
-        n -= 2;
-        continue;
-      }
-      oc_error("%s: invalid class name or dimension argument", fname);
-    }
-    /* a class-name string preceded by "like" is a prototype value, not a
-     * class request: its class is char */
-    if (n >= 2 && in[n - 2]->cls == OC_CHAR && oc_str_eq(in[n - 2], "like")) {
-      cls = OC_CHAR;
-      n -= 2;
-      continue;
-    }
+    if (n >= 2 && in[n - 2]->cls == OC_CHAR && oc_str_eq(in[n - 2], "like"))
+      /* Octave: a char prototype for "like" is an error, even when the
+       * string happens to be a class name (zeros(2,2,"like","double")) */
+      oc_error("%s: invalid data type specified", fname);
+    if (k < 0) oc_error("%s: invalid class name or dimension argument", fname);
     cls = k;
     n--;
   }
   if (n >= 2 && in[n - 2]->cls == OC_CHAR && oc_str_eq(in[n - 2], "like")) {
+    if (in[n - 1]->cls == OC_STRUCT || in[n - 1]->cls == OC_CELL || in[n - 1]->cls == OC_FUNC)
+      oc_error("%s: invalid data type specified", fname);
     cls = in[n - 1]->cls;
     n -= 2;
   }
@@ -2003,10 +1993,11 @@ static void cr_pf_emit_fmt(cr_buf *b, const char *spec, ...) {
   cr_bputs(b, out);
   free(out);
 }
-/* A '*' width/precision argument: must be finite and bounded, so the (int)
- * cast below cannot overflow and the output stays allocatable. */
+/* A '*' width/precision argument: Octave requires an integer in
+ * [0, INT_MAX] and errors otherwise. */
 static int cr_pf_int(double v, const char *what) {
-  if (v != v || v < -10000000.0 || v > 10000000.0) oc_error("sprintf: %s is too large", what);
+  if (v != v || v < 0 || v > 2147483647.0)
+    oc_error("sprintf: invalid %s, must be integer >= 0 and <= INT_MAX", what);
   return (int)v;
 }
 
@@ -2129,7 +2120,7 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
       }
       {
         char flags[16];
-        int nf = 0, width = 0, prec = -1;
+        int nf = 0, width = 0, prec = -1, over = 0;
         char conv;
         size_t start = p, q = p + 1;
         while (q < flen && strchr("-+ #0", fmt[q]) && nf < 15) flags[nf++] = fmt[q++];
@@ -2141,8 +2132,11 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
           if (cr_pf_next(&d, 0, &wv, &ws)) width = cr_pf_int(wv, "field width");
         } else {
           while (q < flen && isdigit((unsigned char)fmt[q])) {
-            width = width * 10 + (fmt[q++] - '0');
-            if (width > 10000000) oc_error("sprintf: field width is too large");
+            int dig = fmt[q++] - '0';
+            /* Octave: a literal width overflowing int yields an empty
+             * numeric field (unpadded for %s), not an error */
+            if (width > (2147483647 - dig) / 10) over = 1;
+            else width = width * 10 + dig;
           }
         }
         if (q < flen && fmt[q] == '.') {
@@ -2155,8 +2149,9 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
             if (cr_pf_next(&d, 0, &pv, &ps)) prec = cr_pf_int(pv, "precision");
           } else {
             while (q < flen && isdigit((unsigned char)fmt[q])) {
-              prec = prec * 10 + (fmt[q++] - '0');
-              if (prec > 10000000) oc_error("sprintf: precision is too large");
+              int dig = fmt[q++] - '0';
+              if (prec > (2147483647 - dig) / 10) over = 1;
+              else prec = prec * 10 + dig;
             }
           }
         }
@@ -2191,6 +2186,12 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
           char *str = NULL;
           int kind = cr_pf_next(&d, conv == 's', &val, &str);
           consumed = 1;
+          if (over) {
+            /* width/precision overflowed int: Octave prints the string
+             * unpadded for %s and nothing for numeric conversions */
+            if (kind == 2) { cr_bputs(&b, str); free(str); }
+            continue;
+          }
           if (kind == 4) {
             char spec[32];
             snprintf(spec, sizeof(spec), "%%%s*s", strchr(flags, '-') ? "-" : "");
@@ -2369,6 +2370,7 @@ static void cr_disp_to_file(OV *v, FILE *f) {
   oc_try t;
   if (saved < 0) oc_error("fdisp: cannot redirect output");
   fflush(stdout);
+  fflush(f); /* buffered fprintf data must land before stdout writes via the fd */
   if (_dup2(_fileno(f), 1) != 0) {
     _close(saved);
     oc_error("fdisp: cannot redirect output");
@@ -2393,6 +2395,7 @@ static void cr_disp_to_file(OV *v, FILE *f) {
   oc_try t;
   if (saved < 0) oc_error("fdisp: cannot redirect output");
   fflush(stdout);
+  fflush(f); /* buffered fprintf data must land before stdout writes via the fd */
   if (dup2(fileno(f), 1) < 0) {
     close(saved);
     oc_error("fdisp: cannot redirect output");
@@ -2661,7 +2664,26 @@ OCB(warning) {
         }
       }
       qoff = cr_warn_all_off;
-      if (nout > 0) out[0] = cr_warn_struct("all", qoff);
+      if (nout > 0) {
+        if (nin >= 2) {
+          out[0] = cr_warn_struct("all", qoff);
+        } else {
+          /* warning ("query") with no ID: Octave returns a struct ARRAY
+           * -- "all" first, then every individually-set warning ID */
+          cr_wstate *w;
+          oc_idx cnt = 1, e = 1;
+          OV *arr;
+          for (w = cr_wlist; w; w = w->next) cnt++;
+          arr = oc_struct_new(1, cnt);
+          oc_struct_set(arr, 0, "identifier", oc_str("all"));
+          oc_struct_set(arr, 0, "state", oc_str(qoff ? "off" : "on"));
+          for (w = cr_wlist; w; w = w->next, e++) {
+            oc_struct_set(arr, e, "identifier", oc_str(w->id));
+            oc_struct_set(arr, e, "state", oc_str(w->off ? "off" : "on"));
+          }
+          out[0] = arr;
+        }
+      }
       return;
     }
     if (nin < 2 || oc_str_eq(in[1], "all")) {
@@ -3375,7 +3397,7 @@ OV *oc_nargin_of(const OV *f, int out) {
         while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
         if (e > p) {
           n++;
-          var = var || (e - p == 8 && !strncmp(p, "varargin", 8));
+          var = (e - p == 8 && !strncmp(p, "varargin", 8));
         }
         p = q + 1;
       }
