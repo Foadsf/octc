@@ -174,6 +174,28 @@ static bool hostArchIsArm() {
 #endif
 }
 
+static const char *hostLinuxMuslTriple() {
+#if defined(__x86_64__)
+  return "x86_64-linux-musl";
+#elif defined(__aarch64__)
+  return "aarch64-linux-musl";
+#elif defined(__arm__)
+  return "arm-linux-musleabihf";
+#elif defined(__riscv) && (__riscv_xlen == 64)
+  return "riscv64-linux-musl";
+#elif defined(__i386__)
+  return "x86-linux-musl";
+#elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
+  return "powerpc64le-linux-musl";
+#elif defined(__s390x__)
+  return "s390x-linux-musl";
+#elif defined(__loongarch64)
+  return "loongarch64-linux-musl";
+#else
+  return "";
+#endif
+}
+
 static std::string hostOS() {
 #if defined(_WIN32)
   return "windows";
@@ -458,15 +480,23 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   }
   if (tc.kind == "zig") c = {tc.exe, "cc"};
   else c = {tc.exe};
+  bool isNativeTarget = triple.empty();
   // Zig treats "native OS + -mcpu=baseline" as a foreign target and then links no libSystem on
   // macOS; naming the macOS triple explicitly makes it use its bundled libSystem stubs.
   if (tc.kind == "zig" && triple.empty() && hostOS() == "macos" && !o.nativeCpu)
     triple = std::string(hostArchIsArm() ? "aarch64" : "x86_64") + "-macos";
+  // Zig's bundled glibc only ships dynamic stubs (cannot -static link); target musl when
+  // building static native Linux executables with Zig so builds work on any Linux distro
+  // regardless of host glibc version or installed -dev packages.
+  if (tc.kind == "zig" && triple.empty() && hostOS() == "linux" && !o.dynamic) {
+    const char *mt = hostLinuxMuslTriple();
+    if (mt && *mt) triple = mt;
+  }
   if (!triple.empty()) {
     c.push_back("-target");
     c.push_back(triple);
   }
-  if (tc.kind == "zig") c.push_back(o.nativeCpu && triple.empty() ? "-mcpu=native" : "-mcpu=baseline");
+  if (tc.kind == "zig") c.push_back(o.nativeCpu && isNativeTarget ? "-mcpu=native" : "-mcpu=baseline");
   else if (o.nativeCpu) c.push_back("-march=native");
   c.push_back("-std=c11");
   c.push_back(o.opt);
