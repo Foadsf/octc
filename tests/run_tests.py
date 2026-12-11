@@ -107,12 +107,15 @@ def main():
                 print(f"SKIP {c.stem}: no expected output")
                 continue
             want = norm(exp_file.read_text(encoding="utf-8"))
-            if got == want:
+            if got == want and r.returncode == 0:
                 passed += 1
                 print(f"ok   {c.stem}")
             else:
                 failed.append(c.stem)
-                print(f"FAIL {c.stem}: output differs (exit {r.returncode})")
+                if got == want:
+                    print(f"FAIL {c.stem}: output matches but exit code is {r.returncode}")
+                else:
+                    print(f"FAIL {c.stem}: output differs (exit {r.returncode})")
                 diff = difflib.unified_diff(want.splitlines(), got.splitlines(), "octave", "octc", lineterm="", n=1)
                 lines = list(diff)
                 print("\n".join(lines[: (400 if args.v else 40)]))

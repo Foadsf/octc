@@ -1258,7 +1258,7 @@ OCB(strtok) {
   OC_BI_PROLOGUE;
   if (nin < 1 || nin > 2) oc_error("Invalid call to strtok");
   if (nin == 2) d = sx_buf(in[1], &dn);
-  else { d = (char *)oc_malloc(8); memcpy(d, " \f\n\r\t\v", 7); d[6] = 0; dn = 7; }
+  else { d = (char *)oc_malloc(8); memcpy(d, " \f\n\r\t\v", 7); d[6] = 0; dn = 6; } /* S2: the NUL terminator is not a delimiter */
   if (in[0]->cls == OC_CELL) {
     OV *ct = oc_cell_new(in[0]->r, in[0]->c), *cr = oc_cell_new(in[0]->r, in[0]->c);
     oc_idx i;
@@ -1591,7 +1591,7 @@ static OV *sx_dec2base(const char *fname, int nin, OV **in, int base) {
   OV *d = in[0], *res;
   oc_idx n, i;
   int len = 0, mx = 1, k;
-  char buf[80];
+  char *buf;
   static const char dig[] = "0123456789ABCDEF";
   if (nin < 1 || nin > 2) oc_error("Invalid call to %s", fname);
   if (d->cls == OC_CELL || !oc_hasdata_cls(d->cls)) oc_error("%s: input must be real non-negative integers", fname);
@@ -1605,6 +1605,9 @@ static OV *sx_dec2base(const char *fname, int nin, OV **in, int base) {
     if (w > mx) mx = w;
   }
   if (len > mx) mx = len;
+  /* S1: mx is user-controlled (huge inputs or a large LEN); the old
+   * fixed 80-byte stack buffer overflowed for mx > 80. */
+  buf = (char *)oc_malloc((size_t)mx + 1);
   res = oc_alloc(OC_CHAR, n, n ? mx : 0);
   for (i = 0; i < n; i++) {
     double v = d->re[i];
@@ -1618,6 +1621,7 @@ static OV *sx_dec2base(const char *fname, int nin, OV **in, int base) {
     }
     for (k = 0; k < mx; k++) res->re[i + (oc_idx)k * n] = buf[k];
   }
+  free(buf);
   if (n == 0) { oc_unref(res); res = sx_s("", 0); }
   return res;
 }
@@ -1759,7 +1763,7 @@ OCB(num2hex) {
         s[2 * k + 1] = hx[b[sz - 1 - k] & 15];
       }
       s[2 * sz] = 0;
-      res->cell[i] = oc_str(s);
+      oc_set(&res->cell[i], oc_str(s)); /* S5: oc_set unrefs the placeholder empty value */
     }
   } else {
     res = oc_alloc(OC_CHAR, n, n ? 2 * sz : 0);

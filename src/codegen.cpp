@@ -298,9 +298,41 @@ static bool isBuiltinClass(const std::string &n) {
   return n == "handle" || n == "matlab.mixin.Copyable" || n == "matlab.mixin.SetGet" || n == "dynamicprops";
 }
 
+// Anchored glob match for clear patterns: '*' matches any sequence, '?' one char.
+static bool globMatch(const std::string &pat, const std::string &s) {
+  size_t p = 0, n = 0, star = std::string::npos, mark = 0;
+  while (n < s.size()) {
+    if (p < pat.size() && (pat[p] == '?' || pat[p] == s[n])) {
+      p++;
+      n++;
+    } else if (p < pat.size() && pat[p] == '*') {
+      star = p++;
+      mark = n;
+    } else if (star != std::string::npos) {
+      p = star + 1;
+      n = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.size() && pat[p] == '*') p++;
+  return p == pat.size();
+}
+
 static std::string mangleName(const std::string &s) {
+  // injective mangling: '_' -> "__", any other non-alphanumeric -> "_xx" (hex), so
+  // distinct names (e.g. "a.b" vs "a_b") never collide in generated C identifiers
+  static const char *hex = "0123456789abcdef";
   std::string o;
-  for (char c : s) o += (std::isalnum((unsigned char)c) || c == '_') ? c : '_';
+  for (unsigned char c : s) {
+    if (std::isalnum(c)) o += (char)c;
+    else if (c == '_') o += "__";
+    else {
+      o += '_';
+      o += hex[c >> 4];
+      o += hex[c & 15];
+    }
+  }
   return o;
 }
 
@@ -1680,6 +1712,23 @@ std::string FnGen::gx(const ExprP &e) {
       return t;
     }
     case EK::Un: {
+      if (e->op == U_PREINC || e->op == U_PREDEC) {
+        // prefix ++x / --x: x = x +/- 1, value is the new value (plain Id only; the parser rejects other targets)
+        ExprP one = std::make_shared<Expr>(*e);
+        one->k = EK::Num;
+        one->num = 1;
+        one->str = "1";
+        one->imag = false;
+        ExprP b = std::make_shared<Expr>(*e);
+        b->k = EK::Bin;
+        b->op = e->op == U_PREINC ? B_ADD : B_SUB;
+        b->a = e->a;
+        b->b = one;
+        std::string t = tmp();
+        sc(t + " = " + gx(b) + "; " + t + " = " + t + " ? oc_ref(" + t + ") : NULL;");
+        assignTo(e->a, t, false);
+        return t;
+      }
       std::string a = gx(e->a);
       std::string t = tmp();
       int op = e->op == U_NEG ? 0 : (e->op == U_NOT ? 1 : 2);
@@ -2160,9 +2209,8 @@ bool FnGen::specialCall(const StmtP &s, const ExprP &call, const std::string &na
     for (auto &kv : vars) {
       bool hit = all;
       for (auto &pat : names) {
-        if (pat.find('*') != std::string::npos) {
-          std::string pre = pat.substr(0, pat.find('*'));
-          if (kv.first.compare(0, pre.size(), pre) == 0) hit = true;
+        if (pat.find_first_of("*?") != std::string::npos) {
+          if (globMatch(pat, kv.first)) hit = true;
         } else if (pat == kv.first) hit = true;
       }
       if (hit && !kv.second.global && !kv.second.persistent) line("oc_set(&" + kv.second.lv + ", NULL);");
@@ -2555,7 +2603,7 @@ void FnGen::genStmt(const StmtP &s) {
         ind--;
         line("}");
       }
-      cstack.pop_back();
+      cstack.pop_back();  // IterVal(sw)
       line("oc_unref(" + sw + ");");
       ind--;
       line("}");
@@ -2563,6 +2611,9 @@ void FnGen::genStmt(const StmtP &s) {
     }
     case SK::Break:
     case SK::Continue: {
+      // Octave: break/continue inside a switch target the enclosing LOOP
+      // (there is no C-style switch break; a break with no enclosing loop
+      // is a parse error in Octave).
       bool inLoop = false;
       const CleanupEntry *loop = nullptr;
       for (int i = (int)cstack.size() - 1; i >= 0; i--)
@@ -2572,7 +2623,6 @@ void FnGen::genStmt(const StmtP &s) {
           break;
         }
       if (!inLoop) {
-        // Octave: break/continue outside a loop is ignored in scripts (acts like return in functions)
         if (s->k == SK::Break) {
           emitCleanupsForJump(false);
           line("goto " + retLabel + ";");
@@ -2713,7 +2763,7 @@ std::string FnGen::genAnon(const ExprP &e) {
     if (fn.empty())
       sub.sc("{ oc_fn f_ = oc_lookup_fn(" + cstr(b->a->name) + "); if (!f_) " +
              sub.undef(b->a->name, b->a->line, b->a->col) + "; f_(NULL, " + cnt + ", " + arr + ", nout, out); }");
-    else sub.sc(fn + "(NULL, " + cnt + ", " + arr + ", nout, out);");
+    else sub.sc(fn + "(" + sub.capsArg(fn) + ", " + cnt + ", " + arr + ", nout, out);");
     if (!ln.empty()) sub.sc("oc_list_free(&" + ln + ");");
     passthrough = true;
   } else if (b->k == EK::Index && b->brk == '(' && !b->paren && b->a->k == EK::Id && sub.isVar(b->a->name)) {
@@ -3130,6 +3180,14 @@ std::string Gen::run() {
     methodWrapperFor[mn] = dispatchWrapper(mn, fb);
   }
   const SourceFile &entry = prog.files[prog.entryFile];
+  if (!entry.script && entry.funcs.empty())
+    throw CompileError(entry.path, 1, 1,
+                       "cannot build " + entry.path +
+                           ": the entry file defines no function (e.g. a classdef file cannot be an entry point)");
+  if (!entry.script && entry.cls)
+    throw CompileError(entry.path, 1, 1,
+                       "cannot build " + entry.path +
+                           ": the entry file is a classdef file and cannot be an entry point");
   std::ostringstream o;
   o << "/* Generated by octc " OCTC_VERSION " - GNU Octave ahead-of-time compiler. Do not edit. */\n";
   if (opt.gui == 1 || (opt.gui < 0 && prog.usesGui)) {

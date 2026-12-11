@@ -96,6 +96,7 @@ struct OClass {
   OMeth *meths;
   oc_fn ctor;
   OV *proto;
+  int collecting; /* set while ol_collect populates the prototype (re-entrancy guard) */
   OClass *next;
 };
 
@@ -240,11 +241,31 @@ static void ol_collect(OClass *c, OV *obj) {
 
 static OV *ol_proto(OClass *c) {
   if (!c->proto) {
-    OV *o = oc_struct_new(1, 1);
+    OV *o;
+    if (c->collecting)
+      oc_error("cannot instantiate class '%s' while its default property values are being initialised", c->name);
+    o = oc_struct_new(1, 1);
     o->cls = OC_OBJECT;
     o->f = (OFunc *)(void *)c;
-    c->proto = o; /* set first: property initializers may instantiate other classes */
-    ol_collect(c, o);
+    /* Collect first, then install: a property initializer that instantiates
+     * the same class must not see a partially-initialised prototype. The
+     * guard above turns that recursion into a clean error instead. */
+    c->collecting = 1;
+    {
+      oc_try t;
+      oc_try_push(&t);
+      if (setjmp(t.jb) == 0) {
+        ol_collect(c, o);
+        oc_try_pop();
+      } else {
+        oc_try_caught(&t);
+        c->collecting = 0;
+        oc_unref(o);
+        oc_rethrow_last();
+      }
+    }
+    c->collecting = 0;
+    c->proto = o;
   }
   return c->proto;
 }
@@ -254,6 +275,7 @@ OV *oc_obj_copy(const OV *v) {
   oc_idx i;
   w->cls = OC_OBJECT;
   w->f = v->f;
+  w->dq = v->dq; /* the deleted marker: a copy of a deleted handle is deleted */
   w->nf = v->nf;
   w->fcap = v->nf;
   if (v->nf) {
@@ -398,8 +420,12 @@ void oc_obj_assign(OV **slot, int depth, const oc_sub *s, OV *rhs) {
     ol_acc_push(obj, s[0].name, 1);
     setter->fn(NULL, 2, in, c->handle ? 0 : 1, o);
     ol_nacc--;
-    if (!c->handle && o[0]) oc_set(slot, o[0]);
-    else oc_unref(o[0]);
+    if (!c->handle) {
+      if (!o[0]) oc_error("set.%s: no value returned", s[0].name);
+      oc_set(slot, o[0]);
+    } else {
+      oc_unref(o[0]);
+    }
     oc_unref(newv);
     return;
   }
@@ -510,10 +536,21 @@ OV *oc_obj_unary(int op, OV *a) {
 OV *oc_obj_index(OV *x, int n, OV **idx) {
   int i;
   for (i = 0; i < n; i++) {
+    double d;
     if (idx[i]->magic == 1) continue;
-    if (idx[i]->cls == OC_DOUBLE && oc_numel(idx[i]) == 1 && idx[i]->re[0] == 1) continue;
-    if (op_ixname) oc_error("%s(%d): out of bound 1 (dimensions are 1x1)", op_ixname, (int)idx[i]->re[0]);
-    oc_error("index (%d): out of bound; value %d out of bound 1", (int)idx[i]->re[0], (int)idx[i]->re[0]);
+    /* a scalar object only has element 1; anything else is out of bounds.
+     * Non-numeric subscripts (cell, struct, char) must error, not crash
+     * dereferencing a NULL data array. */
+    if (idx[i]->cls == OC_LOGICAL && oc_numel(idx[i]) == 1 && idx[i]->re && idx[i]->re[0] == 1) continue;
+    if (idx[i]->cls > OC_UINT64 || idx[i]->sp || !idx[i]->re || oc_numel(idx[i]) != 1)
+      oc_error("subscripts must be either integers 1 to (2^63)-1 or logicals");
+    d = idx[i]->re[0];
+    if (d == 1 && d == floor(d)) continue;
+    {
+      long long v = d > 9.2e18 ? (long long)9.2e18 : (d < -9.2e18 ? (long long)-9.2e18 : (long long)d);
+      if (op_ixname) oc_error("%s(%lld): out of bound 1 (dimensions are 1x1)", op_ixname, v);
+      oc_error("index (%lld): out of bound; value %lld out of bound 1", v, v);
+    }
   }
   return oc_ref(x);
 }

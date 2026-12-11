@@ -46,7 +46,7 @@ struct Lexer {
     const Token &t = out.back();
     switch (t.kind) {
       case T::Num: case T::Id: case T::RParen: case T::RBrack: case T::RBrace: case T::Str:
-        return t.kind != T::Str;
+        return true;
       case T::Kw: return t.text == "end" && !brackets.empty();
       case T::Op: return t.text == "'" || t.text == ".'";
       default: return false;
@@ -216,6 +216,7 @@ struct Lexer {
           newline();
           if (depth == 0) break;
         }
+        if (depth > 0) fail("unterminated block comment");
         pendingSpace = true;
         // a block comment ends a statement like a newline
         if (!inMatrix() && !inParen()) push(T::Newline, "\n", i);
@@ -343,6 +344,7 @@ struct Lexer {
           bool endStmt = p >= s.size() || s[p] == ';' || s[p] == ',' || s[p] == '\n' || s[p] == '\r' ||
                          s[p] == '%' || s[p] == '#';
           keep = endStmt && !out.empty() && (out.back().kind == T::Id || out.back().kind == T::RParen) && !inMatrix();
+          if (!keep && !prevIsValue()) keep = true;  // prefix ++x / --x
         } else if (op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "^=") {
           keep = !brackets.size() && !out.empty() &&
                  (out.back().kind == T::Id || out.back().kind == T::RParen || out.back().kind == T::RBrace);

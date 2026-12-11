@@ -2018,9 +2018,11 @@ void oc_sp_assign(OV **slot, int depth, const oc_sub *subs, OV *rhs) {
       } else if (R == 1) NC = I.maxv;
       else if (C == 1) NR = I.maxv;
       else {
+        /* Octave: linear out-of-bounds assignment to a 2-D sparse matrix
+         * is an error (only vectors/empty grow) */
         oc_unref(rd);
         nm_idx_free(&I);
-        oc_error_id("Octave:index-out-of-bounds", "Octave:index out of bound; value %lld out of bound %lld", (long long)I.maxv, (long long)(R * C));
+        oc_error("Invalid resizing operation or ambiguous assignment to an out-of-bounds array element");
       }
     }
     na = I.n;
@@ -2385,11 +2387,31 @@ OCS(speye) {
   OC_BI_PROLOGUE;
   oc_nargchk("speye", nin, 1, 2);
   if (nin == 1 && oc_numel(in[0]) == 2) {
-    m = (oc_idx)in[0]->re[0];
-    n = (oc_idx)in[0]->re[1];
+    /* vector form: validate exactly like the scalar form (C59) */
+    if (in[0]->cls > OC_UINT64 || !in[0]->re) oc_error("speye: dimensions M and N must be scalar integers");
+    {
+      double d0 = in[0]->re[0], d1 = in[0]->re[1];
+      if (d0 != floor(d0) || d1 != floor(d1))
+        oc_error("speye: dimensions M and N must be integers");
+      m = d0 < 0 ? 0 : (oc_idx)d0; /* negative dims are zero, as in Octave */
+      n = d1 < 0 ? 0 : (oc_idx)d1;
+    }
   } else {
-    m = nm_dimarg(in[0], "speye");
-    n = nin == 2 ? nm_dimarg(in[1], "speye") : m;
+    /* scalar form: same validation, negative dims clamp to zero */
+    double d0, d1;
+    if (in[0]->cls > OC_UINT64 || oc_numel(in[0]) != 1 || !in[0]->re)
+      oc_error("speye: dimensions M and N must be scalar integers");
+    d0 = in[0]->re[0];
+    d1 = d0;
+    if (nin == 2) {
+      if (in[1]->cls > OC_UINT64 || oc_numel(in[1]) != 1 || !in[1]->re)
+        oc_error("speye: dimensions M and N must be scalar integers");
+      d1 = in[1]->re[0];
+    }
+    if (d0 != floor(d0) || d1 != floor(d1))
+      oc_error("speye: dimensions M and N must be integers");
+    m = d0 < 0 ? 0 : (oc_idx)d0;
+    n = d1 < 0 ? 0 : (oc_idx)d1;
   }
   d = m < n ? m : n;
   s = nm_sp_alloc(n, d);
@@ -2704,47 +2726,79 @@ static int nm_h_nnz(int nin, OV **in, int nout, OV **out) {
 static int nm_h_sum(int nin, OV **in, int nout, OV **out) {
   OV *x = in[0];
   OSparse *s = x->sp, *t;
-  int dim = 0;
-  oc_idx j, p, k = 0;
+  int dim = 0, omitnan = 0, all = 0, k;
+  oc_idx j, p, k2 = 0;
   (void)nout;
-  if (nin >= 2) {
-    if (in[1]->cls == OC_CHAR) {
-      if (nin > 2) return 0;
-    } else {
-      double d = oc_to_double(in[1], "sum");
+  /* C60: parse the string options ("all", "omitnan", "includenan",
+   * "native") in any trailing position; anything else falls through to
+   * the dense handler. */
+  for (k = 1; k < nin; k++) {
+    if (in[k]->cls == OC_CHAR) {
+      if (oc_str_ieq(in[k], "all")) all = 1;
+      else if (oc_str_ieq(in[k], "omitnan")) omitnan = 1;
+      else if (oc_str_ieq(in[k], "includenan")) omitnan = 0;
+      else if (oc_str_ieq(in[k], "native")) { /* same class as input */ }
+      else return 0;
+    } else if (k == 1) {
+      double d = oc_to_double(in[k], "sum");
       if (d != floor(d) || d < 1) oc_error("sum: invalid dimension DIM = %g", d);
       dim = (int)d;
+    } else return 0;
+  }
+  if (all) {
+    double tot = 0;
+    if (dim) return 0; /* "all" does not combine with an explicit DIM */
+    for (p = 0; p < s->nnz; p++) {
+      double v = s->x[p];
+      if (omitnan && v != v) continue;
+      tot += v;
     }
+    /* Octave 11: sum(sparse, 'all') stays sparse (1x1). */
+    t = nm_sp_alloc(1, tot != 0 ? 1 : 0);
+    if (tot != 0) {
+      t->ri[0] = 0;
+      t->x[0] = tot;
+      t->cp[1] = 1;
+      t->nnz = 1;
+    }
+    out[0] = nm_sp_wrap(OC_DOUBLE, 1, 1, t);
+    return 1;
   }
   if (dim == 0) dim = x->r == 1 ? 2 : 1;
   if (dim == 1) {
     t = nm_sp_alloc(x->c, x->c);
     for (j = 0; j < x->c; j++) {
       double sum = 0;
-      for (p = s->cp[j]; p < s->cp[j + 1]; p++) sum += s->x[p];
-      if (sum != 0) {
-        t->ri[k] = 0;
-        t->x[k++] = sum;
+      for (p = s->cp[j]; p < s->cp[j + 1]; p++) {
+        if (omitnan && s->x[p] != s->x[p]) continue;
+        sum += s->x[p];
       }
-      t->cp[j + 1] = k;
+      if (sum != 0) {
+        t->ri[k2] = 0;
+        t->x[k2++] = sum;
+      }
+      t->cp[j + 1] = k2;
     }
-    t->nnz = k;
+    t->nnz = k2;
     out[0] = nm_sp_wrap(OC_DOUBLE, 1, x->c, t);
   } else if (dim == 2) {
     double *acc = (double *)oc_calloc((size_t)(x->r ? x->r : 1), sizeof(double));
     oc_idx i, cnt = 0;
     for (j = 0; j < x->c; j++)
-      for (p = s->cp[j]; p < s->cp[j + 1]; p++) acc[s->ri[p]] += s->x[p];
+      for (p = s->cp[j]; p < s->cp[j + 1]; p++) {
+        if (omitnan && s->x[p] != s->x[p]) continue;
+        acc[s->ri[p]] += s->x[p];
+      }
     for (i = 0; i < x->r; i++)
       if (acc[i] != 0) cnt++;
     t = nm_sp_alloc(1, cnt);
     for (i = 0; i < x->r; i++)
       if (acc[i] != 0) {
-        t->ri[k] = i;
-        t->x[k++] = acc[i];
+        t->ri[k2] = i;
+        t->x[k2++] = acc[i];
       }
-    t->cp[1] = k;
-    t->nnz = k;
+    t->cp[1] = k2;
+    t->nnz = k2;
     free(acc);
     out[0] = nm_sp_wrap(OC_DOUBLE, x->r, 1, t);
   } else {
@@ -2847,7 +2901,11 @@ static int nm_h_diag(int nin, OV **in, int nout, OV **out) {
   oc_idx kd = 0, j, p, k = 0;
   (void)nout;
   if (nin > 2) return 0;
-  if (nin == 2) kd = (oc_idx)oc_to_double(in[1], "diag");
+  if (nin == 2) {
+    double kv = oc_to_double(in[1], "diag");
+    if (kv != floor(kv)) oc_error("diag: invalid argument K");
+    kd = (oc_idx)kv;
+  }
   if (x->r == 1 || x->c == 1) {
     /* vector -> matrix */
     oc_idx n = x->r == 1 ? x->c : x->r, N = n + (kd < 0 ? -kd : kd), *ii, *jj, cnt, *ri, *ci;
@@ -2891,10 +2949,15 @@ static int nm_trifilter(int nin, OV **in, OV **out, int upper) {
   OV *x = in[0];
   OSparse *s = x->sp, *t;
   oc_idx kd = 0, j, p, k = 0;
+  const char *fn = upper ? "triu" : "tril";
   if (nin > 2) return 0;
   if (nin == 2) {
     if (in[1]->cls == OC_CHAR) return 0;
-    kd = (oc_idx)oc_to_double(in[1], "triu");
+    {
+      double kv = oc_to_double(in[1], fn);
+      if (kv != floor(kv)) oc_error("%s: K must be an integer", fn); /* C75 */
+      kd = (oc_idx)kv;
+    }
   }
   t = nm_sp_alloc(x->c, s->nnz);
   for (j = 0; j < x->c; j++) {
@@ -2969,11 +3032,24 @@ static int nm_h_norm(int nin, OV **in, int nout, OV **out) {
   return 1;
 }
 
+/* Portable checked multiplication (audit: __builtin_mul_overflow is a
+ * GCC/Clang extension and breaks MSVC). Dimensions are non-negative. */
+static int nm_mul_ok(oc_idx a, oc_idx b, oc_idx *out) {
+  if (a < 0 || b < 0) return 0;
+  if (a != 0 && b > INT64_MAX / a) return 0;
+  *out = a * b;
+  return 1;
+}
+
 static int nm_h_reshape(int nin, OV **in, int nout, OV **out) {
   OV *x = in[0];
-  oc_idx nr = -1, nc = -1, total = x->r * x->c, k, j, p, cur = 0, cnt = 0;
+  oc_idx nr = -1, nc = -1, total, prod, k, j, p, cur = 0, cnt = 0;
   OSparse *s = x->sp, *t;
   (void)nout;
+  /* C61: checked multiplication -- the product of two huge sparse
+   * dimensions must not wrap past the size check below. */
+  if (!nm_mul_ok(x->r, x->c, &total))
+    oc_error("reshape: dimensions are too large");
   if (nin == 2 && oc_numel(in[1]) == 2) {
     nr = (oc_idx)in[1]->re[0];
     nc = (oc_idx)in[1]->re[1];
@@ -2987,7 +3063,7 @@ static int nm_h_reshape(int nin, OV **in, int nout, OV **out) {
     else if (unknown == 2 && nr > 0) nc = total / nr;
     else if (unknown) return 0;
   } else return 0;
-  if (nr < 0 || nc < 0 || nr * nc != total)
+  if (nr < 0 || nc < 0 || !nm_mul_ok(nr, nc, &prod) || prod != total)
     oc_error("reshape: can't reshape %lldx%lld array to %lldx%lld array", (long long)x->r, (long long)x->c, (long long)nr, (long long)nc);
   t = nm_sp_alloc(nc, s->nnz);
   for (j = 0; j < x->c; j++)
@@ -3086,6 +3162,15 @@ static int nm_shape(const OV *v, oc_idx *d, int want) {
     nd = want;
   }
   return nd;
+}
+/* Validate a user-supplied 1-based dimension given as a double: it must be
+ * a positive integer that fits the fixed OC_MAXDIMS-sized shape arrays
+ * used throughout this file (C62-C64). Returns the 0-based dimension.
+ * Errors cleanly instead of overflowing those arrays. */
+static oc_idx nm_dim_check(double dd, const char *fn) {
+  if (!(dd >= 1 && dd == floor(dd)) || dd > OC_MAXDIMS)
+    oc_error("%s: DIM must be a positive integer no greater than %d", fn, OC_MAXDIMS);
+  return (oc_idx)dd - 1;
 }
 
 static OV *nm_alloc_dims(oc_class cls, int nd, const oc_idx *dims) {
@@ -3565,8 +3650,17 @@ OCB(nth_element) {
   nd = nm_shape(x, xd, 2);
   if (nin == 3) {
     double dd = oc_to_double(in[2], "nth_element");
-    if (dd < 1 || dd != floor(dd)) oc_error("nth_element: DIM must be a valid dimension");
-    dim = (int)dd - 1;
+    if (dd > OC_MAXDIMS) {
+      /* slice length along a trailing singleton dimension is 1 */
+      oc_idx i2;
+      if (!(dd >= 1 && dd == floor(dd))) oc_error("nth_element: DIM must be a positive integer");
+      if (oc_numel(nv) == 0) oc_error("nth_element: n must be valid index");
+      for (i2 = 0; i2 < oc_numel(nv); i2++)
+        if (nv->re[i2] != 1) oc_error("nth_element: invalid element index");
+      out[0] = oc_copy(x);
+      return;
+    }
+    dim = (int)nm_dim_check(dd, "nth_element");
     if (dim >= nd) {
       for (k = nd; k <= dim; k++) xd[k] = 1;
       nd = dim + 1;
@@ -3686,6 +3780,12 @@ OCB(repelem) {
     oc_idx *ix[OC_MAXDIMS];
     int nrep = nin - 1, nd = nm_shape(x, xd, 2), d, nt;
     int ndx = oc_ndims(x);
+    while (nrep > OC_MAXDIMS) {
+      /* trailing scalar-1 replication counts are no-ops in Octave */
+      OV *r = in[nrep];
+      if (oc_numel(r) != 1 || r->re[0] != 1) oc_error("repelem: too many dimensions");
+      nrep--;
+    }
     nt = nrep > nd ? nrep : nd;
     for (d = 0; d < nrep; d++) {
       if (!(oc_numel(in[d + 1]) == 1 || nm_isvec(in[d + 1]))) oc_error("repelem: R_j must all be scalars or vectors");
@@ -3719,7 +3819,8 @@ static void nm_shift_common(const char *fn, int inverse, int nin, OV **in, OV **
   if (nin == 2) {
     double dd = oc_to_double(in[1], fn);
     if (!(dd > 0 && dd == floor(dd))) oc_error("%s: dimension DIM must be a positive integer", fn);
-    dimsel = (int)dd - 1;
+    if (dd > oc_ndims(x)) oc_error("%s: DIM must be a valid dimension", fn);
+    dimsel = (int)nm_dim_check(dd, fn);
   }
   nd = nm_shape(x, xd, dimsel + 1 > 2 ? dimsel + 1 : 2);
   for (d = 0; d < nd; d++) {
@@ -3792,7 +3893,7 @@ static void nm_hermitize(double *re, double *im, int nd, const oc_idx *d) {
 /* Transform dims 0..ntrans-1 of x; len[d] >= 0 resizes dim d (zero pad / truncate). */
 static OV *nm_fftn_core(const OV *x, int ntrans, const oc_idx *len, int inv) {
   oc_idx d[OC_MAXDIMS], total, k, i, j;
-  int nd = nm_shape(x, d, ntrans), dim, herm = 0, realin = !x->im;
+  int nd = nm_shape(x, d, ntrans), dim, herm = 0, realin = !x->im, resized = 0;
   double *re, *im;
   OV *o;
   total = 1;
@@ -3805,6 +3906,7 @@ static OV *nm_fftn_core(const OV *x, int ntrans, const oc_idx *len, int inv) {
   for (dim = 0; dim < ntrans; dim++) {
     oc_idx L = d[dim], M = len && len[dim] >= 0 ? len[dim] : L, stride = 1, outer = 1, ntot;
     double *nre, *nim, *br, *bi;
+    if (M != L) resized = 1; /* C68: resizing breaks Hermitian symmetry */
     for (k = 0; k < dim; k++) stride *= d[k];
     for (k = dim + 1; k < nd; k++) outer *= d[k];
     ntot = stride * M * outer;
@@ -3836,7 +3938,7 @@ static OV *nm_fftn_core(const OV *x, int ntrans, const oc_idx *len, int inv) {
     d[dim] = M;
     total = ntot;
   }
-  if (inv && herm) {
+  if (inv && herm && !resized) {
     for (k = 0; k < total; k++) im[k] = 0;
   } else if (!inv && realin && total > 0) nm_hermitize(re, im, nd, d);
   o = nm_alloc_dims(x->cls == OC_SINGLE ? OC_SINGLE : OC_DOUBLE, nd, d);
@@ -4696,6 +4798,9 @@ OCB(spline) {
       a = ta;
     }
   }
+  /* Duplicate x values are NOT an error in Octave: they divide by zero
+   * in the coefficient computation, yielding non-finite coefs and NaN
+   * ppval results. Let that propagate. */
   nm_spline_coefs(x, n, a, m, complete, dfs, dfe, &br, &nb, &cf, &ordv);
   {
     oc_idx np = nb - 1;
@@ -5176,13 +5281,22 @@ OCB(interp2) {
           memcpy(o->re, r2, sizeof(double) * (size_t)(nyq * nxq));
           free(r2);
         }
+        /* C67: no early return -- build grid-shaped XI/YI so the
+         * extrapolation mask below applies to the spline result too. */
+        {
+          OV *gx = nm_dmat(nyq, nxq), *gy = nm_dmat(nyq, nxq);
+          for (j = 0; j < nxq; j++)
+            for (i = 0; i < nyq; i++) {
+              gx->re[i + j * nyq] = qx[j];
+              gy->re[i + j * nyq] = qy[i];
+            }
+          oc_unref(xi);
+          oc_unref(yi);
+          xi = gx;
+          yi = gy;
+        }
         free(qx); free(qy);
-        oc_unref(xi); oc_unref(yi);
-        free(xs); free(ys); free(Zd);
-        oc_unref(tmpXI); oc_unref(tmpYI);
-        out[0] = o;
-        return;
-      }
+      } else {
       /* cubic convolution */
       {
         oc_idx pr = zr + 3, pc = zc + 3;
@@ -5288,13 +5402,15 @@ OCB(interp2) {
           yi = gy;
         }
       }
+      } /* else: cubic convolution (C67) */
       zi = o->re;
       ni = oc_numel(o);
       xd = xi->re;
       yd = yi->re;
     }
-    /* extrapolation mask */
-    {
+    /* extrapolation mask: spline extrapolates by default in Octave;
+     * other methods yield NA outside unless EXTRAP is given */
+    if (have_extrap || method != 4) {
       double ev = have_extrap ? extrap : nm_na();
       for (k = 0; k < ni; k++) {
         double xv = xd[k], yv = yd[k];
@@ -6702,6 +6818,13 @@ OCB(gradient) {
         for (t = 0; t + 1 < L; t++) dd[t] = arg->re[0] * 1.0;
       } else {
         if (nsp == 1 && q > 0) {
+          /* C71: a single vector spacing applies to the first output
+           * only (Octave sets d{2} and leaves the rest unset, so a
+           * second output errors there); it is not a unit spacing. */
+          if (!nm_isvec(m)) {
+            free(dd);
+            oc_error("gradient: vector spacing applies to the first dimension only; specify a spacing value for each dimension");
+          }
           for (t = 0; t + 1 < L; t++) dd[t] = 1;
         } else {
           if (oc_numel(arg) != L) {
@@ -6880,9 +7003,15 @@ static OV *nm_quantile_impl(const char *fn, OV *x, double *p, oc_idx np, int hav
   nm_req_real_num(x, fn);
   nd = nm_shape(x, d, 2);
   if (!have_dim) dim = nm_defdim(d, nd);
-  else {
-    if (!(dimv == floor(dimv) && dimv > 0)) oc_error("quantile: DIM must be a positive integer");
-    dim = (int)dimv - 1;
+  else if (dimv > OC_MAXDIMS) {
+    /* trailing singleton dimension: each fiber is the element itself;
+     * with a single probability the result equals X (as double) */
+    if (!(dimv >= 1 && dimv == floor(dimv))) oc_error("%s: DIM must be a positive integer", fn);
+    if (np != 1) oc_error("%s: DIM too large", fn);
+    o = oc_convert(x, OC_DOUBLE);
+    return o;
+  } else {
+    dim = (int)nm_dim_check(dimv, fn);
     if (dim >= nd) {
       for (k = nd; k <= dim; k++) d[k] = 1;
       nd = dim + 1;
@@ -7673,6 +7802,8 @@ static void nm_integrate_adaptive(int order, NmOdeFn *F, const double *tspan, in
       for (i = 0; i < oc_numel(nonneg); i++) {
         oc_idx q = (oc_idx)nonneg->re[i] - 1;
         if (q >= 0 && q < n) {
+          /* Octave reflects NonNegative components with abs() after
+           * each step (verified against the oracle; not a clamp). */
           x_new[q] = fabs(x_new[q]);
           x_est[q] = fabs(x_est[q]);
         }
@@ -7770,6 +7901,14 @@ static void nm_ode_common_args(const char *solver, int nin, OV **in, OV **fh, co
   if (tr->cls > OC_UINT64 || !(nm_isvec(tr)) || tr->cls == OC_CHAR) oc_error_id("Octave:invalid-input-arg", "%s: TRANGE must be a numeric vector", solver);
   if (oc_numel(tr) < 2) oc_error_id("Octave:invalid-input-arg", "%s: TRANGE must contain at least 2 elements", solver);
   if (tr->re[1] == tr->re[0]) oc_error_id("Octave:invalid-input-arg", "%s: invalid time span, TRANGE(1) == TRANGE(2)", solver);
+  /* C80: tspan must be monotonic (the fixed-times interpolation loop
+   * assumes it); only the 2-element case was checked before. */
+  {
+    double dir = tr->re[oc_numel(tr) - 1] > tr->re[0] ? 1 : -1;
+    for (i = 1; i < oc_numel(tr); i++)
+      if (dir * tr->re[i] <= dir * tr->re[i - 1])
+        oc_error_id("Octave:invalid-input-arg", "%s: TRANGE must be monotonic", solver);
+  }
   if (init->cls > OC_UINT64 || init->cls == OC_CHAR || !(nm_isvec(init) || oc_numel(init) == 1)) oc_error_id("Octave:invalid-input-arg", "%s: INIT must be a numeric vector", solver);
   *fh = nm_fn_arg(in[0], solver);
   *nt = (int)oc_numel(tr);
@@ -7850,6 +7989,8 @@ static void nm_ode_rk_builtin(const char *solver, int order, int refine_default,
     F.mass_fh = v;
     F.mass_state = !(nm_ofield(opts, "MStateDependence") && oc_str_ieq(nm_ofield(opts, "MStateDependence"), "none"));
   }
+  /* A constant Mass matrix is silently ignored by Octave's ode23/ode45
+   * (only a mass function handle is honoured); match the oracle. */
   if ((v = nm_ofield(opts, "NonNegative")) != NULL && !nm_ofield(opts, "Mass")) nonneg = v;
   if (nout == 0) oc_error("%s: plotting is not available; call with output arguments", solver);
   nm_integrate_adaptive(order, &F, tspan, nt, y0, atol, nat, rtol, dt0, have_dt0, hmax, refine, normcontrol, nonneg, &R);
@@ -8114,7 +8255,9 @@ OCB(ode15s) {
   if ((v = nm_ofield(opts, "InitialStep")) != NULL) h0 = fabs(oc_to_double(v, "ode15s"));
   if ((v = nm_ofield(opts, "Mass")) != NULL && v->cls == OC_FUNC) {
     F.mass_fh = v;
-    F.mass_state = 0;
+    /* C74: derive mass_state from MStateDependence exactly as the
+     * ode23/ode45 path does, so M(t, y) is called with (t, y). */
+    F.mass_state = !(nm_ofield(opts, "MStateDependence") && oc_str_ieq(nm_ofield(opts, "MStateDependence"), "none"));
   } else if (v != NULL && v->cls <= OC_UINT64 && oc_numel(v) == n * n) {
     OV *mv = v;
     (void)mv;
@@ -8913,8 +9056,8 @@ static oc_idx nm_uf_find(oc_idx *par, oc_idx x) {
 OCB(__octc_bwlabeln__) {
   OV *bw = in[0], *L;
   oc_idx dims[OC_MAXDIMS], st[OC_MAXDIMS], n, i, k, nlab = 0;
-  oc_idx *par, *lab, nbo[1024];
-  int nd, nn = 0, deltas[1024][OC_MAXDIMS];
+  oc_idx *par, *lab, *nbo = NULL;
+  int nd, nn = 0, (*deltas)[OC_MAXDIMS] = NULL;
   OC_BI_PROLOGUE;
   nd = oc_get_dims(bw, dims);
   n = oc_numel(bw);
@@ -8928,6 +9071,14 @@ OCB(__octc_bwlabeln__) {
     else if (mask) conn = (int)oc_to_double(mask, "bwlabeln");
     if (nd > 9) oc_error("bwlabeln: too many dimensions");
     for (k = 0; k < nd; k++) tot *= 3;
+    /* C66: the number of earlier neighbours is (3^nd - 1)/2 (1093 for
+     * nd=7, 9841 for nd=9); the old fixed 1024-entry tables overflowed.
+     * Allocate for the worst case. */
+    {
+      oc_idx maxnn = (tot - 1) / 2;
+      deltas = (int (*)[OC_MAXDIMS])oc_malloc(sizeof(int[OC_MAXDIMS]) * (size_t)(maxnn ? maxnn : 1));
+      nbo = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(maxnn ? maxnn : 1));
+    }
     for (e = 0; e < tot; e++) {
       int d[OC_MAXDIMS], nz = 0, before = 0;
       oc_idx rem = e;
@@ -8985,6 +9136,8 @@ OCB(__octc_bwlabeln__) {
       }
     }
   }
+  free(deltas);
+  free(nbo);
   L = oc_alloc_nd(OC_DOUBLE, nd, dims);
   for (i = 0; i < n; i++) {
     oc_idx r;
