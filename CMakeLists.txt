@@ -9,6 +9,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(OCTC_STATIC "Link octc statically (monolithic, portable binary)" ON)
+set(OCTC_EMBED_TOOLCHAIN_PAYLOAD "" CACHE FILEPATH "Optional OCTCTC01 payload file to embed as a Mach-O section on macOS")
 
 set(RT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
 file(GLOB RT_GUI_SOURCES CONFIGURE_DEPENDS ${RT_DIR}/gui/*.c ${RT_DIR}/gui/*.h ${RT_DIR}/gui/*.def ${RT_DIR}/gui/*.inc)
@@ -37,7 +38,7 @@ add_custom_command(
   DEPENDS ${STD_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
   COMMENT "Embedding the octc .m library")
 
-add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/codegen.cpp ${EMBED_INC} ${STD_INC})
+add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/codegen.cpp src/toolchain_bundle.cpp ${EMBED_INC} ${STD_INC})
 target_include_directories(octc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen src)
 if(WIN32)
   target_compile_definitions(octc PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -54,6 +55,9 @@ else()
   if(OCTC_STATIC AND NOT APPLE AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     target_link_options(octc PRIVATE -static)  # Linux (musl/glibc) and MinGW
   endif()
+endif()
+if(APPLE AND OCTC_EMBED_TOOLCHAIN_PAYLOAD)
+  target_link_options(octc PRIVATE "LINKER:-sectcreate,__DATA,__octc_tc,${OCTC_EMBED_TOOLCHAIN_PAYLOAD}")
 endif()
 
 install(TARGETS octc RUNTIME DESTINATION bin)

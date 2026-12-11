@@ -29,10 +29,11 @@ octc targets                      # list cross-compilation targets
 octc doctor                       # show which C toolchains octc can drive
 ```
 
-`octc` drives an existing C toolchain for the last step. Native builds work with **clang, gcc
-or MSVC**; cross-compilation uses **[Zig](https://ziglang.org/download)** (a single ~50 MB
-download that bundles clang, lld and libc for every target). Without any toolchain you can
-still `emit-c` and compile the file elsewhere.
+Release binaries of `octc` are **standalone monolithic executables** that embed a pruned C11
+backend, so `octc build` (including cross-compilation via `--target`) works out of the box with
+no external C compiler installed. You can also override the backend with `--cc` (`clang`, `gcc`,
+`cl`, `zig`, or `bundled`), or build `octc` from source without an embedded backend and drive any
+installed C compiler (or `emit-c` and compile the generated C11 file elsewhere).
 
 ### Options
 
@@ -42,7 +43,7 @@ still `emit-c` and compile the file elsewhere.
 | `-t, --target <t>` | cross-compile: a name from `octc targets`, any Zig triple, or `all` (repeatable) |
 | `-O0 … -O3, -Os` | optimization of the generated code (default `-O2`) |
 | `-I <dir>` | add a directory to the function search path (also `OCTC_PATH`) |
-| `--cc <compiler>` | `zig`, `clang`, `gcc`, `cc`, `cl` or a path (also `OCTC_CC`) |
+| `--cc <compiler>` | `bundled`, `zig`, `clang`, `gcc`, `cc`, `cl` or a path (also `OCTC_CC`) |
 | `--cpu native` | tune for the build machine (default: portable baseline ISA) |
 | `--dynamic` | link the C runtime dynamically (default: static, monolithic) |
 | `-g`, `--no-strip`, `--line` | debug info, keep symbols, `#line` mapping back to `.m` |
@@ -218,9 +219,10 @@ Any C++17 compiler works (GCC, Clang, MSVC). The C runtime in `runtime/` is amal
 embedded into the compiler at build time (`cmake/embed_runtime.cmake`), so `octc` is a single
 self-contained file. `scripts/build-octc-zig.sh <triple> <out>` cross-compiles `octc` itself.
 
-Releases (`.github/workflows/release.yml`, on `v*` tags) publish monolithic `octc` binaries for
-linux-x64, linux-arm64, linux-armv7, linux-riscv64, windows-x64, windows-arm64 and a macOS
-universal binary, each verified by running the conformance suite on real hardware.
+Releases (`.github/workflows/release.yml`, on `v*` tags) publish bare, zero-dependency
+monolithic `octc` executables (no archive wrappers, embedded C11 backend) for `linux-x64`,
+`linux-arm64`, `linux-armv7`, `linux-riscv64`, `windows-x64`, `windows-arm64`, `macos-arm64`,
+and `macos-x64`, each verified under an empty `PATH` on real hardware (or QEMU).
 
 ## Layout
 

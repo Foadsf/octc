@@ -22,6 +22,7 @@
 #include <sstream>
 
 #include "octc.hpp"
+#include "toolchain_bundle.hpp"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -351,24 +352,67 @@ static Toolchain classify(const std::string &exe) {
   return t;
 }
 
+static fs::path cacheDir(const Options &o);
+
+static void ensureZigCacheEnv(const fs::path &cacheRoot) {
+  fs::path zc = cacheRoot.empty() ? (fs::temp_directory_path() / "octc-zig-cache") : (cacheRoot / "zig-cache");
+  std::error_code ec;
+  fs::create_directories(zc, ec);
+  std::string s = zc.string();
+#ifdef _WIN32
+  if (!std::getenv("ZIG_GLOBAL_CACHE_DIR")) _putenv_s("ZIG_GLOBAL_CACHE_DIR", s.c_str());
+  if (!std::getenv("ZIG_LOCAL_CACHE_DIR")) _putenv_s("ZIG_LOCAL_CACHE_DIR", s.c_str());
+#else
+  if (!std::getenv("ZIG_GLOBAL_CACHE_DIR")) setenv("ZIG_GLOBAL_CACHE_DIR", s.c_str(), 0);
+  if (!std::getenv("ZIG_LOCAL_CACHE_DIR")) setenv("ZIG_LOCAL_CACHE_DIR", s.c_str(), 0);
+#endif
+}
+
 static Toolchain findToolchain(const Options &o, bool cross) {
   std::vector<std::string> cands;
+  bool wantBundled = false;
   if (!o.cc.empty()) {
     std::string c = o.cc;
     std::string lc = c;
     std::transform(lc.begin(), lc.end(), lc.begin(), ::tolower);
-    if (lc == "msvc") c = "cl";  // toolchain kind accepted as a compiler name
-    cands.push_back(c);
-  } else {
-    if (const char *e = std::getenv("OCTC_CC")) cands.push_back(e);
-    if (cross) cands.push_back("zig");
-    else {
-#ifdef _WIN32
-      cands.insert(cands.end(), {"zig", "clang", "gcc", "cl"});  // `cc` is rarely a C compiler on Windows
-#else
-      cands.insert(cands.end(), {"zig", "clang", "gcc", "cc"});
-#endif
+    if (lc == "bundled" || lc == "embedded") {
+      wantBundled = true;
+    } else {
+      if (lc == "msvc") c = "cl";  // toolchain kind accepted as a compiler name
+      cands.push_back(c);
     }
+  } else {
+    if (const char *e = std::getenv("OCTC_CC")) {
+      std::string es = e, les = es;
+      std::transform(les.begin(), les.end(), les.begin(), ::tolower);
+      if (les == "bundled" || les == "embedded") wantBundled = true;
+      else cands.push_back(es);
+    }
+    if (cands.empty() && !wantBundled && hasEmbeddedToolchain()) {
+      wantBundled = true;
+    }
+    if (!wantBundled) {
+      if (cross) cands.push_back("zig");
+      else {
+#ifdef _WIN32
+        cands.insert(cands.end(), {"zig", "clang", "gcc", "cl"});  // `cc` is rarely a C compiler on Windows
+#else
+        cands.insert(cands.end(), {"zig", "clang", "gcc", "cc"});
+#endif
+      }
+    }
+  }
+  if (wantBundled) {
+    fs::path cr = cacheDir(o);
+    std::string bundled = ensureEmbeddedToolchain(cr, o.quiet, gVerbose);
+    if (!bundled.empty()) {
+      ensureZigCacheEnv(cr);
+      Toolchain t;
+      t.kind = "zig";
+      t.exe = bundled;
+      return t;
+    }
+    if (!o.cc.empty()) throw std::runtime_error("this octc build does not contain an embedded C11 toolchain");
   }
   for (auto &c : cands) {
     std::string p = findExe(c);
@@ -591,8 +635,10 @@ static fs::path runtimeObject(const Toolchain &tc, const Options &o, const std::
 }
 
 static int cmdDoctor() {
-  std::cout << "octc " OCTC_VERSION " on " << hostOS() << "\n\nC toolchains on PATH:\n";
-  bool any = false, zig = false;
+  std::cout << "octc " OCTC_VERSION " on " << hostOS() << "\n\nC toolchains:\n";
+  bool bundled = hasEmbeddedToolchain();
+  bool any = bundled, zig = bundled;
+  std::cout << "  bundled  " << (bundled ? "embedded C11 backend (self-contained)" : "-") << "\n";
   for (const char *c : {"zig", "clang", "gcc", "cc", "cl"}) {
     std::string p = findExe(c);
     std::cout << "  " << c << std::string(8 - std::strlen(c), ' ') << (p.empty() ? "-" : p) << "\n";
@@ -601,7 +647,10 @@ static int cmdDoctor() {
   }
   if (const char *e = std::getenv("OCTC_CC")) std::cout << "  OCTC_CC=" << e << "\n";
   std::cout << "\n";
-  if (zig) std::cout << "Zig found: native builds and cross-compilation to every target are available.\n";
+  if (bundled)
+    std::cout << "Bundled C11 backend embedded: native builds and cross-compilation work with zero external compilers.\n";
+  else if (zig)
+    std::cout << "Zig found: native builds and cross-compilation to every target are available.\n";
   else if (any)
     std::cout << "Native builds are available. Install Zig (https://ziglang.org/download) to cross-compile\n"
                  "to other operating systems and architectures.\n";
