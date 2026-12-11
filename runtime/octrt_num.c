@@ -2734,7 +2734,10 @@ static int nm_h_sum(int nin, OV **in, int nout, OV **out) {
    * the dense handler. */
   for (k = 1; k < nin; k++) {
     if (in[k]->cls == OC_CHAR) {
-      if (oc_str_ieq(in[k], "native")) { /* same class as input */ }
+      if (oc_str_ieq(in[k], "all")) all = 1;
+      else if (oc_str_ieq(in[k], "omitnan")) omitnan = 1;
+      else if (oc_str_ieq(in[k], "includenan")) omitnan = 0;
+      else if (oc_str_ieq(in[k], "native")) { /* same class as input */ }
       else return 0;
     } else if (k == 1) {
       double d = oc_to_double(in[k], "sum");
@@ -2750,7 +2753,15 @@ static int nm_h_sum(int nin, OV **in, int nout, OV **out) {
       if (omitnan && v != v) continue;
       tot += v;
     }
-    out[0] = oc_scalar(tot);
+    /* Octave 11: sum(sparse, 'all') stays sparse (1x1). */
+    t = nm_sp_alloc(1, tot != 0 ? 1 : 0);
+    if (tot != 0) {
+      t->ri[0] = 0;
+      t->x[0] = tot;
+      t->cp[1] = 1;
+      t->nnz = 1;
+    }
+    out[0] = nm_sp_wrap(OC_DOUBLE, 1, 1, t);
     return 1;
   }
   if (dim == 0) dim = x->r == 1 ? 2 : 1;
@@ -2892,7 +2903,8 @@ static int nm_h_diag(int nin, OV **in, int nout, OV **out) {
   if (nin > 2) return 0;
   if (nin == 2) {
     double kv = oc_to_double(in[1], "diag");
-    kd = (oc_idx)kv; /* Octave truncates a non-integer K for diag */
+    if (kv != floor(kv)) oc_error("diag: invalid argument K");
+    kd = (oc_idx)kv;
   }
   if (x->r == 1 || x->c == 1) {
     /* vector -> matrix */

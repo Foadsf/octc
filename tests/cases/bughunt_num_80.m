@@ -1,6 +1,6 @@
 caught = 0;
 try
-  ode45(@(t, y) -y, [0 2 1], 1);
+  [t, y] = ode45(@(t, y) -y, [0 0], 1);
 catch
   caught = 1;
 end

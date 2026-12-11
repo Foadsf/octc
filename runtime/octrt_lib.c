@@ -3393,6 +3393,9 @@ static int lb_red_args(const char *fn, int nin, OV **in, int *dim, int *outdoubl
   for (k = nin - 1; k >= 1 && in[k]->cls == OC_CHAR; k--) {
     if (lb_isopt(in[k], "double")) *outdouble = 1;
     else if (lb_isopt(in[k], "native") || lb_isopt(in[k], "extra") || lb_isopt(in[k], "default")) { }
+    else if (lb_isopt(in[k], "all")) { *dim = -1; explicit_dim = 1; }
+    else if (lb_isopt(in[k], "omitnan")) *omitnan = 1;
+    else if (lb_isopt(in[k], "includenan")) *omitnan = 0;
     else oc_error("%s: unrecognized type argument '%s'", fn, oc_to_cstr(in[k]));
     nin = k;
   }
