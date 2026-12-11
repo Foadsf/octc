@@ -1,0 +1,9 @@
+contains: 0 1 1
+medfilt2: 0 2 7
+medfilt2_omitnan: 6
+hann: 0.0000 1.0000 0.0000 | 0.0000 1.0000
+lsqnonlin: 1.5000 2.0000 0.8000 ok=1
+ksdensity: 1 1
+scatteredInterpolant: 1 1
+xlsx_table: 2 1 2 2.5 5.0
+tf_mimo: 1 1

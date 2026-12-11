@@ -6611,17 +6611,102 @@ static int lb_eig_real(const double *A, oc_idx n, double *wr, double *wi, double
 }
 
 OCB(eig) {
-  OV *a;
+  OV *a, *b = NULL;
   oc_idx n, i, j;
   double *wr, *wi, *V;
-  int sym, anyc = 0;
+  int sym, anyc = 0, skip_norm = 0;
   OC_BI_PROLOGUE;
   oc_nargchk("eig", nin, 1, 3);
   a = in[0];
   lb_req_num(a, "eig");
-  if (nin > 1 && !(in[1]->cls == OC_CHAR)) oc_error("eig: the generalized eigenvalue problem is not supported");
+  if (nin > 1 && in[1]->cls != OC_CHAR) {
+    b = in[1];
+    lb_req_num(b, "eig");
+  }
   if (a->r != a->c) oc_error("eig: argument must be a square matrix");
+  if (b && (b->r != b->c || b->r != a->r))
+    oc_error("eig: A and B must be square matrices of the same size");
   n = a->r;
+  if (b) {
+    int symA = 1, symB = 1, spd = 0;
+    if (a->im || b->im) oc_error("eig: complex generalized eigenvalue problem is not supported");
+    for (i = 0; i < n * n; i++)
+      if (!isfinite(a->re[i]) || !isfinite(b->re[i]))
+        oc_error("eig: input matrix must not contain Inf or NaN values");
+    wr = (double *)oc_calloc((size_t)(n > 0 ? n : 1), sizeof(double));
+    wi = (double *)oc_calloc((size_t)(n > 0 ? n : 1), sizeof(double));
+    V = (double *)oc_calloc((size_t)(n * n > 0 ? n * n : 1), sizeof(double));
+    if (n > 0) {
+      for (j = 0; j < n && (symA || symB); j++) {
+        for (i = j + 1; i < n; i++) {
+          if (a->re[i + j * n] != a->re[j + i * n]) symA = 0;
+          if (b->re[i + j * n] != b->re[j + i * n]) symB = 0;
+        }
+      }
+      if (symA && symB) {
+        double *L = (double *)oc_calloc((size_t)(n * n), sizeof(double));
+        spd = 1;
+        for (j = 0; j < n && spd; j++) {
+          double s = b->re[j + j * n];
+          oc_idx k;
+          for (k = 0; k < j; k++) s -= L[j + k * n] * L[j + k * n];
+          if (s <= 0.0 || !isfinite(s)) { spd = 0; break; }
+          L[j + j * n] = sqrt(s);
+          for (i = j + 1; i < n; i++) {
+            double t = b->re[i + j * n];
+            for (k = 0; k < j; k++) t -= L[i + k * n] * L[j + k * n];
+            L[i + j * n] = t / L[j + j * n];
+          }
+        }
+        if (spd) {
+          /* Standard reduction: B = L*L', C = L\A/L' (symmetric), V = L'\U => V'*B*V = I */
+          double *Y = (double *)oc_malloc(sizeof(double) * (size_t)(n * n));
+          double *YT = (double *)oc_malloc(sizeof(double) * (size_t)(n * n));
+          double *C = (double *)oc_malloc(sizeof(double) * (size_t)(n * n));
+          memcpy(Y, a->re, sizeof(double) * (size_t)(n * n));
+          for (j = 0; j < n; j++) lb_trsv(L, n, 0, 0, 0, Y + j * n);
+          for (j = 0; j < n; j++)
+            for (i = 0; i < n; i++) YT[i + j * n] = Y[j + i * n];
+          for (j = 0; j < n; j++) lb_trsv(L, n, 0, 0, 0, YT + j * n);
+          for (j = 0; j < n; j++)
+            for (i = 0; i < n; i++) C[i + j * n] = 0.5 * (YT[j + i * n] + YT[i + j * n]);
+          if (!lb_eig_real(C, n, wr, wi, V, &sym)) {
+            free(C); free(YT); free(Y); free(L); free(wr); free(wi); free(V);
+            oc_error("eig: QR iteration failed to converge");
+          }
+          for (j = 0; j < n; j++) lb_trsv(L, n, 0, 1, 0, V + j * n);
+          skip_norm = 1;
+          free(C);
+          free(YT);
+          free(Y);
+        }
+        free(L);
+      }
+      if (!spd) {
+        /* General nonsingular B: solve M = B\A and compute standard eig(M). */
+        double *LU = (double *)oc_malloc(sizeof(double) * (size_t)(n * n));
+        double *M = (double *)oc_malloc(sizeof(double) * (size_t)(n * n));
+        oc_idx *piv = (oc_idx *)oc_calloc((size_t)n, sizeof(oc_idx));
+        oc_idx info;
+        memcpy(LU, b->re, sizeof(double) * (size_t)(n * n));
+        info = oc_lu_getrf(LU, n, piv);
+        if (info != 0) {
+          free(piv); free(M); free(LU); free(wr); free(wi); free(V);
+          oc_error("eig: singular B matrix in generalized eigenvalue problem is not supported");
+        }
+        memcpy(M, a->re, sizeof(double) * (size_t)(n * n));
+        for (j = 0; j < n; j++) oc_lu_getrs(LU, n, piv, M + j * n);
+        if (!lb_eig_real(M, n, wr, wi, V, &sym)) {
+          free(piv); free(M); free(LU); free(wr); free(wi); free(V);
+          oc_error("eig: QR iteration failed to converge");
+        }
+        free(piv);
+        free(M);
+        free(LU);
+      }
+    }
+    goto eig_pack_real;
+  }
   if (a->im) {
     /* Complex matrices: analytic eigenvalues/vectors for 1x1 and 2x2 only;
      * larger complex matrices still need a complex eigensolver. */
@@ -6692,42 +6777,46 @@ OCB(eig) {
   wi = (double *)oc_calloc((size_t)(n > 0 ? n : 1), sizeof(double));
   V = (double *)oc_calloc((size_t)(n * n > 0 ? n * n : 1), sizeof(double));
   if (n > 0 && !lb_eig_real(a->re, n, wr, wi, V, &sym)) oc_error("eig: QR iteration failed to converge");
+eig_pack_real:
   for (i = 0; i < n; i++) if (wi[i] != 0) anyc = 1;
   if (nout <= 1) {
-    OV *o = anyc ? oc_alloc_cplx((oc_class)lb_lacls(a, NULL), n, 1) : oc_alloc((oc_class)lb_lacls(a, NULL), n, 1);
+    OV *o = anyc ? oc_alloc_cplx((oc_class)lb_lacls(a, b), n, 1) : oc_alloc((oc_class)lb_lacls(a, b), n, 1);
     for (i = 0; i < n; i++) { o->re[i] = wr[i]; if (anyc) o->im[i] = wi[i]; }
     lb_fixcls(o);
     out[0] = o;
   } else {
-    OV *Vo = anyc ? oc_alloc_cplx((oc_class)lb_lacls(a, NULL), n, n) : oc_alloc((oc_class)lb_lacls(a, NULL), n, n);
-    OV *D = anyc ? oc_alloc_cplx((oc_class)lb_lacls(a, NULL), n, n) : oc_alloc((oc_class)lb_lacls(a, NULL), n, n);
+    OV *Vo = anyc ? oc_alloc_cplx((oc_class)lb_lacls(a, b), n, n) : oc_alloc((oc_class)lb_lacls(a, b), n, n);
+    OV *D = anyc ? oc_alloc_cplx((oc_class)lb_lacls(a, b), n, n) : oc_alloc((oc_class)lb_lacls(a, b), n, n);
     for (j = 0; j < n; j++) {
       D->re[j + j * n] = wr[j];
       if (anyc) D->im[j + j * n] = wi[j];
       if (wi[j] == 0) {
-        double nr = 0;
-        for (i = 0; i < n; i++) nr += V[i + j * n] * V[i + j * n];
-        nr = sqrt(nr);
-        if (nr == 0) nr = 1;
+        double nr = 1.0;
+        if (!skip_norm) {
+          nr = 0;
+          for (i = 0; i < n; i++) nr += V[i + j * n] * V[i + j * n];
+          nr = sqrt(nr);
+          if (nr == 0) nr = 1;
+        }
         for (i = 0; i < n; i++) Vo->re[i + j * n] = V[i + j * n] / nr;
       } else if (wi[j] > 0 && j + 1 < n) {
-        /* pair: hqr2 leaves (Re, Im) of the eigenvector of wr - i*wi in columns
-         * j, j+1; so wr + i*wi (wi > 0) has v = V(:,j) - i V(:,j+1). */
+        /* pair: hqr2 leaves (Re, Im) of the eigenvector of wr + i*wi in columns
+         * j, j+1; so wr + i*wi (wi > 0) has v = V(:,j) + i V(:,j+1). */
         double nr = 0, best = -1, br = 1, bi = 0, mag;
         oc_idx bk = 0;
         for (i = 0; i < n; i++) {
-          double vr = V[i + j * n], vi = -V[i + (j + 1) * n], m2 = vr * vr + vi * vi;
+          double vr = V[i + j * n], vi = V[i + (j + 1) * n], m2 = vr * vr + vi * vi;
           nr += m2;
           if (m2 > best) { best = m2; bk = i; }
         }
         nr = sqrt(nr);
         br = V[bk + j * n];
-        bi = -V[bk + (j + 1) * n];
+        bi = V[bk + (j + 1) * n];
         mag = hypot(br, bi);
         if (mag == 0) mag = 1;
         /* scale by conj(phase)/nr so the largest component is real */
         for (i = 0; i < n; i++) {
-          double vr = V[i + j * n], vi = -V[i + (j + 1) * n];
+          double vr = V[i + j * n], vi = V[i + (j + 1) * n];
           double cr = br / mag, ci = -bi / mag;
           double rr = (vr * cr - vi * ci) / nr, ii = (vr * ci + vi * cr) / nr;
           Vo->re[i + j * n] = rr;

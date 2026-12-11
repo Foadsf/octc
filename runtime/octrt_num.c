@@ -9151,3 +9151,121 @@ OCB(__octc_bwlabeln__) {
   out[0] = L;
   if (nout > 1) out[1] = oc_scalar((double)nlab);
 }
+
+static int nm_dbl_cmp(const void *a, const void *b) {
+  double x = *(const double *)a, y = *(const double *)b;
+  if (x < y) return -1;
+  if (x > y) return 1;
+  return 0;
+}
+
+static oc_idx nm_sym_idx(oc_idx i, oc_idx n) {
+  if (n <= 1) return 0;
+  while (i < 0 || i >= n) {
+    if (i < 0) i = -i - 1;
+    if (i >= n) i = 2 * n - 1 - i;
+  }
+  return i;
+}
+
+OCB(medfilt2) {
+  OV *a, *res;
+  oc_idx R, C, m = 3, n = 3, hr0, hr1, hc0, hc1, r, c, dr, dc;
+  int pad = 0; /* 0=zeros, 1=symmetric, 2=ones, 3=nan/omitnan */
+  int omitnan = 0;
+  double *buf;
+  size_t wcap;
+  OC_BI_PROLOGUE;
+  oc_nargchk("medfilt2", nin, 1, 4);
+  a = in[0];
+  if (a->cls > OC_UINT64) oc_error("medfilt2: A must be a numeric or logical 2-D matrix");
+  if (oc_ndims(a) > 2) oc_error("medfilt2: A must be 2-D");
+  for (r = 1; r < nin; r++) {
+    if (in[r]->cls == OC_CHAR) {
+      char *s = oc_to_cstr(in[r]);
+      if (!strcmp(s, "symmetric")) pad = 1;
+      else if (!strcmp(s, "zeros") || !strcmp(s, "zero")) pad = 0;
+      else if (!strcmp(s, "ones")) pad = 2;
+      else if (!strcmp(s, "indexed")) pad = (a->cls == OC_DOUBLE || a->cls == OC_SINGLE) ? 2 : 0;
+      else if (!strcmp(s, "omitnan")) omitnan = 1;
+      else if (!strcmp(s, "nan")) pad = 3;
+      free(s);
+    } else if (in[r]->cls <= OC_UINT64) {
+      oc_idx nel = oc_numel(in[r]);
+      if (nel == 1) {
+        m = n = (oc_idx)in[r]->re[0];
+      } else if (nel == 2) {
+        m = (oc_idx)in[r]->re[0];
+        n = (oc_idx)in[r]->re[1];
+      } else {
+        m = in[r]->r;
+        n = in[r]->c;
+      }
+      if (m < 1 || n < 1) oc_error("medfilt2: window dimensions must be positive");
+    }
+  }
+  R = a->r;
+  C = a->c;
+  res = oc_alloc(a->cls, R, C);
+  if (R == 0 || C == 0) {
+    out[0] = res;
+    return;
+  }
+  /* Window offsets: -floor((m-1)/2) .. floor(m/2) match GNU Octave image medfilt2 */
+  hr0 = (m - 1) / 2;
+  hr1 = m - 1 - hr0;
+  hc0 = (n - 1) / 2;
+  hc1 = n - 1 - hc0;
+  wcap = (size_t)(m * n);
+  buf = (double *)oc_malloc(sizeof(double) * (wcap > 0 ? wcap : 1));
+  for (c = 0; c < C; c++) {
+    for (r = 0; r < R; r++) {
+      size_t cnt = 0;
+      int has_nan = 0;
+      for (dc = -hc0; dc <= hc1; dc++) {
+        oc_idx cc = c + dc;
+        int oob_c = (cc < 0 || cc >= C);
+        if (oob_c && pad == 1) { cc = nm_sym_idx(cc, C); oob_c = 0; }
+        for (dr = -hr0; dr <= hr1; dr++) {
+          oc_idx rr = r + dr;
+          int oob = oob_c || (rr < 0 || rr >= R);
+          double val;
+          if (oob && pad == 1) { rr = nm_sym_idx(rr, R); oob = 0; }
+          if (oob) {
+            if (pad == 2) val = 1.0;
+            else if (pad == 3) val = NAN;
+            else val = 0.0;
+          } else {
+            val = a->re[rr + cc * R];
+          }
+          if (isnan(val)) {
+            if (omitnan) continue;
+            has_nan = 1;
+            break;
+          }
+          buf[cnt++] = val;
+        }
+        if (has_nan) break;
+      }
+      if (has_nan || cnt == 0) {
+        res->re[r + c * R] = NAN;
+      } else {
+        if (cnt <= 49) {
+          size_t i, j;
+          for (i = 1; i < cnt; i++) {
+            double key = buf[i];
+            j = i;
+            while (j > 0 && buf[j - 1] > key) { buf[j] = buf[j - 1]; j--; }
+            buf[j] = key;
+          }
+        } else {
+          qsort(buf, cnt, sizeof(double), nm_dbl_cmp);
+        }
+        double mv = (cnt & 1u) ? buf[cnt / 2] : 0.5 * (buf[cnt / 2 - 1] + buf[cnt / 2]);
+        res->re[r + c * R] = oc_isint_cls(a->cls) ? oc_saturate(a->cls, mv) : mv;
+      }
+    }
+  }
+  free(buf);
+  out[0] = res;
+}

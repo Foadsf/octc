@@ -943,15 +943,15 @@ struct Parser {
       }
       next();
       expectOp("=");
-      if (!is(T::Id)) fail("parse error: expected function name");
+      if (!is(T::Id) && !isKw("end")) fail("parse error: expected function name");
       f->name = next().text;
     } else {
-      if (!is(T::Id)) fail("parse error: expected function name");
+      if (!is(T::Id) && !isKw("end")) fail("parse error: expected function name");
       std::string first = next().text;
       if (isOp("=")) {
         next();
         f->outs.push_back(first);
-        if (!is(T::Id)) fail("parse error: expected function name");
+        if (!is(T::Id) && !isKw("end")) fail("parse error: expected function name");
         f->name = next().text;
       } else {
         f->name = first;

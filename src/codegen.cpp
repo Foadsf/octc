@@ -64,7 +64,7 @@ bool isBuiltin(const std::string &name) {
 // Names handled specially by the compiler (they need the caller's frame).
 static const std::set<std::string> kCompilerSpecial = {"clear", "clearvars", "narginchk", "nargoutchk", "nargin",
                                                         "nargout", "exist", "eval", "evalc", "isargout", "keyboard",
-                                                        "inputname", "evalin", "assignin", "who", "whos", "mfilename", "import",
+                                                        "evalin", "assignin", "who", "whos", "mfilename", "import",
                                                         "save", "load"};
 
 static std::string cstr(const std::string &s) {
@@ -771,6 +771,7 @@ struct Gen {
     std::error_code ec;
     if (const char *e = std::getenv("OCTC_FORGE_PATH")) {
       std::string s = e, cur;
+      if (s == "off" || s == "none" || s == "OFF" || s == "NONE") return;
 #ifdef _WIN32
       const char sep = ';';
 #else
@@ -812,6 +813,11 @@ struct Gen {
     scanForge();
     auto it = forgeIndex.find(name);
     if (it == forgeIndex.end()) {
+      static const std::set<std::string> kBuiltinPkgs = {"optim", "signal", "statistics", "control", "io"};
+      if (kBuiltinPkgs.count(name)) {
+        pkgOptFns[name];  // allow `pkg load <name>` at runtime using octc's embedded stdlib/runtime
+        return;
+      }
       gDiag.warn(file, 1, 1, "Forge package '" + name + "' is not installed (set OCTC_FORGE_PATH)");
       return;
     }
@@ -1442,6 +1448,20 @@ std::string FnGen::callFn(const std::string &fn, const std::string &name, const 
   std::string arr, cnt, ln;
   genArgsInto(args, "", arr, cnt, ln);
   std::string t = tmp();
+  bool pushNames = !args.empty() && ln.empty() && !fn.empty() && fn.rfind("oc_bi_", 0) != 0;
+  std::string an, pan, pnan;
+  if (pushNames) {
+    an = uniq("an");
+    pan = uniq("pan");
+    pnan = uniq("pnan");
+    std::string decl = "static const char *const " + an + "[" + std::to_string(args.size()) + "] = {";
+    for (size_t i = 0; i < args.size(); i++) {
+      std::string nm = (args[i] && args[i]->k == EK::Id && !args[i]->paren) ? args[i]->name : "";
+      decl += (i ? ", " : "") + cstr(nm);
+    }
+    sc("{ " + decl + "}; const char *const *" + pan + " = oc_cur_argnames; int " + pnan +
+       " = oc_cur_nargnames; oc_cur_argnames = " + an + "; oc_cur_nargnames = " + std::to_string(args.size()) + ";");
+  }
   if (fn.empty() && tb && line > 0)
     sc(t + " = oc_call_named_at(" + cstr(name) + ", " + cnt + ", " + arr + ", " + std::to_string(line) + ", " +
        std::to_string(col) + ");");
@@ -1449,6 +1469,8 @@ std::string FnGen::callFn(const std::string &fn, const std::string &name, const 
   else if (capsArg(fn) != "NULL")
     sc(t + " = oc_call1c(" + fn + ", " + capsArg(fn) + ", " + cstr(name) + ", " + cnt + ", " + arr + ");");
   else sc(t + " = oc_call1(" + fn + ", " + cstr(name) + ", " + cnt + ", " + arr + ");");
+  if (pushNames)
+    sc("oc_cur_argnames = " + pan + "; oc_cur_nargnames = " + pnan + "; }");
   if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
   (void)line;
   (void)col;
@@ -1553,7 +1575,7 @@ std::string FnGen::specialValue(const std::string &name, const std::vector<ExprP
     sc(t + " = oc_scalar(" + dbl(code) + ");");
     return t;
   }
-  if (name == "eval" || name == "evalin" || name == "assignin" || name == "inputname") {
+  if (name == "eval" || name == "evalin" || name == "assignin") {
     if (name == "eval") fail(e, "eval: only statements with a literal string argument can be compiled by octc");
     fail(e, name + ": dynamic workspace access is not supported by octc");
   }

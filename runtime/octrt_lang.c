@@ -384,6 +384,20 @@ OV *oc_obj_get(OV *obj, const char *name) {
       return o[0];
     }
   }
+  {
+    OMeth *sr = ol_find_meth(c, "subsref");
+    if (sr && strcmp(name, "subsref") != 0) {
+      OV *S = oc_struct_new(1, 1), *in2[2], *o[1] = {NULL};
+      oc_struct_set(S, 0, "type", oc_str("."));
+      oc_struct_set(S, 0, "subs", oc_str(name));
+      in2[0] = obj;
+      in2[1] = S;
+      sr->fn(NULL, 2, in2, 1, o);
+      oc_unref(S);
+      if (!o[0]) oc_error("value on right hand side of assignment undefined");
+      return o[0];
+    }
+  }
   oc_error("subsref: unknown method or property: %s", name);
 }
 
@@ -533,8 +547,36 @@ OV *oc_obj_unary(int op, OV *a) {
   return o[0];
 }
 
+int oc_obj_has_method(const OV *v, const char *name) {
+  if (!v || v->cls != OC_OBJECT) return 0;
+  return ol_find_meth(OBJ_CLASS(v), name) != NULL;
+}
+
+static OV *ol_call_subsref_idx(OV *x, const char *type, int n, OV **idx) {
+  OMeth *sr = ol_find_meth(OBJ_CLASS(x), "subsref");
+  OV *S, *subs, *in2[2], *o[1] = {NULL};
+  int i;
+  if (!sr) return NULL;
+  subs = oc_cell_new(1, n);
+  for (i = 0; i < n; i++) {
+    OV *el = (idx[i]->magic == 1) ? oc_str(":") : oc_ref(idx[i]);
+    oc_set(&subs->cell[i], el);
+  }
+  S = oc_struct_new(1, 1);
+  oc_struct_set(S, 0, "type", oc_str(type));
+  oc_struct_set(S, 0, "subs", subs);
+  in2[0] = x;
+  in2[1] = S;
+  sr->fn(NULL, 2, in2, 1, o);
+  oc_unref(S);
+  if (!o[0]) oc_error("value on right hand side of assignment undefined");
+  return o[0];
+}
+
 OV *oc_obj_index(OV *x, int n, OV **idx) {
   int i;
+  OV *sr_res = ol_call_subsref_idx(x, "()", n, idx);
+  if (sr_res) return sr_res;
   for (i = 0; i < n; i++) {
     double d;
     if (idx[i]->magic == 1) continue;
@@ -553,6 +595,66 @@ OV *oc_obj_index(OV *x, int n, OV **idx) {
     }
   }
   return oc_ref(x);
+}
+
+OV *oc_obj_brace(OV *x, int n, OV **idx) {
+  OV *sr_res = ol_call_subsref_idx(x, "{}", n, idx);
+  if (sr_res) return sr_res;
+  oc_error("%s cannot be indexed with {", OBJ_CLASS(x)->name);
+}
+
+OV *oc_obj_cat(const char *opname, int n, OV **v) {
+  int i;
+  for (i = 0; i < n; i++) {
+    if (v[i]->cls == OC_OBJECT) {
+      OMeth *m = ol_find_meth(OBJ_CLASS(v[i]), opname);
+      if (m) {
+        OV *o[1] = {NULL};
+        m->fn(NULL, n, v, 1, o);
+        if (!o[0]) oc_error("value on right hand side of assignment undefined");
+        return o[0];
+      }
+    }
+  }
+  oc_error("%s method not defined for object class", opname);
+}
+
+OV *oc_obj_end(OV *x, int k, int n) {
+  OClass *c = OBJ_CLASS(x);
+  OMeth *em = ol_find_meth(c, "end");
+  if (em) {
+    OV *in3[3], *o[1] = {NULL};
+    in3[0] = x;
+    in3[1] = oc_scalar((double)(k + 1));
+    in3[2] = oc_scalar((double)n);
+    em->fn(NULL, 3, in3, 1, o);
+    oc_unref(in3[1]);
+    oc_unref(in3[2]);
+    if (!o[0]) oc_error("end: no value returned");
+    return o[0];
+  }
+  {
+    OMeth *sm = ol_find_meth(c, "size");
+    if (sm) {
+      OV *in1[1], *o[1] = {NULL};
+      in1[0] = x;
+      sm->fn(NULL, 1, in1, 1, o);
+      if (o[0] && o[0]->cls <= OC_UINT64 && o[0]->re) {
+        oc_idx ns = oc_numel(o[0]);
+        double val = 1.0;
+        if (n == 1) {
+          oc_idx j;
+          for (j = 0; j < ns; j++) val *= o[0]->re[j];
+        } else if (k < ns) {
+          val = o[0]->re[k];
+        }
+        oc_unref(o[0]);
+        return oc_scalar(val);
+      }
+      oc_unref(o[0]);
+    }
+  }
+  return oc_scalar(1.0);
 }
 
 /* ---- display ------------------------------------------------------------ */

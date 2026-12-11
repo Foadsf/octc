@@ -636,6 +636,7 @@ static OV *op_struct_concat(int n, OV **v, int horiz) {
 }
 
 OV *oc_horzcat(int n, OV **v) {
+  { int k; for (k = 0; k < n; k++) if (v[k]->cls == OC_OBJECT && oc_obj_has_method(v[k], "horzcat")) return oc_obj_cat("horzcat", n, v); }
   { int k; for (k = 0; k < n; k++) if (v[k]->sp) return oc_sp_cat(2, n, v); }
   int i, cls, cplx, first = -1;
   oc_idx R = 0, C = 0, off;
@@ -695,6 +696,7 @@ OV *oc_horzcat(int n, OV **v) {
 }
 
 OV *oc_vertcat(int n, OV **v) {
+  { int k; for (k = 0; k < n; k++) if (v[k]->cls == OC_OBJECT && oc_obj_has_method(v[k], "vertcat")) return oc_obj_cat("vertcat", n, v); }
   { int k; for (k = 0; k < n; k++) if (v[k]->sp) return oc_sp_cat(1, n, v); }
   int i, cls, cplx, first = -1;
   oc_idx R = 0, C = 0, roff;
@@ -1183,6 +1185,11 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
 int oc_brace_list(OV *x, int n, OV **idx, OV ***out) {
   OV *sub;
   oc_idx k, m;
+  if (x->cls == OC_OBJECT) {
+    *out = (OV **)oc_malloc(sizeof(OV *));
+    (*out)[0] = oc_obj_brace(x, n, idx);
+    return 1;
+  }
   if (x->cls != OC_CELL) {
     if (x->cls == OC_FUNC) oc_error("'{' undefined for arguments of type 'function_handle'");
     if (x->cls == OC_STRUCT) oc_error("scalar struct cannot be indexed with {");
@@ -1296,6 +1303,7 @@ OV *oc_dynfield_name(OV *namev) {
 
 OV *oc_end(OV *x, int k, int n) {
   if (!x) return oc_scalar(0);
+  if (x->cls == OC_OBJECT) return oc_obj_end(x, k, n);
   if (x->cls == OC_FUNC) oc_error("'end': nonconformant arguments");
   if (n == 1) return oc_scalar((double)oc_numel(x));
   {

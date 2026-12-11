@@ -2956,3 +2956,66 @@ OCB(pkg) {
   free(verb);
 }
 OCB(beep) { OC_BI_PROLOGUE; }
+
+static int sx_contains_one(const char *hay, size_t hlen, const char *ned, size_t nlen, int icase) {
+  size_t i, j;
+  if (nlen == 0) return 1;
+  if (nlen > hlen) return 0;
+  for (i = 0; i + nlen <= hlen; i++) {
+    for (j = 0; j < nlen; j++) {
+      unsigned char a = (unsigned char)hay[i + j], b = (unsigned char)ned[j];
+      if (icase) { a = (unsigned char)tolower(a); b = (unsigned char)tolower(b); }
+      if (a != b) break;
+    }
+    if (j == nlen) return 1;
+  }
+  return 0;
+}
+
+static int sx_contains_pat(const OV *s, const OV *pat, int icase) {
+  char *hs;
+  size_t hlen;
+  int found = 0;
+  if (s->cls != OC_CHAR) return 0;
+  hs = oc_to_cstr(s);
+  hlen = strlen(hs);
+  if (pat->cls == OC_CHAR) {
+    char *ns = oc_to_cstr(pat);
+    found = sx_contains_one(hs, hlen, ns, strlen(ns), icase);
+    free(ns);
+  } else if (pat->cls == OC_CELL) {
+    oc_idx k, np = oc_numel(pat);
+    for (k = 0; k < np && !found; k++) {
+      if (pat->cell[k]->cls == OC_CHAR) {
+        char *ns = oc_to_cstr(pat->cell[k]);
+        found = sx_contains_one(hs, hlen, ns, strlen(ns), icase);
+        free(ns);
+      }
+    }
+  }
+  free(hs);
+  return found;
+}
+
+OCB(contains) {
+  int icase = 0;
+  int k;
+  OC_BI_PROLOGUE;
+  oc_nargchk("contains", nin, 2, 4);
+  for (k = 2; k + 1 < nin; k += 2) {
+    if (in[k]->cls == OC_CHAR && oc_str_ieq(in[k], "IgnoreCase")) {
+      icase = (in[k + 1]->cls <= OC_UINT64 && oc_numel(in[k + 1]) > 0 && in[k + 1]->re[0] != 0.0);
+    }
+  }
+  if (in[0]->cls == OC_CHAR) {
+    out[0] = oc_logical(sx_contains_pat(in[0], in[1], icase));
+  } else if (in[0]->cls == OC_CELL) {
+    oc_idx i, n = oc_numel(in[0]);
+    oc_idx d2[2] = {in[0]->r, in[0]->c};
+    OV *res = oc_alloc_nd(OC_LOGICAL, oc_ndims(in[0]), in[0]->dims ? in[0]->dims : d2);
+    for (i = 0; i < n; i++) res->re[i] = sx_contains_pat(in[0]->cell[i], in[1], icase) ? 1.0 : 0.0;
+    out[0] = res;
+  } else {
+    oc_error("contains: first argument must be a string or cell array of strings");
+  }
+}

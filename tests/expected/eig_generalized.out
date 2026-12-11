@@ -1,0 +1,10 @@
+spd_eigs: 0.485575 1.110914 3.336845
+spd_ok: 1 1
+spd2_eigs: 0.477412 1.500000 4.189255
+spd2_ok: 1 1
+gen_ok: 1
+gen_re: 1.13937 1.13937 1.72126
+poly_roots: 1.0 -6.0 11.0 -6.0
+poly_mat: 1.0 -5.0 6.0
+nextpow2: 0 0 1 2 2 3 3 4
+inputname: alpha|

@@ -3353,6 +3353,21 @@ OCB(format) {
   else if (oc_str_ieq(in[0], "short")) cr_prec = 5;
 }
 
+const char *const *oc_cur_argnames = NULL;
+int oc_cur_nargnames = 0;
+
+OCB(inputname) {
+  oc_idx k;
+  OC_BI_PROLOGUE;
+  oc_nargchk("inputname", nin, 1, 1);
+  if (in[0]->cls > OC_UINT64 || oc_numel(in[0]) != 1) oc_error("inputname: N must be a scalar integer");
+  k = (oc_idx)in[0]->re[0];
+  if (k >= 1 && k <= oc_cur_nargnames && oc_cur_argnames && oc_cur_argnames[k - 1] && oc_cur_argnames[k - 1][0])
+    out[0] = oc_str(oc_cur_argnames[k - 1]);
+  else
+    out[0] = oc_str("");
+}
+
 /* ================================================================== */
 /* Builtin table                                                       */
 /* ================================================================== */

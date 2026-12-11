@@ -457,6 +457,8 @@ OV *oc_cell_from_values(int n, OV **v, int row); /* 1xn (row) or nx1 cell, refs 
 void *oc_malloc(size_t n);
 void *oc_calloc(size_t n, size_t sz);
 void *oc_realloc(void *p, size_t n);
+extern const char *const *oc_cur_argnames;
+extern int oc_cur_nargnames;
 char *oc_strdup(const char *s);
 int oc_dims_match(const OV *a, const OV *b);
 const char *oc_dims_str(const OV *v);          /* "2x3" (static rotating buffer) */
