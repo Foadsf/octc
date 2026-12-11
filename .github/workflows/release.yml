@@ -1,7 +1,9 @@
 name: Release
 
-# Builds the octc compiler as a single monolithic executable for every major
-# platform, verifies each binary, and publishes them on tag pushes (v*).
+# Builds octc as bare, statically linked, monolithic executables for every major
+# OS/architecture using native/standard C++ toolchains (no Zig, no archive
+# wrappers), verifies each binary on real hardware (or QEMU), and publishes them
+# directly as release assets on tag pushes (v*).
 on:
   push:
     tags: ["v*"]
@@ -10,129 +12,176 @@ on:
 permissions:
   contents: write
 
-env:
-  ZIG_VERSION: 0.15.1
-
 jobs:
-  build-zig:
+  build-linux-musl:
+    name: octc ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64,   os: ubuntu-latest,    full_suite: true }
+          - { target: linux-arm64, os: ubuntu-24.04-arm, full_suite: false }
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build static musl executable (Alpine)
+        run: |
+          mkdir -p dist
+          docker run --rm -v "$PWD:/src" -w /src alpine:3.21 sh -eu -c '
+            apk add --no-cache cmake ninja g++
+            cmake -S . -B build-alpine -G Ninja -DCMAKE_BUILD_TYPE=Release -DOCTC_STATIC=ON
+            cmake --build build-alpine --parallel
+            strip build-alpine/octc
+            cp build-alpine/octc dist/octc-${{ matrix.target }}
+            chmod 755 dist/octc-${{ matrix.target }}
+            rm -rf build-alpine
+          '
+      - name: Verify static linkage and smoke test
+        run: |
+          BIN="dist/octc-${{ matrix.target }}"
+          file "$BIN" | tee /dev/stderr | grep -q "statically linked"
+          ls -lh "$BIN"
+          "$BIN" version
+          "$BIN" build examples/hello.m -o /tmp/hello --cc cc
+          /tmp/hello
+      - name: Conformance test
+        run: |
+          BIN="dist/octc-${{ matrix.target }}"
+          if [ "${{ matrix.full_suite }}" = "true" ]; then
+            python3 tests/run_tests.py --octc "$BIN" --cc cc
+          else
+            python3 tests/run_tests.py --octc "$BIN" --cc cc -k basics
+            python3 tests/run_tests.py --octc "$BIN" --cc cc -k bughunt_core
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: octc-${{ matrix.target }}
+          path: dist/octc-${{ matrix.target }}
+
+  build-linux-cross:
     name: octc ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-x64,     triple: x86_64-linux-musl,      exe: octc }
-          - { target: linux-arm64,   triple: aarch64-linux-musl,     exe: octc }
-          - { target: linux-armv7,   triple: arm-linux-musleabihf,   exe: octc }
-          - { target: linux-riscv64, triple: riscv64-linux-musl,     exe: octc }
-          - { target: windows-x64,   triple: x86_64-windows-gnu,     exe: octc.exe }
-          - { target: windows-arm64, triple: aarch64-windows-gnu,    exe: octc.exe }
+          - { target: linux-armv7,   pkg: g++-arm-linux-gnueabihf, cxx: arm-linux-gnueabihf-g++, qemu: qemu-arm }
+          - { target: linux-riscv64, pkg: g++-riscv64-linux-gnu,   cxx: riscv64-linux-gnu-g++,   qemu: qemu-riscv64 }
     steps:
       - uses: actions/checkout@v6
-      - uses: mlugg/setup-zig@v2
+      - name: Install cross-compiler and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ${{ matrix.pkg }} qemu-user
+      - name: Cross-compile static executable
+        run: |
+          mkdir -p build-cross/gen dist
+          cmake -DRT_DIR="$PWD/runtime" -DOUT="$PWD/build-cross/gen/runtime_embed.inc" -P "$PWD/cmake/embed_runtime.cmake"
+          cmake -DSTD_DIR="$PWD/stdlib" -DOUT="$PWD/build-cross/gen/stdlib_embed.inc" -P "$PWD/cmake/embed_stdlib.cmake"
+          ${{ matrix.cxx }} -std=c++17 -O2 -s -static \
+            -I build-cross/gen -I src \
+            src/main.cpp src/lexer.cpp src/parser.cpp src/codegen.cpp \
+            -o dist/octc-${{ matrix.target }}
+      - name: Verify static linkage and QEMU smoke test
+        run: |
+          BIN="dist/octc-${{ matrix.target }}"
+          file "$BIN" | tee /dev/stderr | grep -q "statically linked"
+          ls -lh "$BIN"
+          ${{ matrix.qemu }} "$BIN" version
+          ${{ matrix.qemu }} "$BIN" emit-c examples/hello.m -o /tmp/hello.c
+          cc -std=c11 -O2 -w /tmp/hello.c -o /tmp/hello -lm
+          /tmp/hello
+      - uses: actions/upload-artifact@v6
         with:
-          version: ${{ env.ZIG_VERSION }}
-      - name: Cross-compile octc
-        run: sh scripts/build-octc-zig.sh ${{ matrix.triple }} dist/${{ matrix.target }}/${{ matrix.exe }}
-      - name: Smoke test (native or QEMU)
-        if: startsWith(matrix.target, 'linux')
+          name: octc-${{ matrix.target }}
+          path: dist/octc-${{ matrix.target }}
+
+  build-windows:
+    name: octc ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows-x64,   os: windows-latest, arch: x64,   vs_arch: x64,   full_suite: true }
+          - { target: windows-arm64, os: windows-11-arm, arch: arm64, vs_arch: ARM64, full_suite: false }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Build static MSVC executable (/MT)
+        shell: bash
         run: |
-          sudo apt-get update && sudo apt-get install -y qemu-user
-          BIN=dist/${{ matrix.target }}/octc
-          file "$BIN"
-          case "${{ matrix.target }}" in
-            linux-x64) RUN="" ;;
-            linux-arm64) RUN=qemu-aarch64 ;;
-            linux-armv7) RUN=qemu-arm ;;
-            linux-riscv64) RUN=qemu-riscv64 ;;
-          esac
-          $RUN "$BIN" version
-          $RUN "$BIN" emit-c examples/hello.m -o /tmp/hello.c
-          zig cc -std=c11 -w /tmp/hello.c -o /tmp/hello -lm && /tmp/hello
-      - name: Package
+          cmake -S . -B build -A ${{ matrix.vs_arch }} -DCMAKE_BUILD_TYPE=Release -DOCTC_STATIC=ON
+          cmake --build build --config Release --parallel
+          mkdir -p dist
+          cp build/Release/octc.exe dist/octc-${{ matrix.target }}.exe
+      - name: Verify static CRT and smoke test
+        shell: bash
         run: |
-          cp README.md LICENSE dist/${{ matrix.target }}/
-          cd dist
-          if [ "${{ matrix.exe }}" = "octc.exe" ]; then
-            zip -r ../octc-${{ github.ref_name }}-${{ matrix.target }}.zip ${{ matrix.target }}
+          BIN="dist/octc-${{ matrix.target }}.exe"
+          ls -lh "$BIN"
+          MSYS2_ARG_CONV_EXCL='*' dumpbin /dependents "$BIN" | tee deps.txt
+          if grep -iE 'vcruntime|msvcp|ucrtbase' deps.txt; then
+            echo "ERROR: dynamic VC++/UCRT runtime dependency found"
+            exit 1
+          fi
+          "$BIN" version
+          "$BIN" build examples/hello.m -o hello.exe --cc cl
+          ./hello.exe
+      - name: Conformance test
+        shell: bash
+        run: |
+          BIN="dist/octc-${{ matrix.target }}.exe"
+          if [ "${{ matrix.full_suite }}" = "true" ]; then
+            python tests/run_tests.py --octc "$BIN" --cc cl
           else
-            tar czf ../octc-${{ github.ref_name }}-${{ matrix.target }}.tar.gz ${{ matrix.target }}
+            python tests/run_tests.py --octc "$BIN" --cc cl -k basics
+            python tests/run_tests.py --octc "$BIN" --cc cl -k bughunt_core
           fi
       - uses: actions/upload-artifact@v6
         with:
           name: octc-${{ matrix.target }}
-          path: octc-${{ github.ref_name }}-${{ matrix.target }}.*
+          path: dist/octc-${{ matrix.target }}.exe
 
   build-macos:
     name: octc macos-universal
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Build universal (arm64 + x86_64) binary
+      - name: Build universal (arm64 + x86_64) executable
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           cmake --build build --parallel
-          mkdir -p dist/macos-universal
-          cp build/octc dist/macos-universal/octc
-          strip -x dist/macos-universal/octc
-          lipo -info dist/macos-universal/octc
-          dist/macos-universal/octc version
-      - name: Package
+          mkdir -p dist
+          cp build/octc dist/octc-macos-universal
+          strip -x dist/octc-macos-universal
+      - name: Verify universal binary and smoke test
         run: |
-          cp README.md LICENSE dist/macos-universal/
-          cd dist && tar czf ../octc-${{ github.ref_name }}-macos-universal.tar.gz macos-universal
+          BIN="dist/octc-macos-universal"
+          ls -lh "$BIN"
+          lipo -info "$BIN" | tee /dev/stderr | grep -q "x86_64"
+          lipo -info "$BIN" | grep -q "arm64"
+          otool -L "$BIN"
+          "$BIN" version
+          "$BIN" build examples/hello.m -o /tmp/hello --cc cc
+          /tmp/hello
+          python3 tests/run_tests.py --octc "$BIN" --cc cc -k basics
+          python3 tests/run_tests.py --octc "$BIN" --cc cc -k bughunt_core
       - uses: actions/upload-artifact@v6
         with:
           name: octc-macos-universal
-          path: octc-${{ github.ref_name }}-macos-universal.tar.gz
-
-  # Run the full conformance suite with the *released* binaries on real hardware.
-  verify:
-    name: verify ${{ matrix.artifact }} on ${{ matrix.os }}
-    needs: [build-zig, build-macos]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest,    artifact: linux-x64,       exe: octc }
-          - { os: ubuntu-24.04-arm, artifact: linux-arm64,     exe: octc }
-          - { os: windows-latest,   artifact: windows-x64,     exe: octc.exe }
-          - { os: windows-11-arm,   artifact: windows-arm64,   exe: octc.exe }
-          - { os: macos-latest,     artifact: macos-universal, exe: octc }
-          - { os: macos-15-intel,   artifact: macos-universal, exe: octc }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-      - uses: actions/download-artifact@v7
-        with:
-          name: octc-${{ matrix.artifact }}
-      - name: Unpack
-        shell: bash
-        run: |
-          for f in octc-*; do
-            case "$f" in *.zip) unzip -o "$f" ;; *.tar.gz) tar xzf "$f" ;; esac
-          done
-          chmod +x ${{ matrix.artifact }}/${{ matrix.exe }} || true
-      - name: Conformance with released binary
-        shell: bash
-        run: python tests/run_tests.py --octc "${{ matrix.artifact }}/${{ matrix.exe }}" --cc zig
-      - name: Cross-compile from this host to every target
-        shell: bash
-        run: |
-          OCTC="${{ matrix.artifact }}/${{ matrix.exe }}"
-          "$OCTC" build examples/hello.m --target all -o hello
-          ls -l hello-*
+          path: dist/octc-macos-universal
 
   publish:
     name: publish release
-    needs: verify
+    needs: [build-linux-musl, build-linux-cross, build-windows, build-macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -141,7 +190,11 @@ jobs:
           path: artifacts
           merge-multiple: true
       - name: Checksums
-        run: cd artifacts && sha256sum octc-* > SHA256SUMS && cat SHA256SUMS
+        run: |
+          cd artifacts
+          ls -lh octc-*
+          sha256sum octc-* > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*

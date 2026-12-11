@@ -13,6 +13,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GEN="$ROOT/build-zig/gen"
 mkdir -p "$GEN" "$(dirname "$OUT")"
 cmake -DRT_DIR="$ROOT/runtime" -DOUT="$GEN/runtime_embed.inc" -P "$ROOT/cmake/embed_runtime.cmake"
+cmake -DSTD_DIR="$ROOT/stdlib" -DOUT="$GEN/stdlib_embed.inc" -P "$ROOT/cmake/embed_stdlib.cmake"
 EXTRA=""
 case "$TARGET" in
   *linux*) EXTRA="-static" ;;
