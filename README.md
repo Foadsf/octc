@@ -246,6 +246,22 @@ examples/   hello.m bench_loops.m
 * classdef object arrays and events.
 * Selected Octave Forge functions behind an explicit opt-in.
 
+## Related projects & prior art
+
+Several other projects compile, JIT, or transpile MATLAB/Octave code. They target different trade-offs in licensing, runtime dependencies, platforms, and language scope:
+
+| Project | License | Architecture | Standalone native binaries? | Platforms | Scope & key differences vs. `octc` |
+|---|---|---|---|---|---|
+| **`octc` (this repo)** | MIT | C++17 → C11 + amalgamated runtime + embedded Zig C11 backend | Yes — single-file zero-dep cross-compiler (`--target`) | Linux (x64/arm64/armv7/riscv64), Windows (x64/arm64), macOS (arm64/x64) | GNU Octave-first; `.mat`, `.xlsx`/tables, native Win32/X11/Cocoa Handle Graphics GUI; runtime values are currently boxed (`OV*`). |
+| [CyberdyneCorp/matlab_llvm](https://github.com/CyberdyneCorp/matlab_llvm) | No `LICENSE` file (all rights reserved) | C++20 + MLIR / LLVM 22; emits LLVM, C/C++, Python, TS, SystemVerilog, CUDA/Metal/OpenCL; REPL/DAP/LSP | Requires LLVM 22 + Clang build (no prebuilt compiler releases) | macOS, Linux | MATLAB subset; ahead on MLIR/LLVM optimization, BLAS/LAPACK dispatch, toolbox breadth, and HDL/GPU emitters; explicitly excludes interactive GUI APIs, `.mat` files, Windows, and Octave syntax. |
+| [runmat-org/runmat](https://github.com/runmat-org/runmat) | BSL 1.1 (source-available, non-FLOSS) | Rust + Cranelift JIT + wgpu | Yes (`runmat compile`) | Windows, Linux, macOS | MATLAB-syntax DSL & runtime focused on typed math, geometry/STEP, FEA, and circuits; not OSI-licensed FLOSS. |
+| [CampusLivre/MatLivre](https://github.com/CampusLivre/MatLivre) | MIT | Clean-room Rust live-script editor & runtime | No — desktop IDE/runtime (`.mlx`/`.m`), not an AOT cross-compiler | Windows, macOS | Fast interactive live-script environment for MATLAB code rather than standalone binary deployment. |
+| [shsajjadi/OctaveCoder](https://github.com/shsajjadi/OctaveCoder) | GPLv3 | Octave → C++ `.oct` loadable modules | No — links against full `liboctinterp`/`liboctave` | Via GNU Octave | Accelerates functions inside an existing Octave installation (~3–4×) rather than producing runtime-free executables. |
+| GNU Octave LLVM JIT | GPLv3 | In-tree LLVM JIT (GSoC 2012–2013) | No | — | Permanently removed in GNU Octave 7 (2021) due to LLVM API maintenance burden. |
+| [Sable/mclab-core](https://github.com/Sable/mclab-core) (`Mc2For`) / [specs-feup/matisse](https://github.com/specs-feup/matisse) | Apache-2.0 | Academic Java frameworks: MATLAB → Fortran 95 / C & OpenCL (LARA) | Via Fortran / C | — | Research compilers for static/embedded MATLAB subsets (`mclab-core` dormant since 2019). |
+| [victorlei/smop](https://github.com/victorlei/smop) / [jonathf/matlab2cpp](https://github.com/jonathf/matlab2cpp) | MIT / BSD-3 | Source transpilers to Python / C++ (Armadillo) | No / manual type annotations | — | Migration helpers rather than drop-in AOT compilers. |
+| [JuliaLang/JuliaC.jl](https://github.com/JuliaLang/JuliaC.jl) | MIT | Julia 1.12+ (`PackageCompiler.jl` + `--trim` LLVM) | Directory bundle (`bin/` + `libjulia`/stdlibs via rpath); requires Julia 1.12+ & external C compiler | Linux, macOS, Windows | Compiles **Julia**, not `.m`/Octave/MATLAB; closest modern scientific-language analog for shipping trimmed native apps/shared libs when rewriting in Julia is an option. |
+
 ## License
 
 MIT — see [LICENSE](LICENSE). octc contains no GNU Octave source code; compiled programs
