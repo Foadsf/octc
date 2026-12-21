@@ -516,6 +516,7 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   c.push_back("-w");
   c.push_back("-Werror=implicit-function-declaration");  // an undeclared call would truncate pointers
   c.push_back("-fno-strict-aliasing");
+  c.push_back("-ffp-contract=off");  // same rounding on CPUs with fused multiply-add (ARM, --cpu native)
   if (o.debug) c.push_back("-g");
   if (objOnly) {
     if (tc.kind == "clang" && win && !o.dynamic) c.push_back("-fms-runtime-lib=static");

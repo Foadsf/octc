@@ -161,19 +161,19 @@
 #> mdelete("zz_t.txt");isfile("zz_t.txt")
  ans =
   F
-#> fileparts("/a/b/c.txt")
+#> strsubst(fileparts("/a/b/c.txt"),"\","/")
  ans =
-  "\a\b\"
-#> [p,f,e]=fileparts("/a/b/c.txt")
+  "/a/b/"
+#> [p,f,e]=fileparts("/a/b/c.txt");p=strsubst(p,"\","/"),f,e
  p =
-  "\a\b\"
+  "/a/b/"
  f =
   "c"
  e =
   ".txt"
-#> fullfile("a","b")
+#> strsubst(fullfile("a","b"),"\","/")
  ans =
-  "a\b"
+  "a/b"
 #> basename("a/b.c")
  ans =
   "b"

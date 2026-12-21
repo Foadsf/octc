@@ -270,21 +270,21 @@ mdelete("zz_t.txt");isfile("zz_t.txt")
 catch
 mprintf("!! %s\n",strcat(lasterror()," // "))
 end
-mprintf("#> %s\n","fileparts(""/a/b/c.txt"")")
+mprintf("#> %s\n","strsubst(fileparts(""/a/b/c.txt""),""\"",""/"")")
 try
-fileparts("/a/b/c.txt")
+strsubst(fileparts("/a/b/c.txt"),"\","/")
 catch
 mprintf("!! %s\n",strcat(lasterror()," // "))
 end
-mprintf("#> %s\n","[p,f,e]=fileparts(""/a/b/c.txt"")")
+mprintf("#> %s\n","[p,f,e]=fileparts(""/a/b/c.txt"");p=strsubst(p,""\"",""/""),f,e")
 try
-[p,f,e]=fileparts("/a/b/c.txt")
+[p,f,e]=fileparts("/a/b/c.txt");p=strsubst(p,"\","/"),f,e
 catch
 mprintf("!! %s\n",strcat(lasterror()," // "))
 end
-mprintf("#> %s\n","fullfile(""a"",""b"")")
+mprintf("#> %s\n","strsubst(fullfile(""a"",""b""),""\"",""/"")")
 try
-fullfile("a","b")
+strsubst(fullfile("a","b"),"\","/")
 catch
 mprintf("!! %s\n",strcat(lasterror()," // "))
 end

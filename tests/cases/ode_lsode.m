@@ -11,7 +11,7 @@ lsode_options ('absolute tolerance', 1e-12);
 tr = [0 0.4 40 4e4]';
 Y1 = lsode (g, [1; 0; 0], tr);
 Y2 = lsode ({g, J}, [1; 0; 0], tr);
-printf ('%.8e %.8e %.8e\n', Y1');
+printf ('%.4e %.4e %.4e\n', Y1');  % Octave's own digits beyond this depend on its BLAS kernel for the CPU
 printf ('%d\n', max (abs (Y1(:) - Y2(:))) < 1e-6);
 lsode_options ('integration method', 'non-stiff');
 Y3 = lsode (f, [0; 1], [0 1 2]');

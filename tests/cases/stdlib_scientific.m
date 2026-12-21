@@ -1,4 +1,5 @@
 % Generic conformance tests for stdlib scientific, tabular/XLSX, control, and filter builtins.
+% octc-only: uses functions Octave does not have, so --regen keeps the checked-in expectation
 
 % 1. contains
 assert(contains('hello world', 'world') == true);

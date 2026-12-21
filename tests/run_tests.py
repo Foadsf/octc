@@ -48,6 +48,9 @@ def norm(text: str) -> str:
 def regen(octave: str, cases):
     EXPECTED.mkdir(exist_ok=True)
     for c in cases:
+        if re.search(r"^% octc-only:", c.read_text(encoding="utf-8"), re.M):
+            print(f"regen {c.stem}: kept (octc-only)")
+            continue
         p = subprocess.run([octave, "-qf", "--no-window-system", c.name], cwd=CASES,
                            capture_output=True, text=True, timeout=300)
         (EXPECTED / (c.stem + ".out")).write_text(norm(p.stdout), encoding="utf-8", newline="\n")
