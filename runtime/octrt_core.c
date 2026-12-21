@@ -377,6 +377,9 @@ OV *oc_copy(const OV *v) {
     if (n) memcpy(w->re, v->re, sizeof(double) * (size_t)n);
     if (v->im && n) memcpy(w->im, v->im, sizeof(double) * (size_t)n);
     w->dq = v->dq;
+#ifdef OCTC_SCILAB
+    w->sk = v->sk;
+#endif
     oc_copy_dims(w, v);
     return w;
   }
@@ -388,6 +391,10 @@ OV *oc_copy(const OV *v) {
     w->cell = (OV **)oc_malloc(sizeof(OV *) * (size_t)(n ? n : 1));
     w->cap = n;
     for (i = 0; i < n; i++) w->cell[i] = oc_ref(v->cell[i]);
+#ifdef OCTC_SCILAB
+    w->sk = v->sk;
+    memcpy(w->pv, v->pv, sizeof w->pv);
+#endif
     oc_copy_dims(w, v);
     return w;
   }
@@ -804,6 +811,12 @@ static OC_NORETURN void cr_raise(void) {
   if (cr_try_top) longjmp(cr_try_top->jb, 1);
   fflush(stdout);
   m = cr_err_msg ? cr_err_msg : "unknown error";
+#ifdef OCTC_SCILAB
+  if (sci_aborting) sci_abort_exit();
+  sci_error_report(m);
+  fflush(stderr);
+  exit(999);
+#endif
   len = strlen(m);
   if (len && m[len - 1] == '\n') fprintf(stderr, "error: %s", m);
   else {
@@ -1099,6 +1112,9 @@ oc_fn oc_lookup_fn(const char *name) {
   cr_fnent key, *hit;
   for (i = 0; i < cr_nuser; i++)
     if (strcmp(cr_userfns[i].name, name) == 0) return cr_userfns[i].fn;
+#ifdef OCTC_SCILAB
+  return sci_lookup_builtin(name);
+#endif
   if (!cr_sorted_bi) {
     cr_sorted_bi = (cr_fnent *)oc_malloc(sizeof(cr_fnent) * (size_t)oc_builtin_count);
     for (i = 0; i < oc_builtin_count; i++) {

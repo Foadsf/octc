@@ -1,0 +1,26 @@
+ t = [3x1 string]
+  "first line"
+  "second line"
+  "3 4 5"
+ ans =
+  "first line"
+ ans = [2x1 string]
+  "second line"
+  "3 4 5"
+ ans =
+  T
+ ans = [3x1 string]
+  "1;a"
+  "2;b"
+  "3;c"
+ ans =
+  T
+ ans =
+  F
+ ans = [2x2 double]
+   1.   2.5
+  -3.   4.
+ n =
+  "name"
+ e =
+  ".txt"

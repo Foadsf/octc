@@ -1,0 +1,86 @@
+#> f=#(x) -> (x+1)
+ f = function
+f: (x)
+#> f(3)
+ ans =
+   4.
+#> typeof(f)
+ ans =
+  "function"
+#> type(f)
+ ans =
+   13.
+#> disp(f)
+anonymous: (x)
+#> k=5; g=#(a,b) -> (a*k+b);
+#> k=7; g(1,2)
+ ans =
+   7.
+#> h=#() -> (42); h()
+ ans =
+   42.
+#> feval(1:3,#(t) -> (t^2))
+ ans = [1x3 double]
+   1.   4.   9.
+#> q=list(#(x) -> (x))
+ q = (1-element list)
+  (1): function
+#> z=#(x) -> (disp(x)); z(3)
+   3.
+#> u=#(x) -> (y=x*2; y+1); u(3)
+ ans =
+   7.
+#> v=#(varargin) -> (size(varargin)); v(1,2,3)
+ ans =
+   3.
+#> f(1,2)
+!! Wrong number of input arguments.
+#> function r=a1(x,n) | arguments | x | n = 10 | end | r=x*n; | endfunction
+#> a1(2)
+ ans =
+   20.
+#> a1(2,3)
+ ans =
+   6.
+#> a1()
+!! a1: Wrong number of input arguments: 1 to 2 expected.
+#> function r=a2(x,s) | arguments | x (1,1) double {mustBePositive} | s string {mustBeMember(s, ["a" "b"])} = "a" | end | r=x; disp(s) | endfunction
+#> a2(2)
+  "a"
+ ans =
+   2.
+#> a2(-2)
+!! a2: Wrong value for input argument #1: Positive numbers expected.
+#> a2([1 2])
+!! a2: Wrong size of input argument #1: 1 x 1 expected.
+#> a2(2,"c")
+!! a2: Wrong value for input argument #2: Must be in ["a","b"].
+#> a2("t")
+!! Undefined operation for the given operands. // check or define function %c_2_s for overloading.
+#> a2(int8(3))
+  "a"
+ ans =
+   3.
+#> a2(2,5)
+!! a2: Wrong value for input argument #2: Must be in ["a","b"].
+#> function r=a3(x) | arguments | x {mustBeInteger, mustBeNonempty} | end | r=typeof(x); | endfunction
+#> a3(1.5)
+!! a3: Wrong value for input argument #1: Integer numbers expected.
+#> a3([])
+!! a3: Wrong type for input argument #1: Must not be empty.
+#> a3("r")
+!! a3: Wrong value for input argument #1: Integer numbers expected.
+#> function r=a4(x) | arguments | x (:,3) int8 | end | r=typeof(x); | endfunction
+#> a4(ones(2,3))
+ ans =
+  "int8"
+#> a4(ones(2,2))
+!! a4: Wrong size of input argument #1: m x 3 expected.
+#> function r=a5(x,y) | arguments | x {mustBeA(x,["double" "string"])} | y {mustBeEqualDims(y,x)} = x | end | r=y; | endfunction
+#> a5(1)
+ ans =
+   1.
+#> a5(%t)
+!! a5: Wrong type for input argument #1: Must be in ["double","string"].
+#> a5([1 2],3)
+!! a5: Wrong size for input argument #2: Must be of the same dimensions of #1.

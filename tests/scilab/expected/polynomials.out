@@ -1,0 +1,116 @@
+ s = [polynomial] of s
+  s
+ p = [polynomial] of s
+  1 +2s +s^2
+ q = [polynomial] of x
+  1 +2x +3x^2
+ r = [polynomial] of x
+  -6 +11x -6x^2 +x^3
+ ans = [2x1 double]
+  -1. + 0.i
+  -1. + 0.i
+ ans = [3x1 double]
+   3. + 0.i
+   2. + 0.i
+   1. + 0.i
+ ans = [1x3 double]
+   1.   2.   1.
+ ans =
+   3.
+ ans =
+   9.
+ ans = [2x2 double]
+   4.    9.
+   16.   25.
+ ans = [polynomial] of x
+  11 -12x +3x^2
+ ans = [polynomial] of s
+  -1 -s +s^2 +s^3
+ ans = [polynomial] of s
+  0
+ ans =
+  T
+ rem =
+   1.
+ quo = [polynomial] of s
+  1 -s +s^2
+ ans =
+  "s"
+ h = [rational] of s
+     1 +s
+   ---------
+   1 +s +s^2
+ ans = [polynomial] of s
+  1 +s
+ ans = [polynomial] of s
+  1 +s +s^2
+ ans = [rational] of s
+   1 +2s +2s^2
+   -----------
+   s +s^2 +s^3
+ ans = [rational] of s
+         1 +2s +s^2
+   ----------------------
+   1 +2s +3s^2 +2s^3 +s^4
+ ans = [rational] of s
+   1 +s +s^2
+   ---------
+     1 +s
+ ans = [rational] of s
+   1 +s
+   ----
+    1
+ ans =
+   0.4285714
+ ans = [rational] of s
+   -1
+   ---
+   s^2
+ M = [2x2 polynomial] of s
+  s  1
+  0  1 +s
+ ans = [polynomial] of s
+  s +s^2
+ ans = [2x2 polynomial] of s
+  s^2  1 +2s
+  0    1 +2s +s^2
+ ans = [2x2 rational] of s
+   1    -1
+   -  ------
+   s  s +s^2
+   0    1
+   -   ----
+   1   1 +s
+ ans = [polynomial] of s
+  s
+ ans = [1x2 double]
+   2.   2.
+ G = [rational] of s
+        1
+   ------------
+   1 +0.5s +s^2
+ sl = [state-space]
+  A (matrix) = [0,1;-1,-0.5]
+  B (matrix) = [0;1]
+  C (matrix) = [1,0]
+  D (matrix) = 0
+  X0 (initial state) = [0;0]
+  dt (time domain) = "c"
+ ans = [2x2 double]
+   0.   1.
+  -1.  -0.5
+ ans = [2x1 double]
+  -0.25 + 0.9682458i
+  -0.25 - 0.9682458i
+ ans = [rational] of s
+        1
+   ------------
+   1 +0.5s +s^2
+ ans = [polynomial] of s
+  -1 +s
+ ans =
+   0.
+ ans =
+  "1 +2s +s^2"
+ ans =
+  "rational"

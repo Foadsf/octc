@@ -1,0 +1,149 @@
+#> $
+ ans = [polynomial] of $
+  $
+#> a=$; x=1:5; x(a)
+ ans =
+   5.
+#> x(a-1)
+ ans =
+   4.
+#> typeof($)
+ ans =
+  "polynomial"
+#> l=$-1; x(l)
+ ans =
+   4.
+#> 1:$
+ ans =
+ 1:1:$
+#> x(1:a)
+ ans = [1x5 double]
+   1.   2.   3.   4.   5.
+#> i=:; typeof(i)
+ ans =
+  "implicitlist"
+#> x(i)
+ ans = [5x1 double]
+   1.
+   2.
+   3.
+   4.
+   5.
+#> function r=rr(x), r=x; return r, endfunction
+#> rr(4)
+!! With input arguments, return / resume expects output arguments.
+#> 1 < = 2
+ ans =
+  T
+#> 3 > = 5
+ ans =
+  F
+#> if %f | %t then disp("1"), end
+  "1"
+#> if %t || error("x") then disp("2"), end
+  "2"
+#> %f && error("x")
+ ans =
+  F
+#> [%t %f] && %t
+ ans =
+  F
+#> [%t %t] || %f
+ ans =
+  T
+#> a=1;;b=2
+ b =
+   2.
+#> a=1,;b=2
+ a =
+   1.
+ b =
+   2.
+#> x.a=3; x.a
+ ans =
+   3.
+#> x=1; x.b=3
+ x = [struct] with fields:
+  b = 3
+#> if 1 disp("a"), end
+  "a"
+#> for k=1:2 disp(k), end
+   1.
+   2.
+#> /* block comment */ 3
+ ans =
+   3.
+#> a = [1, 2, /* in */ 3]
+ a = [1x3 double]
+   1.   2.   3.
+#> %s.a
+!! Attempt to reference field of non-structure array.
+#> x=5 // c
+ x =
+   5.
+#> [1 2 3](2)
+ ans =
+   2.
+#> "abc"(1)
+ ans =
+  "abc"
+#> (1:3)(2)
+ ans =
+   2.
+#> ~isempty([1])
+ ans =
+  T
+#> 1:3'
+ ans = [1x3 double]
+   1.   2.   3.
+#> [1,2]'*2
+ ans = [2x1 double]
+   2.
+   4.
+#> -2^0.5
+ ans =
+  -1.4142136
+#> 2^-1
+ ans =
+   0.5
+#> a.'
+ ans = [3x1 double]
+   1.
+   2.
+   3.
+#> 1e3
+ ans =
+   1000.
+#> .5
+ ans =
+   0.5
+#> 1.e2
+ ans =
+   100.
+#> 1d2
+ ans =
+   100.
+#> %pi*2
+ ans =
+   6.2831853
+#> [1 -1]
+ ans = [1x2 double]
+   1.  -1.
+#> [a -1]
+ ans = [1x4 double]
+   1.   2.   3.  -1.
+#> [a - 1]
+ ans = [1x3 double]
+   0.   1.   2.
+#> [a' a']
+ ans = [3x2 double]
+   1.   1.
+   2.   2.
+   3.   3.
+#> [1 - 1]
+ ans =
+   0.
+#> x=[1 | 2]
+ x = [2x1 double]
+   1.
+   2.

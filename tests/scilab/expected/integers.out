@@ -1,0 +1,80 @@
+ a = [int8]
+ -56
+ b = [uint8]
+  4
+ ans = [int32]
+  3
+ ans = [int32]
+ -3
+ ans = [int16]
+  10
+ ans =
+   2.5
+ c = [2x3 int8]
+  1  2  3
+  4  5  6
+ ans = [3x2 int8]
+  1  4
+  2  5
+  3  6
+ ans = [1x3 int8]
+  4  5  6
+ ans = [int8]
+  21
+ ans = [int8]
+  6
+ ans = [2x3 int8]
+   1   4   9
+  16  25  36
+ ans = [2x3 boolean]
+  F F T
+  T T T
+ ans =
+  "int8"
+ ans =
+   4.
+ ans = [uint8]
+  254
+ ans =
+   8.
+ ans =
+   14.
+ ans =
+   6.
+ ans = [int32]
+  8
+ ans = [int32]
+  2
+ ans =
+  T
+ ans = [uint8]
+  44
+ ans = [uint8]
+  255
+ ans = [int32]
+  1024
+ ans = [int8]
+  5
+ ans = [2x2 boolean]
+  T F
+  T T
+ ans = [1x2 int8]
+  1  2
+ ans =
+   2.
+ ans = [1x3 boolean]
+  F T F
+ ans = [1x3 double]
+   2.   0.   2.
+ ans = [1x3 double]
+   1.   0.   1.
+ ans = [1x2 double]
+   1.   3.
+ ans =
+  T
+ ans =
+  F
+ ans = [1x3 boolean]
+  T F F
+ ans =
+   2.

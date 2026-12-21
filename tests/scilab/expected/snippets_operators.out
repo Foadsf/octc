@@ -1,0 +1,286 @@
+#> ~2==1
+ ans =
+  F
+#> ~1==0
+ ans =
+  F
+#> 2^3^2
+ ans =
+   512.
+#> -2^2
+ ans =
+  -4.
+#> 2^-1^2
+ ans =
+   0.5
+#> a='x'
+ a =
+  "x"
+#> a=[1 2]';a'
+ ans = [1x2 double]
+   1.   2.
+#> [a' a']
+ ans = [1x4 double]
+   1.   2.   1.   2.
+#> 1:3+1
+ ans = [1x4 double]
+   1.   2.   3.   4.
+#> 1:3==1:3
+ ans = [1x3 boolean]
+  T T T
+#> %t&%f|%t
+ ans =
+  T
+#> 3>2>1
+!! Undefined operation for the given operands. // check or define function %b_2_s for overloading.
+#> -[1 2]'
+ ans = [2x1 double]
+  -1.
+  -2.
+#> a.b=2; a.b'
+ ans =
+   2.
+#> ~[1 0]
+ ans = [1x2 boolean]
+  F T
+#> []+1
+operation +: Warning adding a matrix with the empty matrix will give an empty matrix result.
+ ans =
+    []
+#> []*2
+ ans =
+    []
+#> []==[]
+ ans =
+  T
+#> []==1
+ ans =
+  F
+#> [1 2 3]^2
+!! %s_pow: Wrong size for input argument #1: Square matrix expected.
+#> 2^[1 2]
+ ans = [1x2 double]
+   2.   4.
+#> [1 2]^[1 2]
+!! Not implemented in scilab...
+#> "a"<"b"
+!! Undefined operation for the given operands. // check or define function %c_1_c for overloading.
+#> "a"+1
+!! Undefined operation for the given operands. // check or define function %c_a_s for overloading.
+#> %t==1
+ ans =
+  F
+#> "1"==1
+ ans =
+  F
+#> list(1)==list(1)
+ ans =
+  T
+#> list(1,2)==list(1,3)
+ ans = [1x2 boolean]
+  T F
+#> struct("a",1)==struct("a",1)
+ ans =
+  T
+#> {1}=={1}
+ ans =
+  T
+#> %s==%s
+ ans =
+  T
+#> %i==%i
+ ans =
+  T
+#> %i<1
+!! Complex comparison not supported. Please define %s_1_s_custom() or check your code.
+#> 5&3
+ ans =
+  T
+#> 5|0
+ ans =
+  T
+#> int8(5)&int8(3)
+ ans = [int8]
+  1
+#> int8(5)*int16(3)
+ ans = [int16]
+  15
+#> int8(5)+uint8(3)
+ ans = [uint8]
+  8
+#> uint8(200)+int8(100)
+ ans = [uint8]
+  44
+#> int32(5)/2
+ ans = [int32]
+  2
+#> 5/int32(2)
+ ans = [int32]
+  2
+#> int32(5)^2
+ ans = [int32]
+  25
+#> int8([1 2 3])*2.7
+ ans = [1x3 int8]
+  2  4  6
+#> -int8(-128)
+ ans = [int8]
+ -128
+#> int32(7.9)
+ ans = [int32]
+  7
+#> int8(200)
+ ans = [int8]
+ -56
+#> uint8(-1)
+ ans = [uint8]
+  255
+#> int32(%nan)
+ ans = [int32]
+  0
+#> double(int8(5))/2
+ ans =
+   2.5
+#> int8(5)==5
+ ans =
+  T
+#> int8(5)>4.5
+ ans =
+  T
+#> ~int8(5)
+ ans = [int8]
+ -6
+#> [int8(1) int16(2)]
+!! Undefined operation for the given operands. // check or define function %i_c_i for overloading.
+#> [1 "a"]
+!! Undefined operation for the given operands. // check or define function %s_c_c for overloading.
+#> [%t 1]
+ ans = [1x2 double]
+   1.   1.
+#> [%t %s]
+!! Undefined operation for the given operands. // check or define function %b_c_p for overloading.
+#> ["a";1]
+!! Undefined operation for the given operands. // check or define function %c_f_s for overloading.
+#> [1 2;3]
+!! inconsistent row/column dimensions
+#> [1 2 3](2)
+ ans =
+   2.
+#> x=1:5; x(2:3)=[]
+ x = [1x3 double]
+   1.   4.   5.
+#> x(:)=7
+ x = [1x3 double]
+   7.   7.   7.
+#> x(2)="a"
+!! %c_i_s: Affection of a string in a matrix of numbers is not implemented.
+#> x=[];x(3)=1
+ x = [3x1 double]
+   0.
+   0.
+   1.
+#> x=[];x(2,3)=1
+ x = [2x3 double]
+   0.   0.   0.
+   0.   0.   1.
+#> x=[];x(:,1)=[1;2]
+ x = [2x1 double]
+   1.
+   2.
+#> x=1:3;x(5)
+!! Invalid index.
+#> x=eye(2,2);x(3)
+ ans =
+   0.
+#> x(1,:)
+ ans = [1x2 double]
+   1.   0.
+#> x(:,1)
+ ans = [2x1 double]
+   1.
+   0.
+#> x(1,$)
+ ans =
+   0.
+#> x($,$)=9
+ x = [2x2 double]
+   1.   0.
+   0.   9.
+#> x(:)
+ ans = [4x1 double]
+   1.
+   0.
+   0.
+   9.
+#> x([1 2],:)=[]
+ x =
+    []
+#> x=eye(2,2);x(:,:)=5
+ x = [2x2 double]
+   5.   5.
+   5.   5.
+#> x=1:3;x([1 3])=[7 8]
+ x = [1x3 double]
+   7.   2.   8.
+#> x=1:3;x([1 3])=7
+ x = [1x3 double]
+   7.   2.   7.
+#> x([%f %t %f])=0
+ x = [1x3 double]
+   7.   0.   7.
+#> x=1:3;x(1:2)=[1 2 3]
+!! Submatrix incorrectly defined.
+#> for i=1:3, end, i
+ i =
+   3.
+#> clear i; for i=[], end; isdef("i")
+ ans =
+  F
+#> clear i; for i=1:0, end; isdef("i")
+ ans =
+  T
+#> x="abc";x(1)
+ ans =
+  "abc"
+#> x=["a" "b";"c" "d"];x(:,1)
+ ans = [2x1 string]
+  "a"
+  "c"
+#> x(2,:)=[]
+ x = [1x2 string]
+  "a"  "b"
+#> x=["a" "b"]; x($+1)="z"
+ x = [1x3 string]
+  "a"  "b"  "z"
+#> x==["a" "b" "q"]
+ ans = [1x3 boolean]
+  T T F
+#> s=struct("a",1);s(3).a=2;size(s)
+ ans = [1x2 double]
+   3.   1.
+#> s(3)
+ ans = [struct] with fields:
+  a = 2
+#> s.a
+ ans = (3-elements list)
+  (1) = 1
+  (2) = []
+  (3) = 2
+#> s(2).a
+ ans =
+    []
+#> s=struct("a",1);s.b.c(3)=4
+ s = [struct] with fields:
+  a = 1
+  b: [struct] with fields:
+      c = [0;0;4]
+#> s.b.c
+ ans = [3x1 double]
+   0.
+   0.
+   4.
+#> s("a")=5
+ s = [struct] with fields:
+  a = 5
+  b: [struct] with fields:
+      c = [0;0;4]

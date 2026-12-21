@@ -1,7 +1,7 @@
-# octc — an ahead-of-time compiler for GNU Octave
+# octc — an ahead-of-time compiler for GNU Octave and Scilab
 
-`octc` compiles GNU Octave (`.m`) programs into **native, monolithic executables** — real machine
-code, no Octave installation, no interpreter or engine bundled inside, no unpacking at run time.
+`octc` compiles GNU Octave (`.m`) and Scilab (`.sce`, `.sci`) programs into **native, monolithic executables** — real machine
+code, no Octave or Scilab installation, no interpreter or engine bundled inside, no unpacking at run time.
 One `octc` binary on any host can produce executables for Windows, Linux and macOS on x86-64,
 ARM64, RISC-V and more.
 
@@ -21,6 +21,7 @@ ARM64, RISC-V and more.
 
 ```sh
 octc build prog.m                 # native executable for this machine (prog / prog.exe)
+octc build prog.sce               # the same for a Scilab script
 octc run prog.m -- arg1 arg2      # compile to a temp dir and run
 octc build prog.m --target linux-arm64 --target windows-x64
 octc build prog.m --target all    # every supported platform at once
@@ -44,6 +45,7 @@ installed C compiler (or `emit-c` and compile the generated C11 file elsewhere).
 | `-O0 … -O3, -Os` | optimization of the generated code (default `-O2`) |
 | `-I <dir>` | add a directory to the function search path (also `OCTC_PATH`) |
 | `--cc <compiler>` | `bundled`, `zig`, `clang`, `gcc`, `cc`, `cl` or a path (also `OCTC_CC`) |
+| `--mode <n>` | Scilab: initial display mode of the script, as `mode(n)` (default `-1`: silent; `0` shows the results of statements without `;`) |
 | `--cpu native` | tune for the build machine (default: portable baseline ISA) |
 | `--dynamic` | link the C runtime dynamically (default: static, monolithic) |
 | `-g`, `--no-strip`, `--line` | debug info, keep symbols, `#line` mapping back to `.m` |
@@ -129,6 +131,32 @@ Programs are script files (with local functions) or function files; functions in
 * `int64` values beyond 2^53 lose precision; eigen/singular vector signs may differ from
   LAPACK; FFT results agree with FFTW to rounding (≈1e-16 relative), not bit for bit.
 
+## Scilab
+
+A `.sce` or `.sci` file is compiled by a Scilab front end that shares the syntax tree, code generator and runtime with Octave, and gets Scilab's own semantics where the two languages differ. The reference is Scilab 2026.1.
+
+```sh
+octc build model.sce                 # native executable
+octc run model.sce --mode 0          # results of statements without `;` are shown, as at the prompt
+octc build app.sce --target all      # every platform at once
+```
+
+* **Language:** string matrices, polynomials and rationals, `list`/`tlist`/`mlist` with `%type_op` overloading, structs, cells, hypermatrices, sparse matrices, wrapping integers, `$`, implicit ranges, `#(x) -> (…)` lambdas, `arguments` blocks, named arguments, `varargin`/`varargout`, `resume`, `global`, `select`/`case`, `try`/`catch`, nested functions. A function sees the variables of its callers, as in Scilab.
+* **Text as code:** `deff`, `execstr`, `exec`, `getd`, `genlib` and `integrate("…")` are compiled in when their text or file name is a literal.
+* **Library:** about 500 functions: strings and regular expressions, formatted and binary files, CSV, dates, linear algebra, polynomials, `ode`, `fsolve`, `optim`, `lsqrsolve`, `leastsq`, `qpsolve`, `karmarkar`, `intg`, splines and interpolation, statistics and distributions, `grand`, FFT and filter design, linear systems (`syslin`, `csim`, `bode`, `nyquist`, `evans`, `ppol`, `lqr`, …) and the `assert_*` functions.
+* **Display:** `disp`, `mprintf` and the echo of results follow Scilab's formats, including polynomials, wide matrices and nested containers.
+* **Graphics and GUIs:** graphic handles with Scilab's property names (`gcf().color_map`, `a.data_bounds`, `e.children(1).thickness = 3`), `plot`, `plot2d`, `plot3d`, `param3d`, `surf`, `contour`, `grayplot`, `histplot`, `xstring`, `xrect`, …; `uicontrol` (push buttons, check boxes, radio groups, edit fields, texts, list boxes, pop-up menus, sliders, spinners, tables, frames), `uimenu`, the `border`, `grid` and `gridbag` layouts, borders, tags with `findobj`/`get`/`set`, and dialogs (`messagebox`, `x_dialog`, `x_mdialog`, `x_choose`, `uigetfile`, …). Callbacks given as text are compiled too; they share the variables of the script, honour `callback_type`, and can stop a running loop.
+
+The programs of [ScilabGUItuts](https://github.com/Foadsf/ScilabGUItuts) are the end-to-end test of the graphics layer: they compile and run unchanged except those that need Tcl/Tk (`Ex022`, `Ex023`), an image toolbox (`Ex018`) or Scicos (`Ex042`), and `Ex017` and `Ex027`, which Scilab 2026 rejects as well.
+
+**Not supported in Scilab programs**
+
+* There is no interpreter in the executable. Text built at run time and passed to `execstr`, `evstr` or a callback may contain assignments, expressions and function calls, but no control structures; `deff` and `exec` need literal arguments.
+* Xcos and Scicos, Tcl/Tk (`TCL_*`), toolboxes (ATOMS), Java/C gateways (`link`, `call`, `jimport`), `.sod` files (`save`/`load`), images and `Matplot`, sound.
+* Controls of the styles `image`, `tab`, `layer` and `browser`. LaTeX is reduced to symbols, sub- and superscripts and simple fractions; HTML texts are shown without markup. Windows have no Scilab menu or tool bar.
+* `mode(1)` and `mode(3)` show results but not the source lines; redefining a function gives no warning.
+* The last displayed digit may differ where two algorithms round differently. `rand` and the `def`, `unf`, `uin` and `lgi` generators of `grand` reproduce Scilab's sequences; its other distributions draw from a different stream.
+
 ## Graphics and GUIs
 
 Programs that use Octave Handle Graphics compile to native GUI applications with no toolkit,
@@ -199,7 +227,9 @@ python tests/run_tests.py --octc build/octc --target linux-arm64 --runner qemu-a
 python tests/run_tests.py --regen --octave octave-cli           # refresh expectations
 ```
 
-`tests/gui/*.m` exercise the graphics runtime; `gui_smoke.m` passes unchanged in GNU Octave
+`tests/scilab/cases/*.sce` and `tests/scilab/expected` do the same for Scilab, with the output of **Scilab 2026.1**. `--lang octave` or `--lang scilab` limits a run to one language, and expectations are refreshed with `--regen --lang scilab --scilab scilab-cli`.
+
+`tests/gui/*` exercise the graphics runtime; `gui_smoke.m` passes unchanged in GNU Octave
 11.3 (Qt toolkit) and in octc, headless and on a real display.
 
 Verified locally: all cases pass with clang (Windows), MSVC `cl` (Windows), MinGW-w64 gcc
@@ -227,12 +257,14 @@ and `macos-x64`, each verified under an empty `PATH` on real hardware (or QEMU).
 ## Layout
 
 ```text
-src/        lexer.cpp parser.cpp codegen.cpp main.cpp octc.hpp   (compiler)
+src/        lexer.cpp parser.cpp scilab.cpp codegen.cpp main.cpp octc.hpp   (compiler)
 runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c
             octrt_num.c (sparse, interpolation, geometry, ODEs)  octrt_io.c io_*.c (files,
             archives, images, JSON)  octrt_lang.c (classdef, packages)  octrt_gui.c
-runtime/gui graphics: object system, renderer, fonts, PNG, Win32/X11/Cocoa backends
-tests/      cases/*.m  expected/*.out  run_tests.py  gui/*.m
+            octrt_sci.c sci_*.c (Scilab values, display, library)
+runtime/gui graphics: object system, renderer, fonts, PNG, Win32/X11/Cocoa backends, gui_scilab.c
+stdlib/     library functions written in Octave; stdlib/scilab: the same in Scilab
+tests/      cases/*.m  expected/*.out  scilab/  run_tests.py  gui/
 examples/   hello.m bench_loops.m
 .github/    workflows/ci.yml  workflows/release.yml
 ```
@@ -264,6 +296,6 @@ Several other projects compile, JIT, or transpile MATLAB/Octave code. They targe
 
 ## License
 
-MIT — see [LICENSE](LICENSE). octc contains no GNU Octave source code; compiled programs
+MIT — see [LICENSE](LICENSE). octc contains no GNU Octave or Scilab source code; compiled programs
 link only against the octc runtime and the platform C library. GUI programs embed a subset
 of the DejaVu Sans font ([license](runtime/gui/LICENSE-DejaVu.txt)).

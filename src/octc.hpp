@@ -11,7 +11,7 @@
 
 namespace octc {
 
-#define OCTC_VERSION "0.11.0"
+#define OCTC_VERSION "0.12.0"
 
 // ---------------------------------------------------------------- diagnostics
 struct CompileError : std::runtime_error {
@@ -123,6 +123,7 @@ struct Function {
   std::vector<std::string> params, outs;
   bool varargin = false, varargout = false;
   bool isScript = false;
+  bool scilab = false;
   Block body;
   std::string cname;  // mangled C name
   Function *parent = nullptr;          // enclosing function (nested functions only)
@@ -165,6 +166,7 @@ struct SourceFile {
   std::string src;
   int id = 0;
   bool isScript = false;
+  bool scilab = false;
   std::string methodOf;          // full class name when this file defines one method of a classdef class
   std::string pkg;               // package prefix of a file under +pkg folders ("a.b"), else empty
   ClassDefP cls;                 // classdef file
@@ -173,6 +175,13 @@ struct SourceFile {
 };
 
 SourceFile parseFile(const std::string &path, const std::string &src, int id);
+
+// Scilab front end (src/scilab.cpp): .sce / .sci files give the same AST. getd() and genlib() folders
+// are appended to libDirs.
+bool isScilabPath(const std::string &path);
+SourceFile parseScilabFile(const std::string &path, const std::string &src, int id, std::vector<std::string> *libDirs);
+void scilabAddResumed(const std::string &name);
+const std::set<std::string> &scilabResumedNames();  // variables assigned through resume() anywhere
 
 // Unparse an expression in Octave's normalized style (used for func2str).
 std::string unparse(const ExprP &e);
@@ -187,17 +196,20 @@ struct Program {
   std::vector<std::string> searchPath;
   int entryFile = 0;
   bool usesGui = false;  // set by codegen: the program references graphics builtins
+  bool scilab = false;   // the program is written in Scilab
 };
 
 struct CodegenOptions {
   int gui = -1;  // -1 auto (compile the GUI runtime in when graphics functions are used), 0 off, 1 on
   bool lineDirectives = false;
   bool fastScalars = true;
+  int sciMode = -1;  // Scilab: the initial mode(), -1 = commands are not echoed (as `scilab-cli -f`)
 };
 
 std::string generateC(Program &prog, const CodegenOptions &opt);
 const std::string &runtimeSource();
 // Source of a library function/class written in the Octave language and embedded in octc (stdlib/*.m).
 bool stdlibSource(const std::string &name, std::string &out);
+bool scilabStdlibSource(const std::string &name, std::string &out);  // stdlib/scilab/*.sci
 
 }  // namespace octc

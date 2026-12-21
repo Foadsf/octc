@@ -724,6 +724,9 @@ static void gui_draw_focus(gcv *cv, double x0, double y0, double x1, double y1, 
 static int gui_enabled(gui_obj *o) { return !gui_is(o, "Enable", "off"); }
 
 /* Draw multi-line text (rows separated by '\n') inside a box. valign: 0 top 1 middle. */
+static double gr_tex(gcv *cv, gf_face *f, double px, const char *s, double x, double y, int halign, int valign,
+                     uint32_t c, int rot90, int measure_only);
+static int gui_block_tex; /* the control being drawn has a formula as its text (Scilab: "$...$") */
 static void gui_text_block(gcv *cv, gf_face *f, double px, const char *txt, double x0, double y0, double x1, double y1,
                            int halign, int valign, uint32_t col, double pad) {
   int nl = 1, k;
@@ -741,7 +744,8 @@ static void gui_text_block(gcv *cv, gf_face *f, double px, const char *txt, doub
     line[n] = 0;
     if (*p == '\n') p++;
     x = halign == 0 ? x0 + pad : halign == 1 ? (x0 + x1) / 2 : x1 - pad;
-    gr_text(cv, f, px, line, x, y + lh / 2 + (lh / 1.15 - lh) / 2 + (gf_ascent(f, px) - gf_descent(f, px)) / 2 -
+    if (gui_block_tex) gr_tex(cv, f, px, line, x, y + lh / 2, halign, 1, col, 0, 0);
+    else gr_text(cv, f, px, line, x, y + lh / 2 + (lh / 1.15 - lh) / 2 + (gf_ascent(f, px) - gf_descent(f, px)) / 2 -
                                      (gf_ascent(f, px) - gf_descent(f, px)) / 2,
             halign, 1, col, 0);
     y += lh;
@@ -799,6 +803,7 @@ static void gui_paint_uicontrol(gui_obj *o, gcv *cv, gui_obj *fig) {
   fpx *= s;
   if (x1 - x0 < 1 || y1 - y0 < 1) return;
   gr_clip_push(cv, x0 - 3 * s, y0 - 3 * s, x1 + 3 * s, y1 + 3 * s, save);
+  gui_block_tex = gui_is(o, "__tex__", "on");
   switch (st) {
   case US_TEXT:
   case US_FRAME:
@@ -807,7 +812,7 @@ static void gui_paint_uicontrol(gui_obj *o, gcv *cv, gui_obj *fig) {
       int sv2[4];
       txt = gui_string_all(o);
       gr_clip_push(cv, x0, y0, x1, y1, sv2);
-      gui_text_block(cv, f, fpx, txt, x0, y0, x1, y1, gui_halign(o, 1), 0, fg, 1 * s);
+      gui_text_block(cv, f, fpx, txt, x0, y0, x1, y1, gui_halign(o, 1), gui_is(o, "__valign__", "middle"), fg, 1 * s);
       gr_clip_pop(cv, sv2);
       free(txt);
     } else {
@@ -846,6 +851,13 @@ static void gui_paint_uicontrol(gui_obj *o, gcv *cv, gui_obj *fig) {
     uint32_t border = hot ? acc : gui_border_for(bg);
     gr_fill_rect(cv, x0, y0, x1, y1, bg);
     if (bs < 6 * s) bs = 6 * s;
+    if (gui_is(o, "__valign__", "middle") && gui_halign(o, 0)) { /* Scilab aligns the box together with its text */
+      double w;
+      txt = gui_string_all(o);
+      w = bs + 7 * s + gf_text_width(f, fpx, txt, -1);
+      free(txt);
+      if (w < x1 - x0) bx = gui_halign(o, 0) == 1 ? (x0 + x1 - w) / 2 : x1 - w;
+    }
     if (st == US_CHECK) {
       if (on) {
         double cx[3], cy[3];
@@ -1744,6 +1756,21 @@ static void gui_paint_text_obj(gui_obj *ax, gui_obj *t, gcv *cv) {
 
 static void gui_paint_legend(gui_obj *ax, gui_obj *lg, gcv *cv);
 
+/* text of a title or axis label for gr_tex: with Interpreter "none" its special characters are escaped */
+static char *gui_label_text(gui_obj *l) {
+  char *t = gui_string_all(l), *r, *w;
+  const char *p;
+  if (!gui_is(l, "Interpreter", "none") || !strpbrk(t, "\\{}_^")) return t;
+  w = r = (char *)oc_malloc(2 * strlen(t) + 1);
+  for (p = t; *p; p++) {
+    if (strchr("\\{}_^", *p)) *w++ = '\\';
+    *w++ = *p;
+  }
+  *w = 0;
+  free(t);
+  return r;
+}
+
 static gui_obj *gui_label_obj(gui_obj *ax, const char *prop) {
   OV *v = gui_get(ax, prop);
   if (!v || !oc_hasdata_cls(v->cls) || oc_numel(v) != 1) return NULL;
@@ -1993,7 +2020,7 @@ labels:
     double tfpx = fpx * gui_num(ax, "TitleFontSizeMultiplier", 1.1);
     double tick_h = gf_ascent(f, fpx) + gf_descent(f, fpx);
     if ((lbl = gui_label_obj(ax, "XLabel")) && lbl->alive && !gui_is(lbl, "Visible", "off")) {
-      char *t = gui_string_all(lbl);
+      char *t = gui_label_text(lbl);
       double c[3];
       gf_face *lf = gf_get(gui_strp(lbl, "FontName", (char[64]){0}, 64), gui_is(lbl, "FontWeight", "bold"));
       if (!gui_color(lbl, "Color", c)) memcpy(c, axc, sizeof c);
@@ -2002,7 +2029,7 @@ labels:
       free(t);
     }
     if ((lbl = gui_label_obj(ax, "YLabel")) && lbl->alive && !gui_is(lbl, "Visible", "off")) {
-      char *t = gui_string_all(lbl);
+      char *t = gui_label_text(lbl);
       double c[3];
       gf_face *lf = gf_get(gui_strp(lbl, "FontName", (char[64]){0}, 64), gui_is(lbl, "FontWeight", "bold"));
       if (!gui_color(lbl, "Color", c)) memcpy(c, ayc, sizeof c);
@@ -2016,7 +2043,7 @@ labels:
       free(t);
     }
     if ((lbl = gui_label_obj(ax, "Title")) && lbl->alive && !gui_is(lbl, "Visible", "off")) {
-      char *t = gui_string_all(lbl);
+      char *t = gui_label_text(lbl);
       double c[3];
       gf_face *lf = gf_get(gui_strp(lbl, "FontName", (char[64]){0}, 64), gui_is(lbl, "FontWeight", "bold") || gui_is(ax, "TitleFontWeight", "bold"));
       if (!gui_color(lbl, "Color", c)) memcpy(c, axc, sizeof c);
@@ -2126,7 +2153,10 @@ static void gui_paint_children(gui_obj *parent, gcv *cv, gui_obj *fig) {
   gr_clip_push(cv, cx * cv->s, cy * cv->s, (cx + cw) * cv->s, (cy + ch) * cv->s, save);
   for (i = 0; i < parent->nkids; i++) {
     gui_obj *c = parent->kids[i];
-    if (!c->alive || gui_is(c, "Visible", "off")) continue;
+    if (!c->alive) continue;
+    /* an axes with Visible off still shows its plots; __hidden__ (Scilab's visible = "off") hides everything */
+    if (gui_is(c, "Visible", "off") && (c->type != GT_AXES || gui_is(c, "__colorbar__", "on"))) continue;
+    if (gui_is(c, "__hidden__", "on")) continue;
     if (c->type == GT_UIMENU || c->type == GT_LEGEND) continue;
     gui_rect(c, &c->lx, &c->ly, &c->lw, &c->lh);
     if (c->type == GT_UIPANEL || c->type == GT_UIBUTTONGROUP) {
@@ -2149,10 +2179,12 @@ static void gui_paint_children(gui_obj *parent, gcv *cv, gui_obj *fig) {
 
 static void gui_paint_menubar(gui_obj *fig, gcv *cv);
 
+static void (*gui_layout_hook)(gui_obj *fig); /* layout managers of the Scilab layer (gui_scilab.c) */
 static void gui_render_figure(gui_obj *fig, gcv *cv) {
   static const double def_bg[3] = {0.94, 0.94, 0.94};
   uint32_t bg = gui_col(fig, "Color", def_bg, 1);
   size_t k, n = (size_t)cv->w * (size_t)cv->h;
+  if (gui_layout_hook) gui_layout_hook(fig);
   for (k = 0; k < n; k++) cv->p[k] = bg;
   gui_paint_children(fig, cv, fig);
   gui_paint_menubar(fig, cv);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(octc VERSION 0.11.0 LANGUAGES CXX)
+project(octc VERSION 0.12.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,7 +18,9 @@ set(RT_SOURCES ${RT_DIR}/octrt.h ${RT_DIR}/builtins.def ${RT_DIR}/octrt_core.c
                ${RT_DIR}/octrt_ops.c ${RT_DIR}/octrt_lib.c ${RT_DIR}/octrt_str.c
                ${RT_DIR}/octrt_sys.c ${RT_DIR}/octrt_num.c ${RT_DIR}/num_builtins.def
                ${RT_DIR}/octrt_io.c ${RT_DIR}/io_builtins.def ${RT_IO_SOURCES} ${RT_DIR}/octrt_lang.c ${RT_DIR}/octrt_lang.h
-               ${RT_DIR}/octrt_gui.c ${RT_GUI_SOURCES})
+               ${RT_DIR}/octrt_gui.c ${RT_GUI_SOURCES}
+               ${RT_DIR}/octrt_sci.c ${RT_DIR}/octrt_sci.h ${RT_DIR}/sci_core.c ${RT_DIR}/sci_disp.c
+               ${RT_DIR}/sci_poly.c ${RT_DIR}/sci_str.c ${RT_DIR}/sci_lib.c ${RT_DIR}/sci_builtins.def ${RT_DIR}/sci_gui.def)
 set(EMBED_INC ${CMAKE_CURRENT_BINARY_DIR}/gen/runtime_embed.inc)
 
 add_custom_command(
@@ -37,8 +39,17 @@ add_custom_command(
           -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
   DEPENDS ${STD_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
   COMMENT "Embedding the octc .m library")
+file(GLOB SCISTD_SOURCES CONFIGURE_DEPENDS ${STD_DIR}/scilab/*.sci)
+set(SCISTD_INC ${CMAKE_CURRENT_BINARY_DIR}/gen/stdlib_sci_embed.inc)
+add_custom_command(
+  OUTPUT ${SCISTD_INC}
+  COMMAND ${CMAKE_COMMAND} -DSTD_DIR=${STD_DIR}/scilab -DOUT=${SCISTD_INC} -DPATTERN=*.sci
+          -DTABLE_NAME=kOctcSciStdlib -DPREFIX=kSci_
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
+  DEPENDS ${SCISTD_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
+  COMMENT "Embedding the octc .sci library")
 
-add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/codegen.cpp src/toolchain_bundle.cpp ${EMBED_INC} ${STD_INC})
+add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/scilab.cpp src/codegen.cpp src/toolchain_bundle.cpp ${EMBED_INC} ${STD_INC} ${SCISTD_INC})
 target_include_directories(octc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen src)
 if(WIN32)
   target_compile_definitions(octc PRIVATE _CRT_SECURE_NO_WARNINGS)

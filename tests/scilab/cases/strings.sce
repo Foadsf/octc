@@ -1,0 +1,47 @@
+mode(0)
+s = "Hello, World"
+length(s)
+convstr(s, "u")
+convstr(s)
+part(s, 1:5)
+part(s, $:-1:1)
+strindex(s, "o")
+strsubst(s, "World", "Scilab")
+tok = strsplit("a,b;c", [",", ";"])
+tokens("one two  three")
+strcat(["a" "b" "c"], "-")
+strrev("abc")
+stripblanks("   padded  ") + "|"
+grep(["alpha" "beta" "gamma"], "a")
+grep(["alpha" "beta" "gamma"], "mm")
+[a, b, m] = regexp("x=12, y=345", "/[0-9]+/")
+regexp("abc", "/z/")
+strsubst("aaa111bbb", "/[0-9]+/", "-", "r")
+string([1.5 2; 3 4])
+string(%pi)
+"n = " + string(42)
+strtod("2.5e3")
+evstr("[1 2 3]*2")
+ascii("AZ")
+ascii([72 105])
+msprintf("%5.2f|%-6s|%03d", %pi, "ab", 7)
+mprintf("%s has %d items\n", "list", 3);
+mprintf("%d: %s\n", [1; 2; 3], ["x"; "y"; "z"]);
+strcmp("a", "b")
+"abc" == "abc"
+["a" "b"] == ["a" "c"]
+isempty("")
+emptystr(2, 2)
+dec2bin(10)
+dec2hex(255)
+hex2dec("1F")
+bin2dec("1010")
+justify(["a" "bbb"; "cc" "d"], "r")
+isalphanum("a_1")
+strncpy("abcdef", 3)
+sci2exp([1 2; 3 4])
+length(["ab" "cde"; "f" ""])
+x = "it''s"
+y = 'say ""hi""'
+size(["a" "b"; "c" "d"])
+gsort(["pear" "apple" "fig"], "g", "i")

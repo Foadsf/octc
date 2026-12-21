@@ -1,0 +1,158 @@
+#> Q=[2 0;0 2];p=[-2;-5];C=[1 2;-1 2;-1 -2];b=[6;2;2];
+#> f
+!! Undefined variable: f
+#> [x,iact,iter,f]=qp_solve([4 -2;-2 4],[6;0],[1 1;1 -1],[2;0],1);x
+ x = [2x1 double]
+   1.5
+   0.5
+#> f
+ f =
+  -5.5
+#> [x,lagr]=qld(Q,p,C,b,[0;0],[10;10],0)
+ x = [2x1 double]
+   1.4
+   1.7
+ lagr = [7x1 double]
+   0.
+   0.8
+   0.
+   0.
+   0.
+   0.
+   0.
+#> deff("y=ff(z)","y=z^2");intc(0,1+%i,ff)
+ ans =
+  -0.6666667 + 0.6666667i
+#> deff("y=fg(z)","y=1/z");clean(intl(0,2*%pi,0,1,fg))
+ ans =
+   0. + 6.2831853i
+#> X=[0 0;1 1;1 0];Y=[0 0;0 1;1 1];deff("z=h(x,y)","z=cos(x+y)");I=int2d(X,Y,h)
+ I =
+   0.4967514
+#> linear_interpn([0.5 1.5 4],0:2,[1 3 2])
+ ans = [1x3 double]
+   2.   2.5   2.
+#> linear_interpn([0.5 1.5 4],0:2,[1 3 2],"C0")
+ ans = [1x3 double]
+   2.   2.5   2.
+#> linear_interpn(0.5,0.25,0:1,0:1,[1 2;3 4])
+ ans =
+   2.25
+#> linear_interpn([-1 4.5],0:2,[1 3 1],"periodic")
+ ans = [1x2 double]
+   3.   2.
+#> buttmag(3,2,[1 2 4])
+ ans = [1x3 double]
+   0.9846154   0.5   0.0153846
+#> cheb1mag(3,2,0.5,[1 2 4])
+ ans = [1x3 double]
+   0.8   0.8   0.0058824
+#> [pols,gain]=zpbutt(3,2)
+ pols = [1x3 double]
+  -1. + 1.7320508i  -2. + 2.449D-16i  -1. - 1.7320508i
+ gain =
+   8.
+#> [pols,gain]=zpch1(4,0.5,2)
+ pols = [1x4 double]
+         column 1 to 3
+  -0.2822635 + 1.9694111i  -0.6814445 + 0.8157568i  -0.6814445 - 0.8157568i
+         column 4
+  -0.2822635 - 1.9694111i
+ gain =
+   4.0000000
+#> [hs,p,z,g]=analpf(2,"butt",[0 0],3);hs
+ hs = [rational] of s
+           9
+   ------------------
+   9 +4.2426407s +s^2
+#> g
+ g =
+   9.
+#> hs=analpf(3,"cheb1",[0.1 0],1)
+ hs = [rational] of s
+                  0.5161854
+   ---------------------------------------
+   0.5161854 +1.2715789s +1.021351s^2 +s^3
+#> hz=iir(3,"lp","butt",[0.1 0],[0 0])
+ hz = [rational] of z
+   0.0180989 +0.0542968z +0.0542968z^2 +0.0180989z^3
+   -------------------------------------------------
+       -0.2780599 +1.1828933z -1.7600419z^2 +z^3
+#> hz=iir(2,"hp","butt",[0.2 0],[0 0])
+ hz = [rational] of z
+   0.3913358 -0.7826715z +0.3913358z^2
+   -----------------------------------
+       0.1958157 -0.3695274z +z^2
+#> hz=iir(3,"lp","cheb1",[0.1 0],[0.1 0])
+ hz = [rational] of z
+   0.0119332 +0.0357995z +0.0357995z^2 +0.0119332z^3
+   -------------------------------------------------
+       -0.528829 +1.7434997z -2.1192053z^2 +z^3
+#> [hz,p,z,g]=iir(2,"lp","butt",[0.1 0],[0 0]);p
+!! Wrong number of output arguments.
+#> z
+ z =
+    []
+#> g
+ g =
+   9.
+#> wft=wfir("lp",5,[0.2 0],"hm",[0 0])
+ wft = [1x5 double]
+   0.0074839   0.1634746   0.4   0.1634746   0.0074839
+#> wft=wfir("bp",7,[0.1 0.3],"re",[0 0])
+ wft = [1x7 double]
+         column 1 to 6
+  -0.1632762  -0.2449143   0.1156328   0.4   0.1156328  -0.2449143
+         column 7
+  -0.1632762
+#> wft=wfir("hp",5,[0.2 0],"hn",[0 0])
+ wft = [1x5 double]
+   0.  -0.1513653   0.6  -0.1513653   0.
+#> wft=wfir("sb",5,[0.1 0.3],"kr",[4 0])
+ wft = [1x5 double]
+   0.0216701  -0.0732455   0.6  -0.0732455   0.0216701
+#> [xm,fr]=frmag([1 2 1],4)
+ xm = [1x4 double]
+   4.   3.4142136   2.   0.5857864
+ fr = [1x4 double]
+   0.   0.125   0.25   0.375
+#> [xm,fr]=frmag(%z+1,%z-0.5,3)
+ xm = [1x3 double]
+   4.   2.   0.7559289
+ fr = [1x3 double]
+   0.   0.1666667   0.3333333
+#> [U,c]=givens(3,4)
+ U = [2x2 double]
+   0.6   0.8
+  -0.8   0.6
+ c = [2x1 double]
+   5.
+   0.
+#> givens([1;2])
+ ans = [2x2 double]
+   0.4472136   0.8944272
+  -0.8944272   0.4472136
+#> householder([1;2;2],[1;0;0])
+ ans = [3x1 double]
+  -0.5773503
+   0.5773503
+   0.5773503
+#> testmatrix("magi",3)
+!! Undefined variable: testmatrix
+#> testmatrix("magi",4)
+!! Undefined variable: testmatrix
+#> testmatrix("magi",6)
+!! Undefined variable: testmatrix
+#> testmatrix("frank",4)
+!! Undefined variable: testmatrix
+#> testmatrix("hilb",3)
+!! Undefined variable: testmatrix
+#> testmatrix("magi",5)
+!! Undefined variable: testmatrix
+#> etime([2020 1 2 0 0 5],[2020 1 1 23 59 0])
+ ans =
+   65.
+#> y=ode_discrete(1,0,0:3,deff("y=fd(k,x)","y=x*2+k"))
+!! Undefined variable: ode_discrete
+#> deff("y=fd(k,x)","y=x*2+k");y=ode_discrete(1,0,0:3,fd)
+!! Undefined variable: ode_discrete

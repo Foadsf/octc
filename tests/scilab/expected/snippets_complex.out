@@ -1,0 +1,220 @@
+#> %i*%i
+ ans =
+  -1. + 0.i
+#> %i^2
+ ans =
+  -1. + 0.i
+#> (1+%i)*(1-%i)
+ ans =
+   2. + 0.i
+#> %i-%i
+ ans =
+   0. + 0.i
+#> exp(%i*%pi)
+ ans =
+  -1. + 1.225D-16i
+#> abs(%i)
+ ans =
+   1.
+#> 0*%i
+ ans =
+   0. + 0.i
+#> x=[1+%i 2];x(2)
+ ans =
+   2.
+#> x(1)
+ ans =
+   1. + i
+#> real(x)
+ ans = [1x2 double]
+   1.   2.
+#> sqrt([4 9])
+ ans = [1x2 double]
+   2.   3.
+#> sqrt([-4 9])
+ ans = [1x2 double]
+   0. + 2.i   3. + 0.i
+#> sum([1+%i 1-%i])
+ ans =
+   2. + 0.i
+#> conj(2)
+ ans =
+   2.
+#> (-8)^(1/3)
+ ans =
+   1. + 1.7320508i
+#> [-1 4].^0.5
+ ans = [1x2 double]
+   6.123D-17 + i     2. + 0.i
+#> (-1)^0.5
+ ans =
+   6.123D-17 + i
+#> (-2)^2
+ ans =
+   4.
+#> roots([1 -3 2])
+ ans = [2x1 double]
+   2. + 0.i
+   1. + 0.i
+#> spec([2 0;0 3])
+ ans = [2x1 double]
+   2.
+   3.
+#> spec([0 1;-1 0])
+ ans = [2x1 double]
+   0. + i
+   0. - i
+#> [v,d]=spec([2 0;0 3])
+ v = [2x2 double]
+   1.   0.
+   0.   1.
+ d = [2x2 double]
+   2.   0.
+   0.   3.
+#> [q,r]=qr([1 2;3 4]);r
+ r = [2x2 double]
+  -3.1622777  -4.4271887
+   0.         -0.6324555
+#> [l,u]=lu([1 2;3 4])
+ l = [2x2 double]
+   0.3333333   1.
+   1.          0.
+ u = [2x2 double]
+   3.   4.
+   0.   0.6666667
+#> [l,u,p]=lu([1 2;3 4])
+ l = [2x2 double]
+   1.          0.
+   0.3333333   1.
+ u = [2x2 double]
+   3.   4.
+   0.   0.6666667
+ p = [2x2 double]
+   0.   1.
+   1.   0.
+#> [u,s,v]=svd([3 0;0 4]);s
+ s = [2x2 double]
+   4.   0.
+   0.   3.
+#> svd([3 0;0 4])
+ ans = [2x1 double]
+   4.
+   3.
+#> chol([4 2;2 3])
+ ans = [2x2 double]
+   2.   1.
+   0.   1.4142136
+#> expm([0 1;0 0])
+ ans = [2x2 double]
+   1.   1.
+   0.   1.
+#> logm([1 0;0 1])
+ ans = [2x2 double]
+   0.   0.
+   0.   0.
+#> sqrtm([4 0;0 9])
+ ans = [2x2 double]
+   2.   0.
+   0.   3.
+#> orth([1 0;0 1])
+ ans = [2x2 double]
+   1.   0.
+   0.   1.
+#> pinv([1 2;3 4])
+ ans = [2x2 double]
+  -2.    1.
+   1.5  -0.5
+#> [1 2;3 4]\[5;6]
+ ans = [2x1 double]
+  -4.0000000
+   4.5000000
+#> [1 2;3 4]/[5 6;7 8]
+ ans = [2x2 double]
+   3.  -2.
+   2.  -1.
+#> 1/[1 2]
+!! Operator /: Wrong dimensions for operation [1x1] / [1x2], same number of columns expected.
+#> function yd=fo(t,y), yd=-y, endfunction
+#> function y=fz(x), y=x^2-2, endfunction
+#> x=fsolve(1,fz)
+ x =
+   1.4142136
+#> function [f,g,ind]=co(x,ind), f=(x-3)^2; g=2*(x-3); endfunction
+#> [f,x]=optim(co,0)
+ f =
+   0.
+ x =
+   3.
+#> x=fminsearch(fz,1);abs(x)<1e-3
+ ans =
+  T
+#> [x,f]=lsqrsolve([0;0],deff("y=ff(x,m)","y=[x(1)-1;x(2)-2]"),2)
+ x = [2x1 double]
+   1.
+   2.
+ f = [2x1 double]
+   0.
+   0.
+#> x=getdate();size(x)
+ ans = [1x2 double]
+   1.   10.
+#> mdelete("zz_t.txt");isfile("zz_t.txt")
+ ans =
+  F
+#> fileparts("/a/b/c.txt")
+ ans =
+  "\a\b\"
+#> [p,f,e]=fileparts("/a/b/c.txt")
+ p =
+  "\a\b\"
+ f =
+  "c"
+ e =
+  ".txt"
+#> fullfile("a","b")
+ ans =
+  "a\b"
+#> basename("a/b.c")
+ ans =
+  "b"
+#> x=fieldnames(struct("a",1,"b",2))
+ x = [2x1 string]
+  "a"
+  "b"
+#> x=getfield(1,list(4,5))
+ x =
+   4.
+#> x=getfield("a",struct("a",7))
+ x =
+   7.
+#> x=list2vec(list(1,2))
+ x = [2x1 double]
+   1.
+   2.
+#> x=cellfun("isempty",{1,[]})
+!! Undefined variable: cellfun
+#> x=iconvert(5,1)
+ x = [int8]
+  5
+#> x=sum(1:10)
+ x =
+   55.
+#> x=%eps
+ x =
+   2.220D-16
+#> x=nearfloat("succ",1)
+ x =
+   1.0000000
+#> x=cumsum(1:4)
+ x = [1x4 double]
+   1.   3.   6.   10.
+#> x=mean([1 2;3 4],"c")
+ x = [2x1 double]
+   1.5
+   3.5
+#> x=max(1,2,3)
+ x =
+   3.
+#> x=max(list(1,5))
+ x =
+   5.

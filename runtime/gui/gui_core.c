@@ -30,6 +30,9 @@ static void gui_defaults(gui_obj *o);
 static void gui_init(void);
 static void gui_paint_now(gui_obj *fig);
 
+/* set by the Scilab layer (gui_scilab.c): string callbacks */
+static void (*gui_cb_hook)(gui_obj *src, OV *cb, const char *prop);
+
 static gui_obj *gui_root(void) {
   if (!gui_rootobj) {
     gui_rootobj = (gui_obj *)oc_calloc(1, sizeof(gui_obj));
@@ -1460,6 +1463,10 @@ static void gui_invoke(gui_obj *src, OV *cb, OV *evt, const char *prop) {
   OV *fh = NULL;
   oc_try t;
   if (gui_cb_empty(cb)) return;
+  if (gui_cb_hook && cb->cls == OC_CHAR) {
+    gui_cb_hook(src, cb, prop);
+    return;
+  }
   if (gui_ncbo < 64) gui_cbo_stack[gui_ncbo] = src;
   gui_ncbo++;
   gui_put(gui_root(), "CallbackObject", oc_scalar(src->h));
@@ -2653,8 +2660,10 @@ static void gui_pause_hook(double s) {
 
 static void gui_delete_hook(OV *v);
 static void gui_hooks_install(void) {
+#ifndef OCTC_SCILAB /* gui_scilab.c installs its own */
   oc_hook_main_end = gui_main_end;
   oc_hook_pause = gui_pause_hook;
+#endif
   oc_hook_delete_handles = gui_delete_hook;
 }
 

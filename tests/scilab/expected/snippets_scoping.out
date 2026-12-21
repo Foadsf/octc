@@ -1,0 +1,64 @@
+#> function r=f1(x) | function y=h(z) |   y=z+1; | endfunction | r=h(x); | endfunction
+#> function r=f2(x) | function y=h(z) |   y=z*10; | endfunction | r=h(x); | endfunction
+#> f1(1)
+ ans =
+   2.
+#> f2(1)
+ ans =
+   10.
+#> f1(1)
+ ans =
+   2.
+#> function r=f3(x) | deff("y=u(t)","y=t+x"); a=u(1); | deff("y=u(t)","y=t*x"); r=[a u(4)]; | endfunction
+#> deff("y=u(t)","y=t^2"); u(3)
+ ans =
+   9.
+#> function r=f4(n) | function y=fact(k) |  if k<=1 then y=1; else y=k*fact(k-1); end | endfunction | r=fact(n); | endfunction
+#> f4(5)
+ ans =
+   120.
+#> function r=f5(n) | function varargout=mm(k) |  varargout=list(k,k+1); | endfunction | [a,b]=mm(n); r=[a b]; | endfunction
+#> f5(5)
+ ans = [1x2 double]
+   5.   6.
+#> function r=f6() | function y=bad(k) |  y=k+undefinedvar; | endfunction | r=bad(1); | endfunction
+#> f6()
+!! Undefined variable: undefinedvar
+#> function f=mk(n) | function y=ad(k) |  y=k+1; | endfunction | f=ad; | endfunction
+#> g=mk(1); g(2)
+ ans =
+   3.
+#> typeof(g)
+ ans =
+  "function"
+#> fact(3)
+!! Undefined variable: fact
+#> x=5; function r=cb(), r=x*2; endfunction, cb()
+ ans =
+   10.
+#> fd=deff("y=q(x)","y=x+7")
+ fd = function
+[y]=fd(x)
+#> window("kr",5,4)
+ ans = [1x5 double]
+   0.0884805   0.6334318   1.   0.6334318   0.0884805
+#> S=syslin("c",[1 2;3 4],[1;0],[0 1]);[a,b,c,d]=abcd(S)
+ a = [2x2 double]
+   1.   2.
+   3.   4.
+ b = [2x1 double]
+   1.
+   0.
+ c = [1x2 double]
+   0.   1.
+ d =
+   0.
+#> nanmean([%nan %nan])
+ ans =
+   Nan
+#> nansum([%nan %nan])
+ ans =
+   0.
+#> nanmedian([%nan %nan])
+ ans =
+   Nan

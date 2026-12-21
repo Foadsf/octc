@@ -1,0 +1,106 @@
+#> function r=b1(x) | arguments | x {mustBeNonpositive} | end | r=1; | endfunction
+#> b1(-1);
+#> b1(1)
+!! b1: Wrong value for input argument #1: Non positive numbers expected.
+#> function r=b2(x) | arguments | x {mustBeNonnegative} | end | r=1; | endfunction
+#> b2(1);
+#> b2(-1)
+!! b2: Wrong value for input argument #1: Non negative numbers expected.
+#> function r=b3(x) | arguments | x {mustBeNegative} | end | r=1; | endfunction
+#> b3(-1);
+#> b3(1)
+!! b3: Wrong value for input argument #1: Negative numbers expected.
+#> function r=b4(x) | arguments | x {mustBeReal} | end | r=1; | endfunction
+#> b4(1);
+#> b4(%i)
+!! b4: Wrong value for input argument #1: Real numbers expected.
+#> function r=b5(x) | arguments | x {mustBeNumeric} | end | r=1; | endfunction
+#> b5(1);
+#> b5("a")
+!! b5: Wrong type for input argument #1: Must be numeric values.
+#> function r=b6(x) | arguments | x {mustBeNumericOrBoolean} | end | r=1; | endfunction
+#> b6(%t);
+#> b6("a")
+!! b6: Wrong type for input argument #1: Must be numeric values or boolean.
+#> function r=b7(x) | arguments | x {mustBeFinite} | end | r=1; | endfunction
+#> b7(1);
+#> b7(%inf)
+!! b7: Wrong value for input argument #1: Finite numbers expected.
+#> function r=b8(x) | arguments | x {mustBeNonzero} | end | r=1; | endfunction
+#> b8(1);
+#> b8(0)
+!! b8: Wrong value for input argument #1: Zero are not allowed.
+#> function r=b9(x) | arguments | x {mustBeScalar} | end | r=1; | endfunction
+#> b9(1);
+#> b9([1,2])
+!! b9: Wrong type for input argument #1: Must be a scalar.
+#> function r=b10(x) | arguments | x {mustBeScalarOrEmpty} | end | r=1; | endfunction
+#> b10([]);
+#> b10([1,2])
+!! b10: Wrong type for input argument #1: Must be a scalar or empty.
+#> function r=b11(x) | arguments | x {mustBeVector} | end | r=1; | endfunction
+#> b11([1,2]);
+#> b11(eye(2,2))
+!! b11: Wrong type for input argument #1: Must be a vector.
+#> function r=b12(x) | arguments | x {mustBeRow} | end | r=1; | endfunction
+#> b12([1,2]);
+#> b12([1;2])
+!! b12: Wrong type for input argument #1: Must be a row vector.
+#> function r=b13(x) | arguments | x {mustBeColumn} | end | r=1; | endfunction
+#> b13([1;2]);
+#> b13([1,2])
+!! b13: Wrong type for input argument #1: Must be a column vector.
+#> function r=b14(x) | arguments | x {mustBeSquare} | end | r=1; | endfunction
+#> b14(eye(2,2));
+#> b14([1,2])
+!! b14: Wrong type for input argument #1: Must be a square matrix.
+#> function r=b15(x) | arguments | x {mustBeNonNan} | end | r=1; | endfunction
+#> b15(1);
+#> b15(%nan)
+!! b15: Wrong value for input argument #1: Nan are not allowed.
+#> function r=b20(x) | arguments | x {mustBeFile} | end | r=1; | endfunction
+#> b20("x");
+!! b20: Wrong type for input argument #1: Must be a file.
+#> b20("nofile")
+!! b20: Wrong type for input argument #1: Must be a file.
+#> function r=b23(x) | arguments | x {mustBeGreaterThan(x,2)} | end | r=1; | endfunction
+#> b23(3);
+#> b23(1)
+!! b23: Wrong value for input argument #1: Must be > 2.
+#> function r=b24(x) | arguments | x {mustBeGreaterThanOrEqual(x,2)} | end | r=1; | endfunction
+#> b24(2);
+#> b24(1)
+!! b24: Wrong value for input argument #1: Must be >= 2.
+#> function r=b25(x) | arguments | x {mustBeLessThan(x,2)} | end | r=1; | endfunction
+#> b25(1);
+#> b25(3)
+!! b25: Wrong value for input argument #1: Must be < 2.
+#> function r=b26(x) | arguments | x {mustBeLessThanOrEqual(x,2)} | end | r=1; | endfunction
+#> b26(2);
+#> b26(3)
+!! b26: Wrong value for input argument #1: Must be <= 2.
+#> function r=b27(x) | arguments | x {mustBeInRange(x,1,3)} | end | r=1; | endfunction
+#> b27(2);
+#> b27(5)
+!! b27: Wrong value for input argument #1: Must be in range [1, 3].
+#> function r=b28(x) | arguments | x {mustBeA(x,"string")} | end | r=1; | endfunction
+#> b28("a");
+#> b28(1)
+!! b28: Wrong type for input argument #1: Must be in "string".
+#> function r=b29(x) | arguments | x {mustBeMember(x,[1,2])} | end | r=1; | endfunction
+#> b29(1);
+#> b29(3)
+!! b29: Wrong value for input argument #1: Must be in [1,2].
+#> function r=b30(x) | arguments | x {mustBeSameType(x,1)} | end | r=1; | endfunction
+#> b30(1);
+#> b30("a")
+!! b30: Wrong type for input argument #1: Must be same type of #0.
+#> function r=b31(x) | arguments | x {mustBeEqualDims(x,1)} | end | r=1; | endfunction
+#> b31(1);
+#> b31([1,2])
+!! b31: Wrong size for input argument #1: Must be of the same dimensions of #0.
+#> function r=c1(x) | arguments | x | end | r=1; | endfunction
+#> c1()
+!! c1: Wrong number of input argument(s): 1 expected.
+#> c1(1,2)
+!! Wrong number of input arguments.

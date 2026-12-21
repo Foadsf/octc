@@ -37,6 +37,7 @@ using namespace octc;
 
 #include "runtime_embed.inc"
 #include "stdlib_embed.inc"
+#include "stdlib_sci_embed.inc"
 
 namespace octc {
 const std::string &runtimeSource() {
@@ -47,6 +48,14 @@ bool stdlibSource(const std::string &name, std::string &out) {
   for (int i = 0; kOctcStdlib[i].name; i++)
     if (name == kOctcStdlib[i].name) {
       out.assign(reinterpret_cast<const char *>(kOctcStdlib[i].data), kOctcStdlib[i].len);
+      return true;
+    }
+  return false;
+}
+bool scilabStdlibSource(const std::string &name, std::string &out) {
+  for (int i = 0; kOctcSciStdlib[i].name; i++)
+    if (name == kOctcSciStdlib[i].name) {
+      out.assign(reinterpret_cast<const char *>(kOctcSciStdlib[i].data), kOctcSciStdlib[i].len);
       return true;
     }
   return false;
@@ -259,10 +268,11 @@ struct Options {
   int gui = -1;            // --gui / --no-gui (default: automatic)
   bool windowed = false;   // --windowed: GUI-subsystem executable on Windows (no console window)
   bool usesGui = false;    // set after code generation
+  int sciMode = -1;        // --mode: initial mode() of a Scilab program
 };
 
 static void usage(std::ostream &o) {
-  o << "octc " OCTC_VERSION " - ahead-of-time compiler for GNU Octave (.m) programs\n\n"
+  o << "octc " OCTC_VERSION " - ahead-of-time compiler for GNU Octave (.m) and Scilab (.sce, .sci) programs\n\n"
        "Usage:\n"
        "  octc [build] <main.m> [more.m ...] [options]   compile to a native executable\n"
        "  octc run <main.m> [options] [-- args...]       compile and run\n"
@@ -284,6 +294,8 @@ static void usage(std::ostream &o) {
        "  --gui | --no-gui     force the native GUI runtime in or out (default: included when the\n"
        "                       program calls graphics functions such as figure, uicontrol, plot)\n"
        "  --windowed           Windows: build a GUI-subsystem executable (no console window)\n"
+       "  --mode <n>           Scilab: initial mode(); 0 echoes results as in the console, -1 is silent\n"
+       "                       (default: -1, as `scilab-cli -f main.sce`)\n"
        "  -g                   include debug info (implies --no-strip)\n"
        "  --no-strip           keep symbols\n"
        "  --line               emit #line directives that map C back to .m lines\n"
@@ -334,6 +346,7 @@ static Options parseArgs(int argc, char **argv) {
     else if (a == "--gui") o.gui = 1;
     else if (a == "--no-gui") o.gui = 0;
     else if (a == "--windowed") o.windowed = true;
+    else if (a == "--mode") o.sciMode = std::atoi(need("--mode").c_str());
     else if (a == "-g") {
       o.debug = true;
       o.strip = false;
@@ -542,10 +555,13 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
 // ---------------------------------------------------------------- compile pipeline
 static Program loadProgram(const Options &o) {
   Program prog;
+  std::vector<std::string> libDirs;
+  prog.scilab = isScilabPath(o.inputs[0]);
   for (size_t i = 0; i < o.inputs.size(); i++) {
     fs::path p = o.inputs[i];
     std::string src = readFile(p);
-    SourceFile sf = parseFile(p.string(), src, (int)i);
+    if (isScilabPath(p.string()) != prog.scilab) throw std::runtime_error("Octave and Scilab files cannot be mixed in one program");
+    SourceFile sf = prog.scilab ? parseScilabFile(p.string(), src, (int)i, &libDirs) : parseFile(p.string(), src, (int)i);
     // a file inside +pkg folders belongs to that package; its parent directory joins the search path
     fs::path d = fs::absolute(p).parent_path();
     std::string pkg;
@@ -558,6 +574,19 @@ static Program loadProgram(const Options &o) {
       prog.searchPath.push_back(d.string());
     }
     prog.files.push_back(std::move(sf));
+  }
+  // getd(folder) / genlib(name, folder): every .sci file of the folder joins the program
+  for (size_t k = 0; k < libDirs.size(); k++) {
+    std::error_code ec;
+    std::vector<fs::path> found;
+    for (auto &it : fs::directory_iterator(libDirs[k], ec))
+      if (it.path().extension() == ".sci") found.push_back(it.path());
+    std::sort(found.begin(), found.end());
+    for (auto &p : found) {
+      bool have = false;
+      for (auto &f : prog.files) have |= fs::equivalent(f.path, p, ec);
+      if (!have) prog.files.push_back(parseScilabFile(p.string(), readFile(p), (int)prog.files.size(), &libDirs));
+    }
   }
   prog.entryFile = 0;
   fs::path dir = fs::absolute(fs::path(o.inputs[0])).parent_path();
@@ -711,6 +740,7 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
   CodegenOptions co;
   co.lineDirectives = o.lineDirectives;
   co.gui = o.gui;
+  co.sciMode = o.sciMode;
   std::string csrc = generateC(prog, co);
   o.usesGui = prog.usesGui;
   if (gVerbose && o.usesGui) std::cerr << "octc: graphics functions used: including the native GUI runtime\n";
@@ -810,7 +840,7 @@ int main(int argc, char **argv) {
     return argc < 2 ? 2 : 0;
   }
   if (o.cmd == "version") {
-    std::cout << "octc " OCTC_VERSION " (GNU Octave language, C11 backend; host " << hostOS() << ")\n";
+    std::cout << "octc " OCTC_VERSION " (GNU Octave and Scilab languages, C11 backend; host " << hostOS() << ")\n";
     return 0;
   }
   if (o.cmd == "doctor") return cmdDoctor();

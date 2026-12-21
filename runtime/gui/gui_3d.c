@@ -1411,7 +1411,7 @@ static void gui_paint_axes3d(gui_obj *ax, gcv *cv) {
               uint32_t colr = k == 0 ? cax : k == 1 ? cay : caz;
               lbl = gui_label_obj(ax, props[k]);
               if (!lbl || !lbl->alive || gui_is(lbl, "Visible", "off")) continue;
-              t = gui_string_all(lbl);
+              t = gui_label_text(lbl);
               if (!t[0]) {
                 free(t);
                 continue;
@@ -1463,7 +1463,7 @@ labels3:
     double tfpx = fpx * gui_num(ax, "TitleFontSizeMultiplier", 1.1);
     lbl = gui_label_obj(ax, "Title");
     if (lbl && lbl->alive && !gui_is(lbl, "Visible", "off")) {
-      char *t = gui_string_all(lbl);
+      char *t = gui_label_text(lbl);
       double c[3];
       gf_face *lf = gf_get(gui_strp(lbl, "FontName", (char[64]){0}, 64),
                            gui_is(lbl, "FontWeight", "bold") || gui_is(ax, "TitleFontWeight", "bold"));

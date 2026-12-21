@@ -1,0 +1,56 @@
+lhs=3 rhs=3
+ a =
+   10.
+ b =
+   20.
+ c =
+   30.
+lhs=0 rhs=1
+ ans =
+   10.
+ ans =
+   15.
+ ans =
+   10.
+ s =
+   7.
+ p =
+   12.
+ ans =
+   7.
+ ans =
+   203.
+ count =
+   3.
+ ans =
+   4.
+ ans =
+   8.
+ ans =
+   2.
+ m =
+   5.
+ ang =
+   0.9272952
+ ans =
+   10.
+ ans =
+  "function"
+ ans =
+   8.
+ offset =
+   7.
+ ans = [1x4 double]
+   0.5403023  -0.4161468  -0.9899925  -0.6536436
+ w =
+   25.
+ ierr =
+   10000.
+ ans =
+  "oops"
+ ans =
+  T
+ ans =
+  F
+ ans =
+  F

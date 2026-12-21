@@ -1,0 +1,105 @@
+ s =
+  "Hello, World"
+ ans =
+   12.
+ ans =
+  "HELLO, WORLD"
+ ans =
+  "hello, world"
+ ans =
+  "Hello"
+ ans =
+  "dlroW ,olleH"
+ ans = [1x2 double]
+   5.   9.
+ ans =
+  "Hello, Scilab"
+ tok = [3x1 string]
+  "a"
+  "b"
+  "c"
+ ans = [3x1 string]
+  "one"
+  "two"
+  "three"
+ ans =
+  "a-b-c"
+ ans =
+  "cba"
+ ans =
+  "padded|"
+ ans = [1x3 double]
+   1.   2.   3.
+ ans =
+   3.
+ a = [1x2 double]
+   3.   9.
+ b = [1x2 double]
+   4.   11.
+ m = [2x1 string]
+  "12"
+  "345"
+ ans =
+    []
+ ans =
+  "aaa-bbb"
+ ans = [2x2 string]
+  "1.5"  "2"
+  "3"    "4"
+ ans =
+  "3.1415927"
+ ans =
+  "n = 42"
+ ans =
+   2500.
+ ans = [1x3 double]
+   2.   4.   6.
+ ans = [1x2 double]
+   65.   90.
+ ans =
+  "Hi"
+ ans =
+  " 3.14|ab    |007"
+list has 3 items
+1: x
+2: y
+3: z
+ ans =
+  -1.
+ ans =
+  T
+ ans = [1x2 boolean]
+  T F
+ ans =
+  T
+ ans = [2x2 string]
+  ""  ""
+  ""  ""
+ ans =
+  "1010"
+ ans =
+  "FF"
+ ans =
+   31.
+ ans =
+   10.
+ ans = [2x2 string]
+  " a"  "bbb"
+  "cc"  "  d"
+ ans = [1x3 boolean]
+  T F T
+ ans =
+  "abc"
+ ans =
+  "[1,2;3,4]"
+ ans = [2x2 double]
+   2.   3.
+   1.   0.
+ x =
+  "it's"
+ y =
+  "say "hi""
+ ans = [1x2 double]
+   2.   2.
+ ans = [1x3 string]
+  "apple"  "fig"  "pear"

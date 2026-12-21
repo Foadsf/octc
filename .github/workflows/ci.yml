@@ -10,8 +10,8 @@ env:
   ZIG_VERSION: 0.15.1
 
 jobs:
-  # Build octc natively on every major OS/architecture and run the Octave conformance
-  # suite with both the platform's own C compiler and Zig.
+  # Build octc natively on every major OS/architecture and run the Octave and Scilab
+  # conformance suites with both the platform's own C compiler and Zig.
   native:
     name: native ${{ matrix.os }}
     strategy:
@@ -70,9 +70,10 @@ jobs:
             echo "::endgroup::"
           done
           # every self-checking GUI test (each prints "PASS: <name>")
-          for t in gui_3d gui_contour gui_print gui_table gui_table_events; do
+          for t in gui_3d gui_contour gui_print gui_table gui_table_events scilab_plot scilab_controls; do
             echo "::group::$t"
-            "$OCTC" build "tests/gui/$t.m" -o "$t" --cc zig
+            src="tests/gui/$t.m"; [ -f "$src" ] || src="tests/gui/$t.sce"
+            "$OCTC" build "$src" -o "$t" --cc zig
             "./$t" | tee "$t.txt"
             grep -q "PASS: $t" "$t.txt"
             echo "::endgroup::"
@@ -178,5 +179,5 @@ jobs:
           echo "OCTC_FORGE_PATH=$OCTC_FORGE_PATH"
           octave-cli --version | head -n1
           python3 tests/run_tests.py --regen --octave octave-cli
-          python3 tests/run_tests.py --octc build/octc --cc gcc
+          python3 tests/run_tests.py --octc build/octc --cc gcc --lang octave
           git diff --stat tests/expected || true

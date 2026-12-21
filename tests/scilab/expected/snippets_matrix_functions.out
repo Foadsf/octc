@@ -1,0 +1,310 @@
+#> x=factor(12)
+ x = [1x3 double]
+   2.   2.   3.
+#> x=nthroot(27,3)
+ x =
+   3.
+#> x=norm([3 4])
+ x =
+   5.
+#> x=norm([1 2;3 4])
+ x =
+   5.4649857
+#> x=norm([1 2;3 4],"fro")
+ x =
+   5.4772256
+#> x=norm([1 2;3 4],1)
+ x =
+   6.
+#> x=norm([1 2 3],%inf)
+ x =
+   3.
+#> x=cross([1 0 0],[0 1 0])
+ x = [1x3 double]
+   0.   0.   1.
+#> x=trace([1 2;3 4])
+ x =
+   5.
+#> x=rank([1 2;2 4])
+ x =
+   1.
+#> x=det([1 2;3 4])
+ x =
+  -2.
+#> x=inv([2 0;0 4])
+ x = [2x2 double]
+   0.5   0.
+   0.    0.25
+#> x=real(1+2*%i)
+ x =
+   1.
+#> x=imag(1+2*%i)
+ x =
+   2.
+#> x=conj(1+2*%i)
+ x =
+   1. - 2.i
+#> x=abs(3+4*%i)
+ x =
+   5.
+#> [r,t]=polar(1)
+ r =
+   1.
+ t =
+   0. + 0.i
+#> x=isreal(1+0*%i)
+ x =
+  F
+#> x=isreal(1)
+ x =
+  T
+#> x=nnz([1 0 2])
+ x =
+   2.
+#> x=histc([1 2 2 3],[0 1 2 3])
+ x = [1x3 double]
+   1.   2.   1.
+#> x=interp1([1 2 3],[4 5 6],2.5)
+ x =
+   5.5
+#> x=interpln([1 2 3;4 5 6],2.5)
+ x =
+   5.5
+#> x=intsplin([0 1 2],[0 1 4])
+ x =
+   2.6666667
+#> x=inttrap([0 1 2],[0 1 4])
+ x =
+   3.
+#> x=integrate("x^2","x",0,1)
+ x =
+   0.3333333
+#> x=intg(0,1,sin)
+ x =
+   0.4596977
+#> x=polyval([1 2],3)
+ x =
+   5.
+#> x=bitand(5,3)
+ x =
+   1.
+#> x=bitor(5,3)
+ x =
+   7.
+#> x=bitxor(5,3)
+ x =
+   6.
+#> x=bitset(5,2)
+ x =
+   7.
+#> x=isnan([1 %nan])
+ x = [1x2 boolean]
+  F T
+#> x=isinf([1 %inf])
+ x = [1x2 boolean]
+  F T
+#> x=isequal([1 2],[1 2])
+ x =
+  T
+#> x=isequal(1,"a")
+ x =
+  F
+#> x=type(1)
+ x =
+   1.
+#> x=type("a")
+ x =
+   10.
+#> x=type(list())
+ x =
+   15.
+#> x=type(sin)
+ x =
+   130.
+#> x=type(%t)
+ x =
+   4.
+#> x=type(int8(1))
+ x =
+   8.
+#> x=type(struct())
+ x =
+   17.
+#> x=type({})
+ x =
+   17.
+#> x=typeof(struct())
+ x =
+  "st"
+#> x=typeof({})
+ x =
+  "ce"
+#> x=typeof(list())
+ x =
+  "list"
+#> x=typeof(1/%s)
+ x =
+  "rational"
+#> x=typeof(int8(1))
+ x =
+  "int8"
+#> x=typeof(sparse(1))
+ x =
+  "sparse"
+#> x=typeof(tlist(["foo","a"],1))
+ x =
+  "foo"
+#> x=typeof("a")
+ x =
+  "string"
+#> x=typeof(%t)
+ x =
+  "boolean"
+#> x=inttype(int8(1))
+ x =
+   1.
+#> x=isscalar(1)
+ x =
+  T
+#> x=isvector([1 2])
+ x =
+  T
+#> x=issquare(ones(2,2))
+ x =
+  T
+#> x=isrow([1 2])
+ x =
+  T
+#> x=iscolumn([1 2])
+ x =
+  F
+#> x=ismatrix(1)
+ x =
+  T
+#> x=iscell({1})
+ x =
+  T
+#> x=iscellstr({"a"})
+ x =
+  T
+#> x=isstruct(struct())
+ x =
+  T
+#> x=isdef("x")
+ x =
+  T
+#> x=isdef("nope")
+ x =
+  F
+#> x=exists("x")
+ x =
+   1.
+#> x=exists("sin")
+ x =
+   1.
+#> x=isfield(struct("a",1),["a" "b"])
+ x = [1x2 boolean]
+  T F
+#> x=definedfields(list(1,,3))
+ x = [1x2 double]
+   1.   3.
+#> x=cell2mat({1,2;3,4})
+ x = [2x2 double]
+   1.   2.
+   3.   4.
+#> x=num2cell([1 2])
+ x = {1x2 cell}
+  1    2
+#> x=makecell([1 2],1,2)
+ x = {1x2 cell}
+  1    2
+#> x=weekday(730486)
+ x =
+   7.
+#> x=null()
+#> x=isglobal("x")
+ x =
+  F
+#> x=meshgrid(1:2,1:3)
+ x = [3x2 double]
+   1.   2.
+   1.   2.
+   1.   2.
+#> [X,Y]=meshgrid(1:2,1:3)
+ X = [3x2 double]
+   1.   2.
+   1.   2.
+   1.   2.
+ Y = [3x2 double]
+   1.   1.
+   2.   2.
+   3.   3.
+#> x=ndgrid(1:2,1:2)
+ x = [2x2 double]
+   1.   1.
+   2.   2.
+#> x=cumsum([%t %t])
+ x = [1x2 double]
+   1.   2.
+#> x=sum([])
+ x =
+   0.
+#> x=max([])
+ x =
+    []
+#> x=prod([])
+ x =
+   1.
+#> x=mean([])
+ x =
+   Nan
+#> x=sum(int8([100 100]))
+ x = [int8]
+ -56
+#> x=resize_matrix([1 2;3 4],3,3)
+ x = [3x3 double]
+   1.   2.   0.
+   3.   4.   0.
+   0.   0.   0.
+#> x=bitcmp(5,8)
+ x =
+   250.
+#> x=evstr(["1" "2+1"])
+ x = [1x2 double]
+   1.   3.
+#> x=execstr("error(""a"")","errcatch")
+ x =
+   10000.
+#> x=lasterror()
+ x =
+  "a"
+#> x=execstr("y=1","errcatch")
+ x =
+   0.
+#> warning("careful")
+WARNING: careful
+#> x=squeeze(ones(1,1,3))
+ x = [3x1 double]
+   1.
+   1.
+   1.
+#> x=nanmax([1 %nan 3])
+!! Undefined variable: nanmax
+#> x=fft([1 2 3 4])
+ x = [1x4 double]
+   10. + 0.i  -2. + 2.i  -2. + 0.i  -2. - 2.i
+#> x=ifft([1 2 3 4])
+ x = [1x4 double]
+   2.5 + 0.i  -0.5 - 0.5i  -0.5 + 0.i  -0.5 + 0.5i
+#> x=fft([1 2 3 4],-1)
+ x = [1x4 double]
+   10. + 0.i  -2. + 2.i  -2. + 0.i  -2. - 2.i
+#> x=conv([1 2],[1 3])
+ x = [1x3 double]
+   1.   5.   6.
+#> x=convol([1 2],[1 3])
+ x = [1x3 double]
+   1.   5.   6.
+#> x=filter(1,[1 -0.5],[1 1 1])
+ x = [1x3 double]
+   1.   1.5   1.75

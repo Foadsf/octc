@@ -184,6 +184,10 @@ struct OV {
   int nd;        /* N-D arrays: number of dims (>= 3) in dims, else 0 */
   oc_idx *dims;  /* N-D arrays: all dims; see oc_ndims */
   struct OSparse *sp; /* sparse matrix payload (re/im are NULL then); see octrt_num.c */
+#ifdef OCTC_SCILAB
+  uint8_t sk;    /* Scilab type, see octrt_sci.h */
+  char pv[8];    /* polynomial variable name */
+#endif
 };
 
 /* ------------------------------------------------------------------ */
@@ -278,6 +282,13 @@ typedef struct oc_tbf {
   const char *name;
   int line, col;
   struct oc_tbf *prev;
+#ifdef OCTC_SCILAB
+  const char *const *vn; /* names and slots of the variables: Scilab looks names up in the callers */
+  OV **vl;
+  int nv, nin, nout, mode;
+  const char *const *gn; /* names declared global here */
+  int ng;
+#endif
 } oc_tbf;
 extern oc_tbf *oc_tb_top;
 
@@ -491,6 +502,9 @@ OV *oc_sp_index_cols(const OV *x, oc_idx col);
 #undef OC_BUILTIN
 
 #include "octrt_lang.h"
+#ifdef OCTC_SCILAB
+#include "octrt_sci.h"
+#endif
 
 typedef struct oc_builtin_entry {
   const char *name;

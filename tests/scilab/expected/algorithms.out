@@ -1,0 +1,45 @@
+ ans =
+   3628800.
+ p = [1x17 double]
+         column 1 to 13
+   2.   3.   5.   7.   11.   13.   17.   19.   23.   29.   31.   37.   41.
+         column 14 to 17
+   43.   47.   53.   59.
+ v = [1x6 double]
+   1.   2.   5.   5.   6.   9.
+ s =
+   6.
+move disk 1 from A to B
+move disk 2 from A to C
+move disk 1 from B to C
+ r =
+   2.0945515
+ it =
+   5.
+ fib = [1x15 double]
+         column 1 to 13
+   1.   1.   2.   3.   5.   8.   13.   21.   34.   55.   89.   144.   233.
+         column 14 to 15
+   377.   610.
+ ans =
+   1.6180371
+ T = [6x6 double]
+   1.   0.   0.    0.    0.   0.
+   1.   1.   0.    0.    0.   0.
+   1.   2.   1.    0.    0.   0.
+   1.   3.   3.    1.    0.   0.
+   1.   4.   6.    4.    1.   0.
+   1.   5.   10.   10.   5.   1.
+ steps =
+   111.
+a    1
+cat  2
+dog  1
+the  3
+ B = [2x2 double]
+   32.    68.
+   122.   266.
+ ans =
+   15.
+ s =
+   30.

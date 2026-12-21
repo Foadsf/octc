@@ -100,6 +100,63 @@ static std::string dbl(double v) {
   return s;
 }
 
+// Scilab programs: the operations emitted below are the same as for Octave programs; these macros give
+// them Scilab's semantics (runtime/octrt_sci.h).
+static const char *kSciMacros =
+    "#define oc_strn sci_strn\n#define oc_str_dq sci_strn\n#define oc_binary sci_binary\n#define oc_unary sci_unary\n"
+    "#define oc_range sci_range\n#define oc_horzcat sci_horzcat\n#define oc_vertcat sci_vertcat\n"
+    "#define oc_index sci_index\n#define oc_index_named sci_index_named\n#define oc_brace sci_brace\n"
+    "#define oc_brace_list sci_brace_list\n#define oc_field sci_field\n#define oc_end sci_end\n"
+    "#define oc_assign sci_assign\n#define oc_peek sci_peek\n#define oc_display sci_display\n#define oc_istrue sci_istrue\n"
+    "#define oc_istrue_sc(v, op) sci_istrue(v)\n#define oc_switch_match sci_switch_match\n"
+    "#define oc_index_cols sci_index_cols\n#define oc_var(v, n) sci_var_at(v, n, 0, 0)\n#define oc_var_at sci_var_at\n"
+    "#define oc_call1 sci_call1\n#define oc_calln sci_calln\n#define oc_undefined sci_undefined\n\n";
+
+// Scilab library functions implemented in C: name -> C function
+static const std::map<std::string, std::string> &sciBuiltins() {
+  static const std::map<std::string, std::string> m = {
+#define SCI_FN(n, s) {n, "sci_bi_" #s},
+#define SCI_OCT(n, f) {#n, "sci_oa_" #n},
+#include "../runtime/sci_builtins.def"
+#undef SCI_FN
+#undef SCI_OCT
+#define SCI_GUI(n) {"%gui_" #n, "sci_gui_" #n},
+#define SCI_HG(n, s) {n, "sci_hg_" #s},
+#define SCI_HGA(n, s) SCI_HG(n, s)
+#include "../runtime/sci_gui.def"
+#undef SCI_GUI
+#undef SCI_HG
+#undef SCI_HGA
+  };
+  return m;
+}
+static bool sciIsGui(const std::string &cname) { return cname.compare(0, 8, "sci_gui_") == 0 || cname.compare(0, 7, "sci_hg_") == 0; }
+static bool sciPredef(const std::string &n) {
+  static const std::set<std::string> s = {"%pi", "%e", "%eps", "%i", "%inf", "%nan", "%t", "%f", "%s", "%z", "%T", "%F", "%io",
+                                          "%tk", "%gui", "%fftw", "%Inf", "%Nan", "%NaN", "TMPDIR", "home", "SCI", "gcbo"};
+  return s.count(n) > 0;
+}
+static bool hasEndNode(const ExprP &x);
+static void visitBlockExprs(const Block &b, const std::function<void(const ExprP &)> &fn);
+// literal text of an execstr() argument: "..." or ["...", ...] joined line by line
+static bool sciLiteralText(const ExprP &e, std::string &out) {
+  if (e->k == EK::Str) {
+    out = e->str;
+    return true;
+  }
+  if (e->k != EK::Matrix || e->rows.empty()) return false;
+  out.clear();
+  for (auto &r : e->rows)
+    for (auto &x : r) {
+      if (x->k != EK::Str) return false;
+      out += x->str + "\n";
+    }
+  return true;
+}
+static bool isCallTo(const ExprP &e, const char *name) {
+  return e && e->k == EK::Index && e->brk == '(' && e->a && e->a->k == EK::Id && e->a->name == name;
+}
+
 struct Gen;
 
 // ---------------------------------------------------------------- per-function generator
@@ -143,6 +200,7 @@ struct FnGen {
   std::vector<EndCtx> endStack;
   std::vector<std::string> paramNames;
   bool isAnon = false;
+  bool sci = false;        // Scilab semantics
   bool tb = false;         // the C function links an oc_tbf record TB_ (traceback positions)
   std::string retLabel;
   // nested functions
@@ -254,6 +312,12 @@ struct FnGen {
   std::string callFn(const std::string &fn, const std::string &name, const std::vector<ExprP> &args, int line,
                      int col);
   std::string genAnon(const ExprP &e);
+  // Scilab: `name` is not a function known here, or a calling context may hold a variable of that name
+  bool sciDyn(const std::string &name);
+  void sciPoll();
+  std::string sciCall(const std::string &name, const std::vector<ExprP> &args, const ExprP &e, bool &handled);
+  std::string sciExecstr(const std::vector<ExprP> &args, const ExprP &e);
+  std::string sciNames(std::ostringstream &o, int slots, const std::string &tag);  // name tables of the frame record
   void genStmt(const StmtP &s);
   void genBlock(const Block &b);
   void tbAt(int l, int c);
@@ -319,6 +383,11 @@ static bool globMatch(const std::string &pat, const std::string &s) {
   return p == pat.size();
 }
 
+// a Scilab function defined inside another one is named `name%number`; users see `name`
+static std::string sciShown(const std::string &n) {
+  size_t k = n.rfind('%');
+  return k == std::string::npos || k == 0 || n.find_first_not_of("0123456789", k + 1) != std::string::npos ? n : n.substr(0, k);
+}
 static std::string mangleName(const std::string &s) {
   // injective mangling: '_' -> "__", any other non-alphanumeric -> "_xx" (hex), so
   // distinct names (e.g. "a.b" vs "a_b") never collide in generated C identifiers
@@ -355,6 +424,7 @@ struct Gen {
   std::ostringstream protos, defs, statics, consts;
   std::map<std::string, std::string> constPool;
   int constN = 0, anonN = 0;
+  std::set<std::string> sciVars;  // Scilab: names some user function or script assigns
   std::set<std::string> missingWarned;
   // classdef support
   std::vector<std::unique_ptr<ClassInfo>> classes;
@@ -365,8 +435,74 @@ struct Gen {
 
   Gen(Program &p, const CodegenOptions &o) : prog(p), opt(o) {}
 
+  // Scilab callbacks are instructions given as text: "callback", "text" in calls, x.callback = "text".
+  // Each one is compiled into a function without arguments, looked up by its text at run time.
+  std::vector<std::pair<std::string, std::string>> sciCbs;  // text, function name
+  static bool sciCbProp(const std::string &s) {
+    std::string l;
+    for (char c : s) l += (char)tolower((unsigned char)c);
+    return l == "callback" || l == "closerequestfcn" || l == "resizefcn";
+  }
+  void sciCallback(SourceFile &sf, const ExprP &e) {
+    std::string text;
+    if (!e || !sciLiteralText(e, text)) return;
+    if (!text.empty() && e->k != EK::Str) text.pop_back();
+    if (text.find_first_not_of(" ;\n") == std::string::npos) return;
+    for (auto &c : sciCbs)
+      if (c.first == text) return;
+    try {
+      SourceFile cb = parseScilabFile(sf.path, text + "\n", sf.id, nullptr);
+      if (!cb.funcs.empty() || !cb.script) return;
+      FunctionP f = cb.script;
+      f->isScript = false;
+      f->name = "%cb%" + std::to_string(sciCbs.size() + 1);
+      f->line = e->line;
+      sciCbs.push_back({text, f->name});
+      sf.funcs.push_back(f);
+      FnGen t(*this, f.get(), sf.id);
+      t.sci = true;
+      t.collectVars(f->body);
+      for (auto &kv : t.vars)
+        if (kv.first != "ans" && !kv.second.global) scilabAddResumed(kv.first);
+    } catch (CompileError &x) {
+      gDiag.warn(sf.path, e->line, e->col, "the callback text \"" + text + "\" cannot be compiled: " + x.what());
+    }
+  }
+  void sciCallbacks(int idx) {
+    std::vector<ExprP> found;
+    auto look = [&](const ExprP &x) {
+      if (!x) return;
+      if (x->k == EK::Index)
+        for (size_t i = 0; i < x->args.size(); i++) {
+          const ExprP &a = x->args[i];
+          if (a && a->k == EK::Str && sciCbProp(a->str) && i + 1 < x->args.size()) found.push_back(x->args[i + 1]);
+          if (a && a->k == EK::AssignExpr && a->a && a->a->k == EK::Id && sciCbProp(a->a->name)) found.push_back(a->b);
+        }
+    };
+    std::function<void(const Block &)> assigns = [&](const Block &b) {
+      for (auto &s : b) {
+        if (s->k == SK::Assign && s->lhs.size() == 1 && s->lhs[0] && s->lhs[0]->k == EK::Field && sciCbProp(s->lhs[0]->name)) found.push_back(s->e);
+        assigns(s->body);
+        assigns(s->elseb);
+        assigns(s->catchb);
+        for (auto &c : s->clauses) assigns(c.second);
+      }
+    };
+    SourceFile &sf = prog.files[idx];
+    for (auto &f : sf.funcs) {
+      visitBlockExprs(f->body, look);
+      assigns(f->body);
+    }
+    if (sf.script) {
+      visitBlockExprs(sf.script->body, look);
+      assigns(sf.script->body);
+    }
+    for (auto &e : found) sciCallback(sf, e);
+  }
+
   void registerFile(int idx) {
     if ((int)fileFns.size() <= idx) fileFns.resize(idx + 1);
+    if (prog.scilab && prog.files[idx].path.rfind("<octc stdlib>", 0) != 0) sciCallbacks(idx);
     {
       SourceFile &sf = prog.files[idx];
       for (size_t i = 0; i < sf.funcs.size(); i++) {
@@ -374,12 +510,13 @@ struct Gen {
         std::string cn = "F" + std::to_string(sf.id) + "_" + f->name;
         for (auto &ch : cn)
           if (ch == '.') ch = '_';
+        if (prog.scilab) cn = "F" + std::to_string(sf.id) + "_" + mangleName(f->name);
         if (sf.methodOf.empty() || f->cname.empty()) f->cname = cn;
         else cn = f->cname;  // class method files keep the name given by registerClass
         FnRef r{f.get(), cn, sf.id};
         fileFns[idx][f->name] = r;
         // public: first function of a function file, or any function defined in a script
-        if ((sf.isScript || i == 0) && !sf.cls && sf.methodOf.empty()) {
+        if ((sf.isScript || i == 0 || prog.scilab) && !sf.cls && sf.methodOf.empty()) {
           std::string key = (sf.pkg.empty() ? "" : sf.pkg + ".") + f->name;
           if (!publicFns.count(key)) publicFns[key] = r;
         }
@@ -948,7 +1085,7 @@ struct Gen {
   // Source files that may define `name` below directory `dir`: name.m, @name/name.m, and for a
   // dotted name a.b.c the same inside +a/+b.
   static void sourceCandidates(const std::string &name, const fs::path &dir, std::vector<fs::path> &out,
-                               std::string &pkg) {
+                               std::string &pkg, bool sci) {
     std::vector<std::string> seg;
     std::string cur;
     for (char c : name) {
@@ -966,6 +1103,10 @@ struct Gen {
       pkg += (pkg.empty() ? "" : ".") + seg[i];
     }
     const std::string &leaf = seg.back();
+    if (sci) {
+      out.push_back(base / (leaf + ".sci"));
+      return;
+    }
     out.push_back(base / (leaf + ".m"));
     out.push_back(base / ("@" + leaf) / (leaf + ".m"));
   }
@@ -982,7 +1123,7 @@ struct Gen {
     for (auto &dir : prog.searchPath) {
       std::vector<fs::path> cands;
       std::string pkg;
-      sourceCandidates(name, fs::path(dir), cands, pkg);
+      sourceCandidates(name, fs::path(dir), cands, pkg, prog.scilab);
       for (auto &p : cands) {
         std::error_code ec;
         if (!fs::exists(p, ec)) continue;
@@ -992,7 +1133,7 @@ struct Gen {
         std::stringstream ss;
         ss << in.rdbuf();
         int id = (int)prog.files.size();
-        SourceFile sf = parseFile(p.string(), ss.str(), id);
+        SourceFile sf = prog.scilab ? parseScilabFile(p.string(), ss.str(), id, nullptr) : parseFile(p.string(), ss.str(), id);
         sf.pkg = pkg;
         prog.files.push_back(std::move(sf));
         registerFile(id);
@@ -1017,12 +1158,12 @@ struct Gen {
   // Library sources embedded in octc (stdlib/*.m): used when nothing on the search path defines `name`.
   bool loadFromStdlib(const std::string &name) {
     std::string src;
-    if (name.find('.') != std::string::npos || !stdlibSource(name, src)) return false;
-    std::string path = "<octc stdlib>/" + name + ".m";
+    if (name.find('.') != std::string::npos || !(prog.scilab ? scilabStdlibSource(name, src) : stdlibSource(name, src))) return false;
+    std::string path = "<octc stdlib>/" + name + (prog.scilab ? ".sci" : ".m");
     for (auto &f : prog.files)
       if (f.path == path) return false;
     int id = (int)prog.files.size();
-    SourceFile sf = parseFile(path, src, id);
+    SourceFile sf = prog.scilab ? parseScilabFile(path, src, id, nullptr) : parseFile(path, src, id);
     prog.files.push_back(std::move(sf));
     registerFile(id);
     SourceFile &nf = prog.files[id];
@@ -1095,6 +1236,15 @@ struct Gen {
   }
 
   const FnRef *findFn(const std::string &name, int fileId) {
+    if (prog.scilab) {
+      auto pit = publicFns.find(name);
+      if (pit != publicFns.end()) return &pit->second;
+      if (!sciBuiltins().count(name) && (loadFromPath(name) || loadFromStdlib(name))) {
+        pit = publicFns.find(name);
+        if (pit != publicFns.end()) return &pit->second;
+      }
+      return nullptr;
+    }
     if (fileId < (int)fileFns.size()) {
       auto it = fileFns[fileId].find(name);
       if (it != fileFns[fileId].end()) return &it->second;
@@ -1134,6 +1284,12 @@ void FnGen::failS(const StmtP &s, const std::string &m) {
 }
 
 std::string FnGen::resolveFn(const std::string &name, int line, int col) {
+  if (sci) {
+    if (const FnRef *r = G.findFn(name, fileId)) return r->cname;
+    auto it = sciBuiltins().find(name);
+    if (it != sciBuiltins().end() && sciIsGui(it->second)) G.prog.usesGui = true;
+    return it == sciBuiltins().end() ? "" : it->second;
+  }
   {
     std::string cn, caps;
     int nc;
@@ -1251,7 +1407,7 @@ static std::string rootName(const ExprP &e) {
 
 static void collectAssignExprs(const ExprP &e, std::vector<std::string> &out) {
   if (!e) return;
-  if (e->k == EK::AssignExpr && e->a) {
+  if (e->k == EK::AssignExpr && e->a && !e->a->paren) {
     const Expr *r = e->a.get();
     std::vector<const Expr *> tg;
     if (e->a->k == EK::Matrix && !e->a->rows.empty())
@@ -1274,7 +1430,14 @@ static void collectAssignExprs(const ExprP &e, std::vector<std::string> &out) {
 
 void FnGen::collectVars(const Block &b) {
   for (auto &s : b) {
-    {
+    if (sci && s->e && (s->k == SK::Assign || s->k == SK::MultiAssign || s->k == SK::Expr) && isCallTo(s->e, "execstr") && !s->e->args.empty()) {
+      std::string text;
+      if (sciLiteralText(s->e->args[0], text)) {
+        SourceFile sf = parseScilabFile(F ? F->file : "<execstr>", text + "\n", -1, nullptr);
+        if (sf.script) collectVars(sf.script->body);
+      }
+    }
+    if (!sci) {
       std::vector<std::string> av;
       collectAssignExprs(s->e, av);
       for (auto &l : s->lhs) collectAssignExprs(l, av);
@@ -1371,20 +1534,26 @@ void FnGen::addLoadedNames(const Block &b) {
 bool FnGen::isCsList(const ExprP &e) const {
   if (!e || e->paren) return false;
   if (e->k == EK::Index && e->brk == '{') return true;
+  if (sci) {  // l(1:2), varargin(:): a list gives several values
+    if (e->k != EK::Index || e->args.size() != 1) return false;
+    if (e->a->k == EK::Id && !isVar(e->a->name) && !const_cast<FnGen *>(this)->sciDyn(e->a->name)) return false;
+    EK k = e->args[0]->k;
+    return k == EK::Colon || k == EK::Range || k == EK::Matrix;
+  }
   if (e->k == EK::Field || e->k == EK::DynField) return true;
   return false;
 }
 
 // Push the values of a cs-list producing expression onto list `listName`.
 void FnGen::pushCs(const ExprP &e, const std::string &listName) {
-  if (e->k == EK::Index && e->brk == '{') {
+  if (e->k == EK::Index) {
     std::string base = gx(e->a);
     std::string arr, cnt, ln;
     endStack.push_back({base, 0, (int)e->args.size()});
     genArgsInto(e->args, base, arr, cnt, ln);
     endStack.pop_back();
     std::string v = uniq("cv"), n = uniq("cn");
-    sc("{ OV **" + v + "; int " + n + " = oc_brace_list(" + base + ", " + cnt + ", " + arr + ", &" + v +
+    sc("{ OV **" + v + "; int " + n + (e->brk == '(' ? " = sci_index_list(" : " = oc_brace_list(") + base + ", " + cnt + ", " + arr + ", &" + v +
        "); oc_list_push_cs(&" + listName + ", " + n + ", " + v + "); }");
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
     return;
@@ -1448,7 +1617,7 @@ std::string FnGen::callFn(const std::string &fn, const std::string &name, const 
   std::string arr, cnt, ln;
   genArgsInto(args, "", arr, cnt, ln);
   std::string t = tmp();
-  bool pushNames = !args.empty() && ln.empty() && !fn.empty() && fn.rfind("oc_bi_", 0) != 0;
+  bool pushNames = !sci && !args.empty() && ln.empty() && !fn.empty() && fn.rfind("oc_bi_", 0) != 0;
   std::string an, pan, pnan;
   if (pushNames) {
     an = uniq("an");
@@ -1475,6 +1644,108 @@ std::string FnGen::callFn(const std::string &fn, const std::string &name, const 
   (void)line;
   (void)col;
   return t;
+}
+
+bool FnGen::sciDyn(const std::string &n) {
+  if (!sci) return false;
+  if (!G.findFn(n, fileId) && !sciBuiltins().count(n)) {
+    if (!G.sciVars.count(n) && !sciPredef(n) && !G.missingWarned.count(n)) {
+      G.missingWarned.insert(n);
+      gDiag.warn(F ? F->file : G.prog.files[fileId].path, F ? F->line : 0, 1,
+                 "'" + n + "' is not a known variable or function; it will be looked up at run time");
+    }
+    return true;
+  }
+  if (sciBuiltins().count(n)) resolveFn(n, 0, 0);  // notes the use of the graphics runtime
+  if (!F || F->isScript || F->file.rfind("<octc stdlib>", 0) == 0) return false;
+  return G.sciVars.count(n) > 0;
+}
+
+// Calls the compiler treats specially in Scilab programs.
+std::string FnGen::sciCall(const std::string &name, const std::vector<ExprP> &args, const ExprP &e, bool &handled) {
+  handled = true;
+  if (name == "execstr" && !args.empty()) {
+    std::string text;
+    if (sciLiteralText(args[0], text)) return sciExecstr(args, e);
+  }
+  if (name == "integrate" && args.size() >= 4 && args[0]->k == EK::Str && args[1]->k == EK::Str) {
+    // the integrand is text: compile it into a function of the integration variable
+    SourceFile sf = parseScilabFile(F ? F->file : "<integrate>", "%integrand=(" + args[0]->str + ")\n", -1, nullptr);
+    auto an = std::make_shared<Expr>(EK::Anon);
+    an->line = e->line;
+    an->col = e->col;
+    an->params = {args[1]->str};
+    an->a = sf.script->body.at(0)->e;
+    std::vector<ExprP> a2 = args;
+    a2[0] = an;
+    return callFn("sci_bi_integrate", name, a2, e->line, e->col);
+  }
+  if (name == "part" && args.size() == 2 && hasEndNode(args[1])) {
+    std::string s = gx(args[0]), b = tmp(), t = tmp(), arr = uniq("a");
+    sc(b + " = sci_part_base(" + s + ");");
+    endStack.push_back({b, 0, 1});
+    std::string ix = gx(args[1]);
+    endStack.pop_back();
+    sc("OV *" + arr + "[2] = {" + s + ", " + ix + "};");
+    sc(t + " = oc_call1(sci_bi_part, \"part\", 2, " + arr + ");");
+    return t;
+  }
+  handled = false;
+  return "";
+}
+
+// execstr with literal text: compiled in place; its value is the error code (with "errcatch")
+std::string FnGen::sciExecstr(const std::vector<ExprP> &args, const ExprP &e) {
+  std::string text, t = tmp(), code = uniq("ec"), md = uniq("md");
+  sciLiteralText(args[0], text);
+  bool errcatch = false;
+  for (size_t i = 1; i < args.size(); i++) errcatch |= args[i]->k == EK::Str && args[i]->str == "errcatch";
+  SourceFile sf = parseScilabFile(F ? F->file : "<execstr>", text + "\n", -1, nullptr);
+  if (!sf.funcs.empty()) fail(e, "execstr: function definitions inside execstr are not supported; use deff");
+  std::ostringstream sub;
+  std::swap(body, sub);
+  int savedInd = ind;
+  ind = 0;
+  line("int " + code + " = 0, " + md + " = TB_.mode; TB_.mode = -1;");
+  if (errcatch) {
+    std::string tr = uniq("tr");
+    line("{ oc_try " + tr + "; oc_try_push(&" + tr + ");");
+    line("if (setjmp(" + tr + ".jb) == 0) {");
+    cstack.push_back({CleanupEntry::Try, "", nullptr, false});
+    if (sf.script) genBlock(sf.script->body);
+    cstack.pop_back();
+    line("oc_try_pop();");
+    line("} else { oc_try_caught(&" + tr + "); " + code + " = sci_errcode(); } }");
+  } else if (sf.script)
+    genBlock(sf.script->body);
+  line("TB_.mode = " + md + ";");
+  line(t + " = oc_scalar(" + code + ");");
+  ind = savedInd;
+  std::swap(body, sub);
+  sc("{\n" + sub.str() + "}");
+  return t;
+}
+
+// static tables with the names of the slots and of the globals, for lookups from called functions;
+// returns the initializers that follow `prev` in the frame record
+std::string FnGen::sciNames(std::ostringstream &o, int slots, const std::string &tag) {
+  std::vector<std::string> nm(slots), gl;
+  for (auto &kv : vars) {
+    if (kv.second.global) gl.push_back(kv.first);
+    else if (kv.second.lv.compare(0, 2, "L[") == 0) nm[std::stoi(kv.second.lv.substr(2))] = kv.first;
+  }
+  o << "static const char *const VN_" << tag << "[] = {";
+  for (auto &n : nm) o << cstr(n) << ", ";
+  o << "NULL};\nstatic const char *const GN_" << tag << "[] = {";
+  for (auto &n : gl) o << cstr(n) << ", ";
+  o << "NULL};\n";
+  return ", VN_" + tag + ", L, " + std::to_string(slots) + ", nin, nout, " +
+         std::to_string(F && F->isScript && !isAnon ? G.opt.sciMode : -1) + ", GN_" + tag + ", " + std::to_string(gl.size());
+}
+
+// loops of the program let the windows react (a Stop button can end a running computation)
+void FnGen::sciPoll() {
+  if (sci && F && F->file.rfind("<octc stdlib>", 0) != 0) line("SCI_POLL();");
 }
 
 std::string FnGen::specialValue(const std::string &name, const std::vector<ExprP> &args, const ExprP &e,
@@ -1650,11 +1921,17 @@ std::string FnGen::genSuperCall(const ExprP &e) {
 }
 
 std::string FnGen::genIndexValue(const ExprP &e) {
-  if (isMethodCallForm(e)) return genMethodOrIndex(e);
+  if (!sci && isMethodCallForm(e)) return genMethodOrIndex(e);
   // e->k == EK::Index
   ExprP base = e->a;
-  if (base->k == EK::Id && !isVar(base->name)) {
+  if (base->k == EK::Id && !isVar(base->name) && !(sci && (e->brk == '{' || sciDyn(base->name)))) {
     const std::string &name = base->name;
+    if (sci) {
+      bool handled;
+      std::string t = sciCall(name, e->args, e, handled);
+      if (handled) return t;
+      return callFn(resolveFn(name, e->line, e->col), name, e->args, e->line, e->col);
+    }
     if (e->brk == '{') fail(e, "'" + name + "' undefined (brace indexing of a function)");
     if (kCompilerSpecial.count(name) && !G.findFn(name, fileId)) {
       bool handled;
@@ -1688,6 +1965,10 @@ std::string FnGen::gx(const ExprP &e) {
       return t;
     }
     case EK::Str: {
+      // a name in quotes may be a function passed by name: make sure library functions are compiled in
+      if (sci && !e->str.empty() && e->str.size() < 64 &&
+          e->str.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_%") == std::string::npos)
+        G.findFn(e->str, fileId);
       std::string init = e->dq ? "oc_str_dq(" + cstr(e->str) + ", " + std::to_string(e->str.size()) + ")"
                                : "oc_strn(" + cstr(e->str) + ", " + std::to_string(e->str.size()) + ")";
       std::string k = G.constant((e->dq ? "d:" : "s:") + e->str, init);
@@ -1705,6 +1986,14 @@ std::string FnGen::gx(const ExprP &e) {
           sc(t + " = oc_var(" + vars[e->name].lv + ", " + cstr(e->name) + ");");
         return t;
       }
+      if (sci) {
+        std::string t = tmp();
+        if (sciPredef(e->name) && e->name != "gcbo" && !G.sciVars.count(e->name) && !G.findFn(e->name, fileId))
+          sc(t + " = oc_ref(" + G.constant("c:" + e->name, "sci_const(" + cstr(e->name) + ")") + ");");
+        else if (sciDyn(e->name)) sc(t + " = sci_lookup(" + cstr(e->name) + ");");
+        else sc(t + " = oc_fhandle(" + resolveFn(e->name, e->line, e->col) + ", " + cstr(e->name) + ");");
+        return t;
+      }
       if (kCompilerSpecial.count(e->name) && !G.findFn(e->name, fileId)) {
         bool handled;
         std::string t = specialValue(e->name, {}, e, handled);
@@ -1719,6 +2008,11 @@ std::string FnGen::gx(const ExprP &e) {
       return t;
     }
     case EK::End: {
+      if (sci && (endStack.empty() || endStack.back().base[0] == '@')) {  // `$` as a value
+        std::string t = tmp();
+        sc(t + " = sci_const(\"$\");");
+        return t;
+      }
       if (endStack.empty() || endStack.back().base[0] == '@')
         fail(e, "'end': nonconformant arguments (end used outside of an index expression)");
       EndCtx &c = endStack.back();
@@ -1858,6 +2152,11 @@ std::string FnGen::gx(const ExprP &e) {
     case EK::Anon: return genAnon(e);
     case EK::SuperCall: return genSuperCall(e);
     case EK::AssignExpr: {
+      if (sci) {  // f(name=value)
+        std::string v = gx(e->b), t = tmp();
+        sc(t + " = sci_named(" + cstr(e->a->name) + ", " + v + ");");
+        return t;
+      }
       if (e->a->k == EK::Matrix) {
         // ([a, b] = f (...)): the multiple assignment, then the first target's value
         auto st = std::make_shared<Stmt>(SK::MultiAssign);
@@ -1979,10 +2278,12 @@ void FnGen::genBlock(const Block &b) {
 void FnGen::assignTo(const ExprP &lhs, const std::string &val, bool print) {
   // val: temp holding the value (ownership stays with the temp)
   std::string root = rootName(lhs);
+  if (sci && root[0] == '%' && sciPredef(root)) sc("oc_error(\"Redefining permanent variable.\\n\");");
   VarInfo &v = vars[root];
   if (lhs->k == EK::Id) {
     sc("oc_set(&" + v.lv + ", oc_ref(" + val + "));");
   } else {
+    if (sci) sc("sci_fetch(&" + v.lv + ", " + cstr(root) + ");");  // a variable of a caller is copied first
     // flatten chain
     std::vector<ExprP> chain;
     for (ExprP r = lhs; r->k != EK::Id; r = r->a) chain.push_back(r);
@@ -2008,7 +2309,7 @@ void FnGen::assignTo(const ExprP &lhs, const std::string &val, bool print) {
           if (x->k == EK::End) return true;
           if (x->k == EK::Index) {
             // indexing a variable opens its own `end` context; a function call does not
-            bool ownCtx = !(x->a->k == EK::Id && !isVar(x->a->name));
+            bool ownCtx = !(x->a->k == EK::Id && !isVar(x->a->name) && !sciDyn(x->a->name));
             if (ownCtx) return hasEnd(x->a);
             for (auto &y : x->args)
               if (hasEnd(y)) return true;
@@ -2058,6 +2359,7 @@ void FnGen::genAssign(const StmtP &s) {
   std::string root = rootName(lhs);
   if (lhs->k == EK::Id) {
     std::string t = gx(rhs);
+    if (sci && root[0] == '%' && sciPredef(root)) sc("oc_error(\"Redefining permanent variable.\\n\");");
     sc("oc_set(&" + vars[root].lv + ", " + t + "); " + t + " = NULL;");
     if (s->print) display(vars[root].lv, root);
   } else {
@@ -2075,7 +2377,7 @@ void FnGen::genMultiAssign(const StmtP &s) {
   std::vector<int> dynIdx;
   std::vector<std::string> dynVal(n), dynCnt(n);
   std::vector<char> dynField(n, 0);  // [s.f] / [s.(name)]: one output per element of the struct array s
-  for (int i = 0; i < n; i++) {
+  for (int i = 0; i < n && !sci; i++) {
     const ExprP &l = s->lhs[i];
     if (l && l->k == EK::Index && l->brk == '{' && !l->paren && l->args.size() == 1 && l->a->k == EK::Id &&
         (l->args[0]->k == EK::Range || l->args[0]->k == EK::Colon))
@@ -2129,7 +2431,7 @@ void FnGen::genMultiAssign(const StmtP &s) {
     }
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
   };
-  if (isMethodCallForm(r)) {
+  if (!sci && isMethodCallForm(r)) {
     ExprP fld = r->a;
     std::string base = gx(fld->a);
     std::string arr, cnt, ln;
@@ -2143,9 +2445,12 @@ void FnGen::genMultiAssign(const StmtP &s) {
     genArgsInto(r->args, "", arr, cnt, ln);
     sc("oc_super_calln(" + cstr(r->str) + ", " + cstr(r->name) + ", " + cnt + ", " + arr + ", " + ns + ", " + o + ");");
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
-  } else if (r->k == EK::Id && !isVar(r->name)) {
+  } else if (r->k == EK::Id && !isVar(r->name) && !sci) {
     callNamed(r->name, {}, r);
-  } else if (r->k == EK::Index && r->brk == '(' && r->a->k == EK::Id && !isVar(r->a->name)) {
+  } else if (sci && n == 1 && isCallTo(r, "execstr")) {
+    std::string t = gx(r);
+    sc(o + "[0] = " + t + "; " + t + " = NULL;");
+  } else if (r->k == EK::Index && r->brk == '(' && r->a->k == EK::Id && !isVar(r->a->name) && !sciDyn(r->a->name)) {
     callNamed(r->a->name, r->args, r);
   } else if (r->k == EK::Index && r->brk == '(' && !r->paren) {
     std::string b = gx(r->a);
@@ -2154,7 +2459,8 @@ void FnGen::genMultiAssign(const StmtP &s) {
     genArgsInto(r->args, b, arr, cnt, ln);
     endStack.pop_back();
     sc("if (" + b + "->cls == OC_FUNC) { oc_call(" + b + ", " + cnt + ", " + arr + ", " + ns + ", " + o +
-       "); } else { " + o + "[0] = oc_index(" + b + ", " + cnt + ", " + arr + "); }");
+       "); } else { " + (sci ? "sci_index_multi(" + b + ", " + cnt + ", " + arr + ", " + ns + ", " + o + "); }"
+                         : o + "[0] = oc_index(" + b + ", " + cnt + ", " + arr + "); }"));
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
   } else if (isCsList(r)) {
     std::string ln = uniq("l");
@@ -2164,7 +2470,8 @@ void FnGen::genMultiAssign(const StmtP &s) {
     sc("{ int q_; for (q_ = 0; q_ < " + ns + "; q_++) " + o + "[q_] = oc_ref(" + ln + ".v[q_]); }");
     sc("oc_list_free(&" + ln + ");");
   } else {
-    if (n > 1) failS(s, "invalid number of output arguments for this expression");
+    if (n > 1 && sci) sc("oc_error(\"Wrong number of output arguments.\");");
+    else if (n > 1) failS(s, "invalid number of output arguments for this expression");
     std::string t = gx(r);
     sc(o + "[0] = " + t + "; " + t + " = NULL;");
   }
@@ -2201,7 +2508,8 @@ void FnGen::genMultiAssign(const StmtP &s) {
       sc("oc_unref(" + oi + ");");
       continue;
     }
-    sc("if (!" + oi + ") oc_error(\"element number " + std::to_string(i + 1) + " undefined in return list\");");
+    if (sci) sc("if (!" + oi + ") oc_error(\"Wrong number of output arguments.\");");
+    else sc("if (!" + oi + ") oc_error(\"element number " + std::to_string(i + 1) + " undefined in return list\");");
     std::string root = rootName(s->lhs[i]);
     if (s->lhs[i]->k == EK::Id) {
       sc("oc_set(&" + vars[root].lv + ", " + oi + "); " + oi + " = NULL;");
@@ -2328,16 +2636,38 @@ void FnGen::genExprStmt(const StmtP &s) {
   std::string fnName;
   std::vector<ExprP> args;
   bool isCall = false;
+  if (sci && e->k == EK::Id && !e->paren) {
+    std::string ans = vars["ans"].lv, pr = s->print ? "1" : "0";
+    if (isVar(e->name)) {
+      const std::string &lv = vars[e->name].lv;
+      line("if (" + lv + ") {" + (s->print ? " oc_display(" + lv + ", " + cstr(e->name) + ");" : "") + " } else sci_stmt_id(" +
+           cstr(e->name) + ", &" + ans + ", " + pr + ");");
+    } else {
+      if (!sciPredef(e->name)) sciDyn(e->name);  // compiles the function in, or warns
+      line("sci_stmt_id(" + cstr(e->name) + ", &" + ans + ", " + pr + ");");
+    }
+    return;
+  }
   if (e->k == EK::Id && !isVar(e->name) && !e->paren) {
     fnName = e->name;
     isCall = true;
-  } else if (e->k == EK::Index && e->brk == '(' && !e->paren && e->a->k == EK::Id && !isVar(e->a->name)) {
+  } else if (e->k == EK::Index && e->brk == '(' && !e->paren && e->a->k == EK::Id && !isVar(e->a->name) &&
+             !sciDyn(e->a->name)) {
     fnName = e->a->name;
     args = e->args;
     isCall = true;
   }
   if (isCall) {
-    if (kCompilerSpecial.count(fnName) && !G.findFn(fnName, fileId)) {
+    if (sci && (fnName == "execstr" || fnName == "integrate" || fnName == "part")) {
+      beginScope();
+      bool handled;
+      std::string t = sciCall(fnName, args, e, handled);
+      if (handled && fnName != "execstr")
+        sc("sci_store_ans(&" + vars["ans"].lv + ", " + t + ", " + (s->print ? "1" : "0") + "); " + t + " = NULL;");
+      endScope();
+      if (handled) return;
+    }
+    if (!sci && kCompilerSpecial.count(fnName) && !G.findFn(fnName, fileId)) {
       if (specialCall(s, e, fnName, args)) return;
     }
     beginScope();
@@ -2354,7 +2684,8 @@ void FnGen::genExprStmt(const StmtP &s) {
     }
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
     std::string ans = vars["ans"].lv;
-    sc("if (" + o + "[0]) { oc_set(&" + ans + ", " + o + "[0]);" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
+    if (sci) sc("sci_store_ans(&" + ans + ", " + o + "[0], " + (s->print ? "1" : "0") + ");");
+    else sc("if (" + o + "[0]) { oc_set(&" + ans + ", " + o + "[0]);" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
        " }");
     endScope();
     return;
@@ -2374,7 +2705,7 @@ void FnGen::genExprStmt(const StmtP &s) {
     endScope();
     return;
   }
-  if (isMethodCallForm(e)) {
+  if (!sci && isMethodCallForm(e)) {
     ExprP fld = e->a;
     std::string base = gx(fld->a);
     std::string arr, cnt, ln;
@@ -2402,12 +2733,13 @@ void FnGen::genExprStmt(const StmtP &s) {
        (e->a->k == EK::Id ? " = oc_index_named(" + b + ", " + cnt + ", " + arr + ", " + cstr(e->a->name) + ");"
                           : " = oc_index(" + b + ", " + cnt + ", " + arr + ");"));
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
-    sc("if (" + t + ") { oc_set(&" + ans + ", oc_ref(" + t + "));" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
+    if (sci) sc("sci_store_ans(&" + ans + ", " + t + ", " + (s->print ? "1" : "0") + "); " + t + " = NULL;");
+    else sc("if (" + t + ") { oc_set(&" + ans + ", oc_ref(" + t + "));" + (s->print ? " oc_display(" + ans + ", \"ans\");" : "") +
        " }");
     endScope();
     return;
   }
-  if (isCsList(e)) {
+  if (!sci && isCsList(e)) {
     std::string ln = uniq("l");
     sc("oc_list " + ln + " = {0, 0, NULL};");
     pushCs(e, ln);
@@ -2418,6 +2750,11 @@ void FnGen::genExprStmt(const StmtP &s) {
     return;
   }
   std::string t = gx(e);
+  if (sci) {
+    sc("sci_store_ans(&" + ans + ", " + t + ", " + (s->print ? "1" : "0") + "); " + t + " = NULL;");
+    endScope();
+    return;
+  }
   sc("oc_set(&" + ans + ", " + t + "); " + t + " = NULL;");
   if (s->print) display(ans, "ans");
   endScope();
@@ -2438,6 +2775,7 @@ static void exprStart(const ExprP &e, int &l, int &c) {
 // name, subfunctions and nested functions as file>name, a script by its file name. octc's embedded
 // library functions get no frame (in Octave most of them are builtins, which have none).
 static std::string tbName(const Function &f) {
+  if (f.scilab) return f.isScript ? "@" + f.file : sciShown(f.name) + " ( " + f.file + " )";
   if (f.file.rfind("<octc stdlib>", 0) == 0) return "";
   std::string stem = fs::path(f.file).stem().string();
   if (f.isScript) return stem;
@@ -2514,6 +2852,7 @@ void FnGen::genStmt(const StmtP &s) {
       tbAtExpr(s->e);
       std::string c = condition(s->e);
       line("if (!" + c + ") break;");
+      sciPoll();
       cstack.push_back({CleanupEntry::Loop, "", nullptr, false});
       genBlock(s->body);
       cstack.pop_back();
@@ -2544,22 +2883,24 @@ void FnGen::genStmt(const StmtP &s) {
         std::string b = uniq("rb"), st = uniq("rs"), l = uniq("rl"), n = uniq("rn"), k = uniq("rk");
         line("{");
         ind++;
-        line("double " + b + ", " + st + " = 1.0, " + l + "; oc_idx " + n + ", " + k + ";");
+        line("double " + b + ", " + st + " = 1.0, " + l + "; oc_idx " + n + ", " + k + ";" + (sci ? " int rc_ = OC_DOUBLE;" : ""));
         beginScope();
         std::string ta = gx(r->a);
         std::string tb = r->b ? gx(r->b) : "";
         std::string tc = gx(r->c);
+        if (sci) sc("sci_range_check(" + ta + ", " + (r->b ? tb : "NULL") + ", " + tc + ", &rc_);");
         sc(b + " = oc_numel(" + ta + ") ? oc_to_double(" + ta + ", \"for\") : NAN;");
         if (r->b) sc(st + " = oc_numel(" + tb + ") ? oc_to_double(" + tb + ", \"for\") : NAN;");
         sc(l + " = oc_numel(" + tc + ") ? oc_to_double(" + tc + ", \"for\") : NAN;");
         endScope();
         line(n + " = oc_range_count(" + b + ", " + st + ", " + l + "); if (" + n + " < 0) " + n + " = 0;");
-        line("if (" + n + " == 0) oc_set(&" + var + ", oc_alloc(OC_DOUBLE, 1, 0));");
+        line("if (" + n + " == 0) oc_set(&" + var + ", " + (sci ? "oc_empty()" : "oc_alloc(OC_DOUBLE, 1, 0)") + ");");
         line("for (" + k + " = 0; " + k + " < " + n + "; " + k + "++) {");
         ind++;
         line("double v_ = " + b + " + (double)" + k + " * " + st + "; if ((" + st + " > 0 && v_ > " + l + ") || (" + st +
              " < 0 && v_ < " + l + ")) v_ = " + l + ";");
-        line("oc_set(&" + var + ", oc_scalar(v_));");
+        sciPoll();
+        line("oc_set(&" + var + (sci ? ", rc_ == OC_DOUBLE ? oc_scalar(v_) : oc_typed_scalar((oc_class)rc_, v_));" : ", oc_scalar(v_));"));
         cstack.push_back({CleanupEntry::Loop, "", nullptr, false});
         genBlock(s->body);
         cstack.pop_back();
@@ -2577,10 +2918,12 @@ void FnGen::genStmt(const StmtP &s) {
       std::string t = gx(r);
       sc(it + " = " + t + "; " + t + " = NULL;");
       endScope();
-      line(nc + " = oc_numel(" + it + ") == 0 ? 0 : (" + it + "->cls == OC_FUNC ? 1 : " + it + "->c);");
-      line("if (" + nc + " == 0) oc_set(&" + var + ", oc_empty());");
+      if (sci) line(nc + " = sci_iter_count(" + it + ");");
+      else line(nc + " = oc_numel(" + it + ") == 0 ? 0 : (" + it + "->cls == OC_FUNC ? 1 : " + it + "->c);");
+      if (!sci) line("if (" + nc + " == 0) oc_set(&" + var + ", oc_empty());");
       line("for (" + k + " = 0; " + k + " < " + nc + "; " + k + "++) {");
       ind++;
+      sciPoll();
       line("oc_set(&" + var + ", oc_index_cols(" + it + ", " + k + "));");
       cstack.push_back({CleanupEntry::IterVal, it, nullptr, false});
       cstack.push_back({CleanupEntry::Loop, "", nullptr, false});
@@ -2764,6 +3107,7 @@ std::string FnGen::genAnon(const ExprP &e) {
   std::string cname = "A" + std::to_string(id);
   FnGen sub(G, F, fileId);
   sub.isAnon = true;
+  sub.sci = sci;
   sub.tb = tb;  // positions in the body of an anonymous function of traced code
   sub.cname = cname;
   sub.fname = "@<anonymous>";
@@ -2778,7 +3122,8 @@ std::string FnGen::genAnon(const ExprP &e) {
   sub.beginScope();
   bool passthrough = false;
   if (b->k == EK::Index && b->brk == '(' && !b->paren && b->a->k == EK::Id && !sub.isVar(b->a->name) &&
-      !kCompilerSpecial.count(b->a->name)) {
+      !(sci ? sub.sciDyn(b->a->name) || b->a->name == "execstr" || b->a->name == "integrate" || b->a->name == "part"
+            : kCompilerSpecial.count(b->a->name) > 0)) {
     std::string fn = sub.resolveFn(b->a->name, b->line, b->col);
     std::string arr, cnt, ln;
     sub.genArgsInto(b->args, "", arr, cnt, ln);
@@ -2805,18 +3150,24 @@ std::string FnGen::genAnon(const ExprP &e) {
   }
   sub.endScope();
   std::ostringstream fo;
+  std::string sciInit = sci ? sub.sciNames(fo, sub.nslots, cname) : "";
   fo << "static void " << cname << "(OV *const *caps, int nin, OV **in, int nout, OV **out) {\n";
   bool anonTb = tb;  // anonymous functions of traced code are traced at their body's position
   if (anonTb) {
     int bl, bc;
     exprStart(e->a, bl, bc);
-    fo << "  oc_tbf TB_ = {" << cstr(tbAnonName(F)) << ", " << bl << ", " << bc << ", oc_tb_top}; oc_tb_top = &TB_;\n";
+    if (sci) fo << "  OV **L = oc_frame_push(" << sub.nslots << ");\n";
+    fo << "  oc_tbf TB_ = {" << cstr(tbAnonName(F)) << ", " << bl << ", " << bc << ", oc_tb_top" << sciInit << "}; oc_tb_top = &TB_;\n";
   }
-  fo << "  OV **L = oc_frame_push(" << sub.nslots << ");\n";
+  if (!sci) fo << "  OV **L = oc_frame_push(" << sub.nslots << ");\n";
   fo << "  (void)caps; (void)nin; (void)in; (void)nout; (void)out;\n";
   int np = 0;
+  if (sci && (e->params.empty() || e->params.back() != "varargin"))
+    fo << "  if (nin > " << e->params.size() << ") oc_error(\"Wrong number of input arguments.\");\n";
   for (auto &p : e->params) {
-    if (p == "varargin") {
+    if (p == "varargin" && sci) {
+      fo << "  " << sub.vars[p].lv << " = sci_varargs(nin, in, " << np << ");\n";
+    } else if (p == "varargin") {
       fo << "  " << sub.vars[p].lv << " = oc_cell_from_values(nin > " << np << " ? nin - " << np << " : 0, in + (nin > "
          << np << " ? " << np << " : nin), 1);\n";
     } else if (p != "~") {
@@ -2986,6 +3337,7 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   g.parentG = parentG;
   std::string tbn = tbName(f);
   g.tb = !tbn.empty();
+  g.sci = prog.scilab;
   g.depth = parentG ? parentG->depth + 1 : 0;
   if (!parentG && !f.nested.empty()) {
     analyzeNest(f);
@@ -3023,16 +3375,18 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
     }
   }
   g.collectVars(f.body);
+  if (g.sci)
+    for (auto &n : scilabResumedNames()) g.addVar(n);
   if (nestInfo.count(&f))
     for (auto &n : nestInfo[&f].extra) g.addVar(n);
-  if (g.hasLoadCommand(f.body)) g.addLoadedNames(f.body);
+  if (!g.sci && g.hasLoadCommand(f.body)) g.addLoadedNames(f.body);
   // globals & persistents
   std::function<void(const Block &)> scan = [&](const Block &b) {
     for (auto &s : b) {
       if (s->k == SK::Global)
         for (auto &n : s->names) {
           g.vars[n].global = true;
-          g.vars[n].lv = "(*G_" + n + ")";
+          g.vars[n].lv = "(*G_" + (g.sci ? mangleName(n) : n) + ")";
         }
       if (s->k == SK::Persistent)
         for (auto &n : s->names) {
@@ -3046,8 +3400,10 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
     }
   };
   scan(f.body);
-  g.scanImports(f.body);
-  g.rewritePkg(f.body);
+  if (!g.sci) {
+    g.scanImports(f.body);
+    g.rewritePkg(f.body);
+  }
   for (auto &k : f.nested) genFunction(*k, fileId, &g);
   g.genBlock(f.body);
 
@@ -3056,9 +3412,11 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   protos << "static " << sig << ";\n";
   for (auto &kv : g.vars)
     if (kv.second.persistent) statics << "static OV *" << kv.second.lv << " = NULL;\n";
+  std::string sciInit = g.sci ? g.sciNames(fo, g.nslots, f.cname) : "";
   fo << "static " << sig << " {\n";
-  if (g.tb) fo << "  oc_tbf TB_ = {" << cstr(tbn) << ", 0, 0, oc_tb_top}; oc_tb_top = &TB_;\n";
-  fo << "  OV **L = oc_frame_push(" << g.nslots << ");\n";
+  if (g.sci) fo << "  OV **L = oc_frame_push(" << g.nslots << ");\n";
+  if (g.tb) fo << "  oc_tbf TB_ = {" << cstr(tbn) << ", 0, 0, oc_tb_top" << sciInit << "}; oc_tb_top = &TB_;\n";
+  if (!g.sci) fo << "  OV **L = oc_frame_push(" << g.nslots << ");\n";
   fo << "  (void)caps; (void)nin; (void)in; (void)nout; (void)out;\n";
   for (int k = 1; k <= g.depth; k++)
     fo << "  OV **PF" << k << " = (OV **)caps[" << (k - 1) << "]->cell; (void)PF" << k << ";\n";
@@ -3069,8 +3427,22 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
     fo << "}; (void)NENV;\n";
   }
   for (auto &kv : g.vars)
-    if (kv.second.global) fo << "  OV **G_" << kv.first << " = oc_global(" << cstr(kv.first) << ");\n";
-  if (!f.isScript) {
+    if (kv.second.global) fo << "  OV **G_" << (g.sci ? mangleName(kv.first) : kv.first) << " = oc_global(" << cstr(kv.first) << ");\n";
+  if (g.sci && !f.isScript) {
+    size_t np = f.params.size();
+    if (!f.varargout) fo << "  if (nout > " << f.outs.size() << ") oc_error(\"Wrong number of output arguments.\");\n";
+    if (np) {
+      fo << "  { static const char *const pn_[] = {";
+      for (auto &p : f.params) fo << cstr(p) << ", ";
+      fo << "NULL}; static const int ps_[] = {";
+      for (auto &p : f.params) fo << std::stoi(g.vars[p].lv.substr(2)) << ", ";
+      fo << "-1};\n    sci_bind(" << cstr(sciShown(f.name)) << ", nin, in, " << np << ", pn_, ps_, L, " << (f.varargin ? 1 : 0) << "); }\n";
+    } else if (!f.varargin)
+      fo << "  if (nin > 0) oc_error(\"Wrong number of input arguments.\");\n";
+    if (f.varargin) fo << "  " << g.vars["varargin"].lv << " = sci_varargs(nin, in, " << np << ");\n";
+    if (f.varargout) fo << "  " << g.vars["varargout"].lv << " = sci_varargs(0, NULL, 0);\n";
+  }
+  if (!f.isScript && !g.sci) {
     std::string disp = f.name;
     if (!f.varargin)
       fo << "  if (nin > " << f.params.size() << ") oc_error_id(\"Octave:invalid-fun-call\", \"" << disp
@@ -3110,7 +3482,22 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
   }
   fo << g.body.str();
   fo << "  goto " << g.retLabel << ";\n" << g.retLabel << ":\n";
-  if (!f.isScript) {
+  if (g.sci && f.isScript && fileId == prog.files[prog.entryFile].id) fo << "  sci_script_end();\n";
+  if (g.sci && f.name.compare(0, 4, "%cb%") == 0)
+    for (auto &kv : g.vars)
+      if (kv.first != "ans" && !kv.second.global && !kv.second.persistent) fo << "  sci_cb_store(" << cstr(kv.first) << ", " << kv.second.lv << ");\n";
+  if (g.sci && !f.isScript) {
+    for (size_t i = 0; i < f.outs.size(); i++)
+      fo << "  if (" << i << " < (nout > 0 ? nout : 1)) sci_need_out(out, " << i << ", " << g.vars[f.outs[i]].lv << ", "
+         << cstr(f.outs[i]) << ", " << cstr(sciShown(f.name)) << ", 1);\n";
+    if (f.varargout) {
+      size_t nf = f.outs.size();
+      fo << "  { int k_; OV *vo_ = " << g.vars["varargout"].lv << ";\n    for (k_ = " << nf << "; k_ < (nout > 0 ? nout : 1); k_++)\n"
+         << "      if (vo_ && vo_->cls == OC_CELL && k_ - " << nf << " < oc_numel(vo_)) out[k_] = oc_ref(vo_->cell[k_ - " << nf
+         << "]);\n      else if (k_ < nout) oc_error(\"Wrong number of output arguments.\"); }\n";
+    }
+  }
+  if (!f.isScript && !g.sci) {
     for (size_t i = 0; i < f.outs.size(); i++) {
       std::string lv = g.vars[f.outs[i]].lv;
       fo << "  if (" << i << " < (nout > 0 ? nout : 1)) {\n";
@@ -3140,7 +3527,22 @@ void Gen::genFunction(const Function &f, int fileId, FnGen *parentG) {
 std::string Gen::run() {
   for (size_t i = 0; i < prog.files.size(); i++) registerFile((int)i);
   finalizeClasses();
-  for (size_t i = 0; i < prog.files.size(); i++) scanAddpath((int)i);
+  if (prog.scilab) {
+    for (size_t i = 0; i < prog.files.size(); i++) {
+      std::vector<FunctionP> fs2 = prog.files[i].funcs;
+      if (prog.files[i].script) fs2.push_back(prog.files[i].script);
+      for (auto &f : fs2) {
+        FnGen t(*this, f.get(), (int)i);
+        t.sci = true;
+        for (auto &p : f->params) t.addVar(p);
+        for (auto &p : f->outs) t.addVar(p);
+        t.collectVars(f->body);
+        for (auto &kv : t.vars) sciVars.insert(kv.first);
+      }
+    }
+    for (auto &n : scilabResumedNames()) sciVars.insert(n);
+  }
+  for (size_t i = 0; i < prog.files.size() && !prog.scilab; i++) scanAddpath((int)i);
   // NOTE: prog.files grows while generating (functions loaded from the search path),
   // so never hold references into it across generation.
   size_t initialFiles = prog.files.size();
@@ -3217,8 +3619,26 @@ std::string Gen::run() {
     o << "#define OCTC_GUI 1\n";
   } else
     prog.usesGui = false;
+  if (prog.scilab) o << "#define OCTC_SCILAB 1\n";
   o << runtimeSource() << "\n";
   o << "/* ======================= compiled program ======================= */\n";
+  if (prog.scilab) {
+    o << kSciMacros << "static const sci_sig octc_sigs[] = {\n";  // declarations, shown when a function is displayed
+    for (auto &kv : publicFns) {
+      if (!kv.second.f) continue;
+      const Function &f = *kv.second.f;
+      std::vector<std::string> outs = f.outs, ins = f.params;
+      if (f.varargout) outs.push_back("varargout");
+      if (f.varargin) ins.push_back("varargin");
+      auto join = [](const std::vector<std::string> &v) {
+        std::string s;
+        for (auto &x : v) s += (s.empty() ? "" : ",") + x;
+        return s;
+      };
+      o << "  {" << cstr(kv.first) << ", " << cstr("[" + join(outs) + "]=\001(" + join(ins) + ")") << "},\n";
+    }
+    o << "  {NULL, NULL}};\n";
+  }
   o << statics.str() << "\n" << protos.str() << "\n" << defs.str();
   if (!pkgOptFns.empty()) {
     // pkg load NAME at run time: known packages succeed once; their PKG_ADD option registrations replay
@@ -3240,7 +3660,15 @@ std::string Gen::run() {
     }
     o << "  return 0;\n}\n";
   }
+  if (prog.scilab) {
+    o << "static const sci_cb_entry octc_cbs[] = {\n";
+    for (auto &c : sciCbs)
+      if (const FnRef *r = findFn(c.second, prog.entryFile)) o << "  {" << cstr(c.first) << ", " << r->cname << "},\n";
+    o << "  {NULL, NULL}};\n";
+  }
   o << "static void octc_entry(void) {\n";
+  if (prog.scilab) o << "  oc_sci_sigs = octc_sigs; oc_sci_nsigs = (int)(sizeof octc_sigs / sizeof octc_sigs[0]) - 1;\n"
+                       "  oc_sci_cbs = octc_cbs; oc_sci_ncbs = (int)(sizeof octc_cbs / sizeof octc_cbs[0]) - 1;\n";
   if (!pkgOptFns.empty()) o << "  oc_pkg_load_hook = octc_pkg_add;\n";
   o << consts.str();
   for (auto &ci : classes) emitClass(ci.get(), o);
@@ -3286,7 +3714,7 @@ std::string Gen::run() {
     o << "  {\n    int n_ = oc_argc() > 1 ? oc_argc() - 1 : 0, k_;\n";
     o << "    OV **a_ = (OV **)oc_calloc((size_t)(n_ + 1), sizeof(OV *));\n";
     o << "    OV *o_[1] = {0};\n";
-    o << "    for (k_ = 0; k_ < n_; k_++) a_[k_] = oc_str(oc_argv()[k_ + 1]);\n";
+    o << "    for (k_ = 0; k_ < n_; k_++) a_[k_] = " << (prog.scilab ? "sci_strn(oc_argv()[k_ + 1], strlen(oc_argv()[k_ + 1]))" : "oc_str(oc_argv()[k_ + 1])") << ";\n";
     o << "    " << entry.funcs[0]->cname << "(NULL, n_, a_, 0, o_);\n";
     // `octave file.m` runs a function file with nargout = 0 and does not display its value
     o << "    if (o_[0]) oc_unref(o_[0]);\n";
