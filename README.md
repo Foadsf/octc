@@ -224,6 +224,14 @@ Matrix products and solves run on a built-in, single-threaded packed kernel (`ru
 
 By default Octave uses all cores and is faster still for large matrices. The kernel accumulates with fused multiply-add as OpenBLAS does, so on a CPU with AVX-512 most products, and `A\B`, `det` and `lu` up to n = 31, equal Octave's to the last bit. For larger matrices, and on other CPUs, the last digits can differ.
 
+`svd` follows LAPACK's `gesvd`, Octave's default driver, on the same kernel (`runtime/octrt_svd.c`), so `U` and `V` come out with Octave's signs. For a 512x512 matrix, again against Octave on one thread:
+
+| | `svd(A)` | `[U, S, V] = svd(A)` | `pinv(A)` |
+|---|---|---|---|
+| octc before | 3400 ms | 3746 ms | 4392 ms |
+| octc | 56 ms | 206 ms | 212 ms |
+| Octave, one thread | 57 ms | 1118 ms | 1131 ms |
+
 ## Verification
 
 `tests/cases/*.m` are Octave programs; `tests/expected/*.out` is the output of
@@ -269,7 +277,7 @@ and `macos-x64`, each verified under an empty `PATH` on real hardware (or QEMU).
 ```text
 src/        lexer.cpp parser.cpp scilab.cpp codegen.cpp main.cpp octc.hpp   (compiler)
 runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c
-            octrt_gemm.c gemm_kernel.inc (matrix multiplication)
+            octrt_gemm.c gemm_kernel.inc (matrix multiplication)  octrt_svd.c (svd)
             octrt_num.c (sparse, interpolation, geometry, ODEs)  octrt_io.c io_*.c (files,
             archives, images, JSON)  octrt_lang.c (classdef, packages)  octrt_gui.c
             octrt_sci.c sci_*.c (Scilab values, display, library)

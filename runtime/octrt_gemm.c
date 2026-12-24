@@ -23,6 +23,8 @@ typedef struct {
   void (*axpy)(oc_idx n, double al, const double *x, double *y);
   void (*direct)(oc_idx m, oc_idx n, oc_idx k, double al, const double *A, oc_idx lda, const double *B, oc_idx ldb,
                  double *C, oc_idx ldc);
+  void (*gemvt)(oc_idx m, oc_idx n, double al, const double *A, oc_idx lda, const double *x, double *y);
+  void (*rots)(oc_idx m, oc_idx cnt, const double *c, const double *s, double *A, oc_idx lda, int back);
 } gm_ops;
 
 #define GM_Q 384      /* longest inner dimension summed in one go */
@@ -279,6 +281,13 @@ static const gm_ops *gm_get(void) { return &gm_c_ops; }
 
 int oc_gemm_fused(void) { return gm_get()->fused; }
 void oc_daxpy(oc_idx n, double al, const double *x, double *y) { gm_get()->axpy(n, al, x, y); }
+
+void oc_dgemv_t(oc_idx m, oc_idx n, double al, const double *A, oc_idx lda, const double *x, double *y) {
+  gm_get()->gemvt(m, n, al, A, lda, x, y);
+}
+void oc_drots(oc_idx m, oc_idx cnt, const double *c, const double *s, double *A, oc_idx lda, int back) {
+  gm_get()->rots(m, cnt, c, s, A, lda, back);
+}
 
 /* C (m x n) += al * A (m x k) * B (k x n), al = 1 or -1; leading dimensions lda, ldb, ldc. C must not overlap A or B. */
 void oc_dgemm(oc_idx m, oc_idx n, oc_idx k, double al, const double *A, oc_idx lda, const double *B, oc_idx ldb,

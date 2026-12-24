@@ -81,6 +81,83 @@ GM_ATTR static void GM_FN(axpy)(oc_idx n, double al, const double *x, double *y)
   for (; i < n; i++) y[i] = GM_SFMA(al, x[i], y[i]);
 }
 
+/* y += al * A' * x. Each dot product runs in eight interleaved sums whatever the vector length, so every
+   fused variant rounds alike; GM_VL columns go together, which makes eight vector sums. */
+#define GM_LV (8 / GM_VL)
+#define GM_SLOTS(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
+#define GM_TDECL(t) const double *p##t = A + (j + t / GM_LV) * lda + (t % GM_LV) * GM_VL; GM_V s##t = GM_SPL(0.0);
+#define GM_TSTEP(t) s##t = GM_FMA(GM_LD(p##t + l), GM_LD(x + l + (t % GM_LV) * GM_VL), s##t);
+#define GM_TPUT(t) GM_ST(r + t * GM_VL, s##t);
+GM_ATTR static void GM_FN(gemvt)(oc_idx m, oc_idx n, double al, const double *A, oc_idx lda, const double *x, double *y) {
+  oc_idx i, j = 0, l, m8 = m & ~(oc_idx)7;
+  double r[64];
+  int q;
+  for (; j < n; j += q) {
+    if (j + GM_VL <= n) {
+      GM_SLOTS(GM_TDECL)
+      for (l = 0; l < m8; l += 8) { GM_SLOTS(GM_TSTEP) }
+      GM_SLOTS(GM_TPUT)
+      q = GM_VL;
+    } else {
+      const double *p = A + j * lda;
+      GM_V s[GM_LV];
+      for (q = 0; q < GM_LV; q++) s[q] = GM_SPL(0.0);
+      for (l = 0; l < m8; l += 8)
+        for (q = 0; q < GM_LV; q++) s[q] = GM_FMA(GM_LD(p + l + q * GM_VL), GM_LD(x + l + q * GM_VL), s[q]);
+      for (q = 0; q < GM_LV; q++) GM_ST(r + q * GM_VL, s[q]);
+      q = 1;
+    }
+    for (i = 0; i < q; i++) {
+      const double *p = A + (j + i) * lda;
+      double *t = r + 8 * i;
+      for (l = m8; l < m; l++) t[l - m8] = GM_SFMA(p[l], x[l], t[l - m8]);
+      y[j + i] += al * (((t[0] + t[1]) + (t[2] + t[3])) + ((t[4] + t[5]) + (t[6] + t[7])));
+    }
+  }
+}
+
+/* cnt plane rotations on adjacent columns: columns j and j+1 of the m-row A become c x + s y and c y - s x,
+   for j = 0 .. cnt-1, or from cnt-1 down to 0 when back is set */
+GM_ATTR static void GM_FN(rots)(oc_idx m, oc_idx cnt, const double *c, const double *s, double *A, oc_idx lda, int back) {
+  oc_idx i = 0, q, j;
+  for (; i + GM_VL <= m;) {
+    int w = i + 4 * GM_VL <= m;
+    GM_V z = GM_SPL(0.0), h0, h1 = z, h2 = z, h3 = z;
+    double *p = A + i + (back ? cnt * lda : 0);
+    h0 = GM_LD(p);
+    if (w) { h1 = GM_LD(p + GM_VL); h2 = GM_LD(p + 2 * GM_VL); h3 = GM_LD(p + 3 * GM_VL); }
+#define GM_ROTF(h, o) { GM_V y = GM_LD(p + lda + (o)); GM_ST(p + (o), GM_FMA(cv, h, GM_FMA(sv, y, z))); h = GM_FMA(cv, y, GM_FMA(nv, h, z)); }
+#define GM_ROTB(h, o) { GM_V x = GM_LD(p - lda + (o)); GM_ST(p + (o), GM_FMA(cv, h, GM_FMA(nv, x, z))); h = GM_FMA(cv, x, GM_FMA(sv, h, z)); }
+    for (q = 0; q < cnt; q++) {
+      GM_V cv, sv, nv;
+      j = back ? cnt - 1 - q : q;
+      cv = GM_SPL(c[j]); sv = GM_SPL(s[j]); nv = GM_SPL(-s[j]);
+      if (back) {
+        GM_ROTB(h0, 0)
+        if (w) { GM_ROTB(h1, GM_VL) GM_ROTB(h2, 2 * GM_VL) GM_ROTB(h3, 3 * GM_VL) }
+        p -= lda;
+      } else {
+        GM_ROTF(h0, 0)
+        if (w) { GM_ROTF(h1, GM_VL) GM_ROTF(h2, 2 * GM_VL) GM_ROTF(h3, 3 * GM_VL) }
+        p += lda;
+      }
+    }
+    GM_ST(p, h0);
+    if (w) { GM_ST(p + GM_VL, h1); GM_ST(p + 2 * GM_VL, h2); GM_ST(p + 3 * GM_VL, h3); }
+    i += w ? 4 * GM_VL : GM_VL;
+  }
+  for (; i < m; i++)
+    for (q = 0; q < cnt; q++) {
+      double x, y, *p;
+      j = back ? cnt - 1 - q : q;
+      p = A + i + j * lda;
+      x = p[0];
+      y = p[lda];
+      p[0] = GM_SFMA(c[j], x, GM_SFMA(s[j], y, 0.0));
+      p[lda] = GM_SFMA(c[j], y, GM_SFMA(-s[j], x, 0.0));
+    }
+}
+
 /* C += al * A * B without packing: for small products and for those with a vector */
 GM_ATTR static void GM_FN(direct)(oc_idx m, oc_idx n, oc_idx k, double al, const double *A, oc_idx lda,
                                   const double *B, oc_idx ldb, double *C, oc_idx ldc) {
@@ -165,9 +242,17 @@ GM_ATTR static void GM_FN(direct)(oc_idx m, oc_idx n, oc_idx k, double al, const
   }
 }
 
-static const gm_ops GM_FN(ops) = {GM_MR, GM_NR, GM_MC, GM_FUSED, GM_FN(ker), GM_FN(packa), GM_FN(packb), GM_FN(axpy), GM_FN(direct)};
+static const gm_ops GM_FN(ops) = {GM_MR, GM_NR, GM_MC, GM_FUSED, GM_FN(ker), GM_FN(packa), GM_FN(packb), GM_FN(axpy), GM_FN(direct),
+                                  GM_FN(gemvt), GM_FN(rots)};
 
 #undef GM_MR
+#undef GM_LV
+#undef GM_SLOTS
+#undef GM_TDECL
+#undef GM_TSTEP
+#undef GM_TPUT
+#undef GM_ROTF
+#undef GM_ROTB
 #undef GM_DECL
 #undef GM_LOADA
 #undef GM_STEP

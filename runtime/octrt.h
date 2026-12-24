@@ -349,6 +349,12 @@ void oc_lu_getrs(const double *lu, oc_idx n, const oc_idx *piv, double *b);
 /* octrt_gemm.c: C += al * A * B on doubles, al = 1 or -1 (m x n result, k inner dimension) */
 void oc_dgemm(oc_idx m, oc_idx n, oc_idx k, double al, const double *A, oc_idx lda, const double *B, oc_idx ldb, double *C, oc_idx ldc);
 void oc_daxpy(oc_idx n, double al, const double *x, double *y); /* y += al * x, rounded as oc_dgemm rounds */
+void oc_dgemv_t(oc_idx m, oc_idx n, double al, const double *A, oc_idx lda, const double *x, double *y); /* y += al * A' * x */
+/* cnt plane rotations on adjacent columns of the m-row A, first to last or (back) last to first */
+void oc_drots(oc_idx m, oc_idx cnt, const double *c, const double *s, double *A, oc_idx lda, int back);
+/* octrt_svd.c: A (m x n, finite) = U * diag(s) * V', s descending with min(m,n) entries. U has uc columns and V
+   vc columns (each min(m,n) or, for the full basis, m and n); pass U = V = NULL for the values alone. */
+void oc_dgesvd(const double *A, oc_idx m, oc_idx n, double *s, double *U, oc_idx uc, double *V, oc_idx vc);
 int oc_gemm_fused(void);  /* 1 when the two above use fused multiply-add on this CPU */
 int oc_cpu_level(void);   /* x86-64: 2 AVX-512, 1 AVX2 + FMA, 0 older; 0 elsewhere */
 OV *oc_mrdivide(const OV *a, const OV *b);             /* a / b */

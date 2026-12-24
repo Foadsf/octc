@@ -15,7 +15,7 @@ set(RT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
 file(GLOB RT_GUI_SOURCES CONFIGURE_DEPENDS ${RT_DIR}/gui/*.c ${RT_DIR}/gui/*.h ${RT_DIR}/gui/*.def ${RT_DIR}/gui/*.inc)
 file(GLOB RT_IO_SOURCES CONFIGURE_DEPENDS ${RT_DIR}/io_*.c)
 set(RT_SOURCES ${RT_DIR}/octrt.h ${RT_DIR}/builtins.def ${RT_DIR}/octrt_core.c
-               ${RT_DIR}/octrt_ops.c ${RT_DIR}/octrt_gemm.c ${RT_DIR}/gemm_kernel.inc ${RT_DIR}/octrt_lib.c ${RT_DIR}/octrt_str.c
+               ${RT_DIR}/octrt_ops.c ${RT_DIR}/octrt_gemm.c ${RT_DIR}/gemm_kernel.inc ${RT_DIR}/octrt_svd.c ${RT_DIR}/octrt_lib.c ${RT_DIR}/octrt_str.c
                ${RT_DIR}/octrt_sys.c ${RT_DIR}/octrt_num.c ${RT_DIR}/num_builtins.def
                ${RT_DIR}/octrt_io.c ${RT_DIR}/io_builtins.def ${RT_IO_SOURCES} ${RT_DIR}/octrt_lang.c ${RT_DIR}/octrt_lang.h
                ${RT_DIR}/octrt_gui.c ${RT_GUI_SOURCES}

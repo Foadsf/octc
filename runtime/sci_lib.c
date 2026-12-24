@@ -1622,6 +1622,12 @@ SCB(norm) { /* norm(x [, 1 | 2 | %inf | "fro" | "inf" | p]) */
   }
   sci_via(oc_bi_norm, "norm", nin, in, 1, out);
 }
+SCB(orth) { /* U itself, where Octave's orth returns -U */
+  oc_idx i;
+  SCI_PRO;
+  sci_via(oc_bi_orth, "orth", nin, in, nout, out);
+  for (i = 0; i < oc_numel(out[0]); i++) out[0]->re[i] = -out[0]->re[i];
+}
 SCB(svd) { SCI_PRO; sci_via(oc_bi_svd, "svd", nin, in, nout, out); if (nout > 3) out[3] = NULL; }
 SCB(lu) { SCI_PRO; sci_via(oc_bi_lu, "lu", 1, in, nout < 2 ? 2 : nout, out); }
 SCB(chol) { SCI_PRO; sci_via(oc_bi_chol, "chol", 1, in, 1, out); }

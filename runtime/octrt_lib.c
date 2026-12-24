@@ -5441,135 +5441,48 @@ static void lb_warn_singular(double rc) {
   else oc_warning_id("Octave:nearly-singular-matrix", "matrix singular to machine precision, rcond = %g", rc);
 }
 
-/* one-sided Jacobi SVD for m >= n: A (m x n) -> U (m x n), s (n), V (n x n) */
-static void lb_svd_tall(const double *A, oc_idx m, oc_idx n, double *U, double *s, double *V) {
-  oc_idx i, j, p, q;
-  int sweep, rot;
-  memcpy(U, A, (size_t)(m * n) * sizeof(double));
-  for (j = 0; j < n; j++)
-    for (i = 0; i < n; i++) LB_A(V, n, i, j) = i == j ? 1 : 0;
-  for (sweep = 0; sweep < 200; sweep++) {
-    rot = 0;
-    for (p = 0; p < n - 1; p++)
-      for (q = p + 1; q < n; q++) {
-        double alpha = 0, beta = 0, gamma = 0, zeta, t, c, sn;
-        double *up = U + p * m, *uq = U + q * m;
-        for (i = 0; i < m; i++) { alpha += up[i] * up[i]; beta += uq[i] * uq[i]; gamma += up[i] * uq[i]; }
-        if (gamma == 0 || fabs(gamma) <= DBL_EPSILON * sqrt(alpha * beta)) continue;
-        rot = 1;
-        zeta = (beta - alpha) / (2 * gamma);
-        t = (zeta >= 0 ? 1.0 : -1.0) / (fabs(zeta) + sqrt(1 + zeta * zeta));
-        c = 1 / sqrt(1 + t * t);
-        sn = c * t;
-        for (i = 0; i < m; i++) {
-          double a = up[i], b = uq[i];
-          up[i] = c * a - sn * b;
-          uq[i] = sn * a + c * b;
-        }
-        for (i = 0; i < n; i++) {
-          double a = LB_A(V, n, i, p), b = LB_A(V, n, i, q);
-          LB_A(V, n, i, p) = c * a - sn * b;
-          LB_A(V, n, i, q) = sn * a + c * b;
-        }
-      }
-    if (!rot) break;
-  }
-  if (sweep == 200 && rot) oc_warning("svd: one-sided Jacobi iteration did not converge in 200 sweeps; result may be inaccurate");
-  for (j = 0; j < n; j++) {
-    double nr = 0;
-    for (i = 0; i < m; i++) nr += LB_A(U, m, i, j) * LB_A(U, m, i, j);
-    nr = sqrt(nr);
-    s[j] = nr;
-    if (nr > 0)
-      for (i = 0; i < m; i++) LB_A(U, m, i, j) /= nr;
-  }
-  /* sort descending */
-  for (j = 0; j < n; j++) {
-    oc_idx b = j;
-    for (p = j + 1; p < n; p++) if (s[p] > s[b]) b = p;
-    if (b != j) {
-      double t = s[j]; s[j] = s[b]; s[b] = t;
-      for (i = 0; i < m; i++) { t = LB_A(U, m, i, j); LB_A(U, m, i, j) = LB_A(U, m, i, b); LB_A(U, m, i, b) = t; }
-      for (i = 0; i < n; i++) { t = LB_A(V, n, i, j); LB_A(V, n, i, j) = LB_A(V, n, i, b); LB_A(V, n, i, b) = t; }
-    }
-  }
-}
-
-/* fill columns j with valid[j]==0 (and keep valid ones) to an orthonormal set */
-static void lb_orth_complete(double *Q, oc_idx m, oc_idx ncol, char *valid) {
-  oc_idx j, i, cand = 0, k;
-  double *v = (double *)oc_malloc((size_t)(m > 0 ? m : 1) * sizeof(double));
-  for (j = 0; j < ncol; j++) {
-    if (valid[j]) continue;
-    for (; cand < m + ncol; cand++) {
-      double nr;
-      int pass;
-      for (i = 0; i < m; i++) v[i] = (i == cand % m) ? 1 : 0;
-      for (pass = 0; pass < 2; pass++)
-        for (k = 0; k < ncol; k++) {
-          double d = 0;
-          if (!valid[k]) continue;
-          for (i = 0; i < m; i++) d += LB_A(Q, m, i, k) * v[i];
-          for (i = 0; i < m; i++) v[i] -= d * LB_A(Q, m, i, k);
-        }
-      nr = 0;
-      for (i = 0; i < m; i++) nr += v[i] * v[i];
-      nr = sqrt(nr);
-      if (nr > 1e-3) {
-        for (i = 0; i < m; i++) LB_A(Q, m, i, j) = v[i] / nr;
-        valid[j] = 1;
-        cand++;
-        break;
-      }
-    }
-  }
-  free(v);
-}
-
-/* thin SVD for any shape: U (m x k), s (k), V (n x k), k = min(m, n) */
-static void lb_svd_thin(const double *A, oc_idx m, oc_idx n, double **U, double **s, double **V) {
+/* SVD for any shape: U (m x uc), s (min(m,n)), V (n x vc); see oc_dgesvd */
+static void lb_svd_full(const double *A, oc_idx m, oc_idx n, oc_idx uc, oc_idx vc, double **U, double **s, double **V) {
   oc_idx k = m < n ? m : n;
   *s = (double *)oc_malloc((size_t)(k > 0 ? k : 1) * sizeof(double));
-  if (m >= n) {
-    *U = (double *)oc_malloc((size_t)(m * n > 0 ? m * n : 1) * sizeof(double));
-    *V = (double *)oc_malloc((size_t)(n * n > 0 ? n * n : 1) * sizeof(double));
-    lb_svd_tall(A, m, n, *U, *s, *V);
-  } else {
-    double *At = (double *)oc_malloc((size_t)(m * n) * sizeof(double));
-    oc_idx i, j;
-    for (j = 0; j < n; j++)
-      for (i = 0; i < m; i++) LB_A(At, n, j, i) = LB_A(A, m, i, j);
-    *V = (double *)oc_malloc((size_t)(m * n) * sizeof(double));
-    *U = (double *)oc_malloc((size_t)(m * m) * sizeof(double));
-    lb_svd_tall(At, n, m, *V, *s, *U);
-    free(At);
-  }
+  *U = (double *)oc_malloc((size_t)(m * uc > 0 ? m * uc : 1) * sizeof(double));
+  *V = (double *)oc_malloc((size_t)(n * vc > 0 ? n * vc : 1) * sizeof(double));
+  oc_dgesvd(A, m, n, *s, *U, uc, *V, vc);
+}
+static void lb_svd_thin(const double *A, oc_idx m, oc_idx n, double **U, double **s, double **V) {
+  oc_idx k = m < n ? m : n;
+  lb_svd_full(A, m, n, k, k, U, s, V);
+}
+/* the singular values alone */
+static double *lb_svd_vals(const double *A, oc_idx m, oc_idx n) {
+  oc_idx k = m < n ? m : n;
+  double *s = (double *)oc_malloc((size_t)(k > 0 ? k : 1) * sizeof(double));
+  oc_dgesvd(A, m, n, s, NULL, 0, NULL, 0);
+  return s;
+}
+/* X (n x nb) += V(:,1:r) * diag(1 ./ s(1:r)) * U(:,1:r)' * B; B == NULL stands for the identity (nb = m) */
+static void lb_svd_apply(const double *U, oc_idx m, const double *s, const double *V, oc_idx n, oc_idx r, const double *B, oc_idx nb,
+                         double *X) {
+  double *T = (double *)oc_calloc((size_t)(r * nb) + 1, sizeof(double));
+  oc_idx i, c;
+  if (B) for (c = 0; c < nb; c++) oc_dgemv_t(m, r, 1.0, U, m, B + c * m, T + c * r);
+  else for (c = 0; c < nb; c++) for (i = 0; i < r; i++) T[i + c * r] = U[c + i * m];
+  for (c = 0; c < nb; c++) for (i = 0; i < r; i++) T[i + c * r] /= s[i];
+  oc_dgemm(n, nb, r, 1.0, V, n, T, r, X, n);
+  free(T);
 }
 
 /* minimum-norm least squares solution X = pinv(A) * B with tolerance tol (<0: eps*s1) */
 static double *lb_lstsq(const double *A, oc_idx m, oc_idx n, const double *B, oc_idx nb, double tol, oc_idx *rank) {
-  double *U, *s, *V, *X, *tmp;
-  oc_idx k = m < n ? m : n, i, j, c, r = 0;
+  double *U, *s, *V, *X;
+  oc_idx k = m < n ? m : n, i, r = 0;
   X = (double *)oc_calloc((size_t)(n * nb > 0 ? n * nb : 1), sizeof(double));
   if (k == 0) { if (rank) *rank = 0; return X; }
   lb_svd_thin(A, m, n, &U, &s, &V);
   if (tol < 0) tol = DBL_EPSILON * s[0];
-  tmp = (double *)oc_malloc((size_t)k * sizeof(double));
   for (i = 0; i < k; i++) if (s[i] > tol) r++;
-  for (c = 0; c < nb; c++) {
-    for (i = 0; i < r; i++) {
-      double d = 0;
-      for (j = 0; j < m; j++) d += LB_A(U, m, j, i) * LB_A(B, m, j, c);
-      tmp[i] = d / s[i];
-    }
-    for (j = 0; j < n; j++) {
-      double d = 0;
-      for (i = 0; i < r; i++) d += LB_A(V, n, j, i) * tmp[i];
-      LB_A(X, n, j, c) = d;
-    }
-  }
+  lb_svd_apply(U, m, s, V, n, r, B, nb, X);
   if (rank) *rank = r;
-  free(tmp);
   free(U);
   free(s);
   free(V);
@@ -6818,8 +6731,8 @@ eig_pack_real:
 
 OCB(svd) {
   OV *a;
-  oc_idx m, n, k, i, j;
-  double *U, *s, *V;
+  oc_idx m, n, k, i;
+  double *s;
   int econ = 0, cls;
   OC_BI_PROLOGUE;
   oc_nargchk("svd", nin, 1, 2);
@@ -6841,29 +6754,18 @@ OCB(svd) {
       return;
     }
   }
-  lb_svd_thin(a->re, m, n, &U, &s, &V);
   if (nout <= 1) {
     OV *o = oc_alloc((oc_class)cls, k, 1);
+    s = lb_svd_vals(a->re, m, n);
     for (i = 0; i < k; i++) o->re[i] = s[i];
     lb_fixcls(o);
     out[0] = o;
   } else {
     oc_idx uc = econ ? k : m, vc = econ ? k : n;
-    OV *Uo = oc_alloc((oc_class)cls, m, uc), *So = oc_alloc((oc_class)cls, econ ? k : m, econ ? k : n), *Vo = oc_alloc((oc_class)cls, n, vc);
-    char *valid = (char *)oc_calloc((size_t)(m > n ? m : n) + 1, 1);
-    for (j = 0; j < k; j++) {
-      for (i = 0; i < m; i++) Uo->re[i + j * m] = U[i + j * m];
-      valid[j] = s[j] > 0;
-    }
-    lb_orth_complete(Uo->re, m, uc, valid);
-    memset(valid, 0, (size_t)(m > n ? m : n) + 1);
-    for (j = 0; j < k; j++) {
-      for (i = 0; i < n; i++) Vo->re[i + j * n] = V[i + j * n];
-      valid[j] = 1;
-    }
-    lb_orth_complete(Vo->re, n, vc, valid);
-    free(valid);
-    for (i = 0; i < k; i++) So->re[i + i * So->r] = s[i];
+    OV *Uo = oc_alloc((oc_class)cls, m, uc), *So = oc_alloc((oc_class)cls, uc, vc), *Vo = oc_alloc((oc_class)cls, n, vc);
+    s = (double *)oc_malloc((size_t)k * sizeof(double));
+    oc_dgesvd(a->re, m, n, s, Uo->re, uc, Vo->re, vc);
+    for (i = 0; i < k; i++) So->re[i + i * uc] = s[i];
     lb_fixcls(Uo);
     lb_fixcls(So);
     lb_fixcls(Vo);
@@ -6871,9 +6773,7 @@ OCB(svd) {
     out[1] = So;
     if (nout > 2) out[2] = Vo; else oc_unref(Vo);
   }
-  free(U);
   free(s);
-  free(V);
 }
 
 OCB(det) {
@@ -6929,19 +6829,14 @@ OCB(inv) {
 }
 
 static OV *lb_pinv(const OV *a, double tol) {
-  oc_idx m = a->r, n = a->c, k = m < n ? m : n, i, j, l, r = 0;
+  oc_idx m = a->r, n = a->c, k = m < n ? m : n, i, r = 0;
   double *U, *s, *V;
   OV *o = oc_alloc((oc_class)lb_lacls(a, NULL), n, m);
   if (k == 0) return o;
   lb_svd_thin(a->re, m, n, &U, &s, &V);
   if (tol < 0) tol = (double)(m > n ? m : n) * s[0] * DBL_EPSILON;
   for (i = 0; i < k; i++) if (s[i] > tol) r++;
-  for (j = 0; j < m; j++)
-    for (i = 0; i < n; i++) {
-      double acc = 0;
-      for (l = 0; l < r; l++) acc += V[i + l * n] * U[j + l * m] / s[l];
-      o->re[i + j * n] = acc;
-    }
+  lb_svd_apply(U, m, s, V, n, r, NULL, m, o->re);
   free(U);
   free(s);
   free(V);
@@ -6971,7 +6866,7 @@ OCB(trace) {
 OCB(rank) {
   OV *a;
   oc_idx m, n, k, i, r = 0;
-  double *U, *s, *V, tol;
+  double *s, tol;
   OC_BI_PROLOGUE;
   oc_nargchk("rank", nin, 1, 2);
   a = in[0];
@@ -6980,12 +6875,10 @@ OCB(rank) {
   n = a->c;
   k = m < n ? m : n;
   if (k == 0) { out[0] = oc_scalar(0); return; }
-  lb_svd_thin(a->re, m, n, &U, &s, &V);
+  s = lb_svd_vals(a->re, m, n);
   tol = nin > 1 ? lb_scal(in[1], "rank") : (double)(m > n ? m : n) * s[0] * DBL_EPSILON;
   for (i = 0; i < k; i++) if (s[i] > tol) r++;
-  free(U);
   free(s);
-  free(V);
   out[0] = oc_scalar((double)r);
 }
 
@@ -7054,7 +6947,7 @@ static double lb_matnorm(const OV *a, double p, int fro) {
     return best;
   }
   if (p == 2) {
-    double *U, *s, *V, r;
+    double *s, r;
     for (i = 0; i < m * n; i++) if (!isfinite(a->re[i])) return isnan(a->re[i]) ? NAN : INFINITY;
     if (a->im) {
       /* 2-norm of complex matrix via the real embedding [Ar -Ai; Ai Ar] */
@@ -7067,15 +6960,13 @@ static double lb_matnorm(const OV *a, double p, int fro) {
           LB_A(A2, 2 * m, i + m, j) = ai;
           LB_A(A2, 2 * m, i + m, j + n) = ar;
         }
-      lb_svd_thin(A2, 2 * m, 2 * n, &U, &s, &V);
+      s = lb_svd_vals(A2, 2 * m, 2 * n);
       free(A2);
     } else {
-      lb_svd_thin(a->re, m, n, &U, &s, &V);
+      s = lb_svd_vals(a->re, m, n);
     }
     r = s[0];
-    free(U);
     free(s);
-    free(V);
     return r;
   }
   oc_error("norm: only P = 1, 2, Inf or \"fro\" supported for matrices");
@@ -7429,26 +7320,16 @@ static void lb_nullorth(int isnull, int nin, OV **in, OV **out) {
     out[0] = o;
     return;
   }
-  lb_svd_thin(a->re, m, n, &U, &s, &V);
+  lb_svd_full(a->re, m, n, k, isnull ? n : k, &U, &s, &V);
   tol = nin > 1 ? lb_scal(in[1], fn) : (double)(m > n ? m : n) * s[0] * DBL_EPSILON;
   for (i = 0; i < k; i++) if (s[i] > tol) r++;
   if (isnull) {
-    /* complete V to n x n and take columns r..n-1 */
-    double *Vf = (double *)oc_calloc((size_t)(n * n), sizeof(double));
-    char *valid = (char *)oc_calloc((size_t)n + 1, 1);
-    for (j = 0; j < k; j++) {
-      for (i = 0; i < n; i++) Vf[i + j * n] = V[i + j * n];
-      valid[j] = 1;
-    }
-    lb_orth_complete(Vf, n, n, valid);
     o = lb_dmat(n, n - r);
     for (j = r; j < n; j++)
       for (i = 0; i < n; i++) {
-        double v = Vf[i + j * n];
+        double v = V[i + j * n];
         o->re[i + (j - r) * n] = fabs(v) < DBL_EPSILON ? 0 : v;
       }
-    free(Vf);
-    free(valid);
   } else {
     o = lb_dmat(m, r);
     for (j = 0; j < r; j++)
@@ -7460,7 +7341,12 @@ static void lb_nullorth(int isnull, int nin, OV **in, OV **out) {
   out[0] = o;
 }
 OCB(null) { OC_BI_PROLOGUE; lb_nullorth(1, nin, in, out); }
-OCB(orth) { OC_BI_PROLOGUE; lb_nullorth(0, nin, in, out); }
+OCB(orth) {
+  oc_idx i;
+  OC_BI_PROLOGUE;
+  lb_nullorth(0, nin, in, out);
+  for (i = 0; i < oc_numel(out[0]); i++) out[0]->re[i] = -out[0]->re[i]; /* Octave's orth returns -U */
+}
 
 /* Cholesky A = L L' from the lower triangle (column order of LAPACK dpotf2 'L'); 0 or failing column */
 static oc_idx lb_potrf_lower(const double *A, oc_idx n, double *L) {
@@ -7569,14 +7455,12 @@ OCB(cond) {
   lb_req_real(a, "cond");
   if (nin == 1 || (in[1]->cls != OC_CHAR && lb_scal(in[1], "cond") == 2)) {
     oc_idx m = a->r, n = a->c, k = m < n ? m : n, i;
-    double *U, *s, *V, c;
+    double *s, c;
     if (k == 0) { out[0] = oc_scalar(0); return; }
     for (i = 0; i < m * n; i++) if (!isfinite(a->re[i])) oc_error("cond: A must not contain Inf or NaN values");
-    lb_svd_thin(a->re, m, n, &U, &s, &V);
+    s = lb_svd_vals(a->re, m, n);
     c = s[k - 1] == 0 ? INFINITY : s[0] / s[k - 1];
-    free(U);
     free(s);
-    free(V);
     out[0] = oc_scalar(c);
   } else {
     double p = 1;
