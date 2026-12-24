@@ -214,6 +214,16 @@ Scalar-heavy loops, where interpreters are slowest (`examples/bench_loops.m`, Wi
 Results are bit-identical. Values are reference counted with copy-on-write, so passing large
 matrices to functions never copies them unless they are modified.
 
+Matrix products and solves run on a built-in, single-threaded packed kernel (`runtime/octrt_gemm.c`) with variants for AVX-512, AVX2 + FMA, NEON and plain C. An x86-64 program chooses its variant at start-up, so the same executable also runs on older CPUs. Times for n = 1024 in double precision on an i7-11850H (AVX-512), against GNU Octave 11.3 with OpenBLAS limited to one thread:
+
+| | `A*B` | `A\b` | `A\B` | `inv(A)` |
+|---|---|---|---|---|
+| octc before this kernel | 823 ms | 282 ms | 1344 ms | 970 ms |
+| octc | 75 ms | 76 ms | 249 ms | 253 ms |
+| Octave, one thread | 67 ms | 67 ms | 208 ms | 129 ms |
+
+By default Octave uses all cores and is faster still for large matrices. The kernel accumulates with fused multiply-add as OpenBLAS does, so on a CPU with AVX-512 most products, and `A\B`, `det` and `lu` up to n = 31, equal Octave's to the last bit. For larger matrices, and on other CPUs, the last digits can differ.
+
 ## Verification
 
 `tests/cases/*.m` are Octave programs; `tests/expected/*.out` is the output of
@@ -259,6 +269,7 @@ and `macos-x64`, each verified under an empty `PATH` on real hardware (or QEMU).
 ```text
 src/        lexer.cpp parser.cpp scilab.cpp codegen.cpp main.cpp octc.hpp   (compiler)
 runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c
+            octrt_gemm.c gemm_kernel.inc (matrix multiplication)
             octrt_num.c (sparse, interpolation, geometry, ODEs)  octrt_io.c io_*.c (files,
             archives, images, JSON)  octrt_lang.c (classdef, packages)  octrt_gui.c
             octrt_sci.c sci_*.c (Scilab values, display, library)

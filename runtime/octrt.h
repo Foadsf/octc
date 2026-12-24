@@ -346,6 +346,11 @@ OV *oc_matmul(const OV *a, const OV *b);
 OV *oc_mldivide(const OV *a, const OV *b);             /* a \ b */
 oc_idx oc_lu_getrf(double *a, oc_idx n, oc_idx *piv);  /* LU as Octave's LAPACK rounds it; INFO */
 void oc_lu_getrs(const double *lu, oc_idx n, const oc_idx *piv, double *b);
+/* octrt_gemm.c: C += al * A * B on doubles, al = 1 or -1 (m x n result, k inner dimension) */
+void oc_dgemm(oc_idx m, oc_idx n, oc_idx k, double al, const double *A, oc_idx lda, const double *B, oc_idx ldb, double *C, oc_idx ldc);
+void oc_daxpy(oc_idx n, double al, const double *x, double *y); /* y += al * x, rounded as oc_dgemm rounds */
+int oc_gemm_fused(void);  /* 1 when the two above use fused multiply-add on this CPU */
+int oc_cpu_level(void);   /* x86-64: 2 AVX-512, 1 AVX2 + FMA, 0 older; 0 elsewhere */
 OV *oc_mrdivide(const OV *a, const OV *b);             /* a / b */
 OV *oc_mpower(const OV *a, const OV *b);               /* a ^ b (matrix) */
 OV *oc_inv(const OV *a, int warn);

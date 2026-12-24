@@ -5093,44 +5093,9 @@ OCB(cross) {
 
 /* LU with partial pivoting of an m x n matrix in place; piv[k] = row swapped
  * with row k. Returns 0 or the (1-based) index of the first zero pivot. */
-static oc_idx lb_getrf(double *A, oc_idx m, oc_idx n, oc_idx *piv) {
-  oc_idx k, i, j, kmax = m < n ? m : n, info = 0;
-  for (k = 0; k < kmax; k++) {
-    oc_idx p = k;
-    double best = fabs(LB_A(A, m, k, k)), pv;
-    for (i = k + 1; i < m; i++)
-      if (fabs(LB_A(A, m, i, k)) > best) { best = fabs(LB_A(A, m, i, k)); p = i; }
-    piv[k] = p;
-    if (p != k)
-      for (j = 0; j < n; j++) { double t = LB_A(A, m, k, j); LB_A(A, m, k, j) = LB_A(A, m, p, j); LB_A(A, m, p, j) = t; }
-    pv = LB_A(A, m, k, k);
-    if (pv == 0) { if (!info) info = k + 1; continue; }
-    for (i = k + 1; i < m; i++) LB_A(A, m, i, k) /= pv;
-    for (j = k + 1; j < n; j++) {
-      double akj = LB_A(A, m, k, j);
-      if (akj == 0) continue;
-      for (i = k + 1; i < m; i++) LB_A(A, m, i, j) -= LB_A(A, m, i, k) * akj;
-    }
-  }
-  return info;
-}
-
-/* solve A x = b in place using LU factors (square n) */
-static void lb_getrs(const double *LU, oc_idx n, const oc_idx *piv, double *b) {
-  oc_idx i, k;
-  for (k = 0; k < n; k++)
-    if (piv[k] != k) { double t = b[k]; b[k] = b[piv[k]]; b[piv[k]] = t; }
-  for (k = 0; k < n; k++) {
-    double bk = b[k];
-    if (bk != 0)
-      for (i = k + 1; i < n; i++) b[i] -= LB_A(LU, n, i, k) * bk;
-  }
-  for (k = n - 1; k >= 0; k--) {
-    b[k] /= LB_A(LU, n, k, k);
-    if (b[k] != 0)
-      for (i = 0; i < k; i++) b[i] -= LB_A(LU, n, i, k) * b[k];
-  }
-}
+static oc_idx lb_getrf(double *A, oc_idx m, oc_idx n, oc_idx *piv);
+/* solve A X = B in place for nb right-hand sides using LU factors (square n) */
+static void lb_getrs(const double *LU, oc_idx n, const oc_idx *piv, double *B, oc_idx nb);
 /* solve A^T x = b using LU factors */
 static void lb_getrs_t(const double *LU, oc_idx n, const oc_idx *piv, double *b) {
   oc_idx i, k;
@@ -5166,78 +5131,86 @@ static double lb_norm1(const double *A, oc_idx m, oc_idx n) {
 /* DGEMM M-unroll: 16 with AVX-512, else 4). Exact to the bit against    */
 /* Octave on an AVX-512 machine for n <= 31, verified case by case.      */
 /* ------------------------------------------------------------------ */
-#if (defined(__x86_64__) || defined(_M_X64)) && !(defined(_MSC_VER) && !defined(__clang__))
-#include <cpuid.h>
-#elif defined(_MSC_VER) && defined(_M_X64)
-#include <intrin.h>
-#endif
-static int lb_cpu_avx512(void) {
-#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64)
-  int c[4];
-  __cpuid(c, 0);
-  if (c[0] < 7) return 0;
-  __cpuid(c, 1);
-  if (!(c[2] & (1 << 27))) return 0;
-  if ((_xgetbv(0) & 0xE6) != 0xE6) return 0;
-  __cpuidex(c, 7, 0);
-  return (c[1] >> 16) & 1;
-#elif defined(__x86_64__) || defined(_M_X64)
-  unsigned a, b, c, d, lo, hi;
-  if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & (1u << 27))) return 0;
-  __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-  if ((lo & 0xE6) != 0xE6) return 0;
-  if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return 0;
-  return (b >> 16) & 1;
-#else
-  return 0;
-#endif
-}
-static oc_idx lb_trsm_um(void) {
-  static oc_idx um = 0;
-  if (!um) um = lb_cpu_avx512() ? 16 : 4;
-  return um;
-}
-/* x := L^-1 x, L unit lower (leading dimension ld): blocks top-down, each updated by the GEMM of the
-   rows already solved, then solved forward */
-static void lb_lu_trsv_l_block(const double *L, oc_idx ld, double *x, oc_idx r0, oc_idx sz) {
-  oc_idx i, k;
-  for (i = r0; i < r0 + sz; i++) {
-    double acc = 0;
-    if (r0 == 0) break;
-    for (k = 0; k < r0; k++) acc = fma(L[i + k * ld], x[k], acc);
-    x[i] = x[i] - acc;
+static oc_idx lb_trsm_um(void) { return oc_cpu_level() == 2 ? 16 : 4; }
+/* Above this order the factorisation takes its fused arithmetic from oc_dgemm; at or below it, a CPU without
+   fused multiply-add still gets Octave's rounding, through the C library's fma. */
+#define LB_LU_EXACT 31
+static int lb_lu_fast(oc_idx n) { return n > LB_LU_EXACT || oc_gemm_fused(); }
+/* C (m x n) -= A (m x k) * B (k x n) */
+static void lb_lu_gemm(int fast, oc_idx m, oc_idx n, oc_idx k, const double *A, oc_idx lda, const double *B, oc_idx ldb,
+                       double *C, oc_idx ldc) {
+  oc_idx i, j, l;
+  if (fast) {
+    oc_dgemm(m, n, k, -1.0, A, lda, B, ldb, C, ldc);
+    return;
   }
-  for (i = r0; i < r0 + sz; i++)
-    for (k = i + 1; k < r0 + sz; k++) x[k] = fma(-x[i], L[k + i * ld], x[k]);
+  for (j = 0; j < n; j++)
+    for (i = 0; i < m; i++) {
+      double acc = 0;
+      for (l = 0; l < k; l++) acc = fma(A[i + l * lda], B[l + j * ldb], acc);
+      C[i + j * ldc] = C[i + j * ldc] - acc;
+    }
 }
-static void lb_lu_trsv_l(const double *L, oc_idx ld, oc_idx m, double *x) {
+/* y -= x * a */
+static void lb_lu_axpy(int fast, oc_idx n, double a, const double *x, double *y) {
+  oc_idx i;
+  if (fast) oc_daxpy(n, -a, x, y);
+  else
+    for (i = 0; i < n; i++) y[i] = fma(-a, x[i], y[i]);
+}
+/* X := L^-1 X for nb columns, L unit lower (leading dimensions ld, ldx): blocks top-down, each updated by the
+   GEMM of the rows already solved, then solved forward */
+static void lb_lu_trsm_l_block(int fast, const double *L, oc_idx ld, double *X, oc_idx ldx, oc_idx nb, oc_idx r0, oc_idx sz) {
+  oc_idx i, c;
+  if (r0 > 0) lb_lu_gemm(fast, sz, nb, r0, L + r0, ld, X, ldx, X + r0, ldx);
+  for (c = 0; c < nb; c++) {
+    double *x = X + c * ldx;
+    for (i = r0; i + 1 < r0 + sz; i++) lb_lu_axpy(fast, r0 + sz - i - 1, x[i], L + i + 1 + i * ld, x + i + 1);
+  }
+}
+/* where to halve a large triangle, so that most of the work is one big product; a multiple of 64 keeps the blocks aligned */
+#define LB_TRSM_HALF(m) (((m) / 2 + 63) & ~(oc_idx)63)
+static void lb_lu_trsm_l(int fast, const double *L, oc_idx ld, oc_idx m, double *X, oc_idx ldx, oc_idx nb) {
   oc_idx um = lb_trsm_um(), r0 = 0, sz, q;
-  for (q = 0; q < m / um; q++, r0 += um) lb_lu_trsv_l_block(L, ld, x, r0, um);
+  if (m > 64) {
+    oc_idx h = LB_TRSM_HALF(m);
+    lb_lu_trsm_l(fast, L, ld, h, X, ldx, nb);
+    lb_lu_gemm(fast, m - h, nb, h, L + h, ld, X, ldx, X + h, ldx);
+    lb_lu_trsm_l(fast, L + h + h * ld, ld, m - h, X + h, ldx, nb);
+    return;
+  }
+  for (q = 0; q < m / um; q++, r0 += um) lb_lu_trsm_l_block(fast, L, ld, X, ldx, nb, r0, um);
   for (sz = um >> 1; sz > 0; sz >>= 1)
     if (m & sz) {
-      lb_lu_trsv_l_block(L, ld, x, r0, sz);
+      lb_lu_trsm_l_block(fast, L, ld, X, ldx, nb, r0, sz);
       r0 += sz;
     }
 }
-/* x := U^-1 x, U upper (diagonal multiplied by its reciprocal, as OpenBLAS packs it): blocks bottom-up */
-static void lb_lu_trsv_u_block(const double *U, oc_idx ld, oc_idx m, double *x, oc_idx r0, oc_idx sz) {
-  oc_idx i, k;
-  if (r0 + sz < m)
-    for (i = r0; i < r0 + sz; i++) {
-      double acc = 0;
-      for (k = r0 + sz; k < m; k++) acc = fma(U[i + k * ld], x[k], acc);
-      x[i] = x[i] - acc;
+/* X := U^-1 X, U upper (diagonal multiplied by its reciprocal, as OpenBLAS packs it): blocks bottom-up */
+static void lb_lu_trsm_u_block(int fast, const double *U, oc_idx ld, oc_idx m, double *X, oc_idx ldx, oc_idx nb, oc_idx r0,
+                               oc_idx sz) {
+  oc_idx i, c, r1 = r0 + sz;
+  if (r1 < m) lb_lu_gemm(fast, sz, nb, m - r1, U + r0 + r1 * ld, ld, X + r1, ldx, X + r0, ldx);
+  for (c = 0; c < nb; c++) {
+    double *x = X + c * ldx;
+    for (i = r1; i-- > r0;) {
+      x[i] = x[i] * (1.0 / U[i + i * ld]);
+      lb_lu_axpy(fast, i - r0, x[i], U + r0 + i * ld, x + r0);
     }
-  for (i = r0 + sz; i-- > r0;) {
-    x[i] = x[i] * (1.0 / U[i + i * ld]);
-    for (k = r0; k < i; k++) x[k] = fma(-x[i], U[k + i * ld], x[k]);
   }
 }
-static void lb_lu_trsv_u(const double *U, oc_idx ld, oc_idx m, double *x) {
+static void lb_lu_trsm_u(int fast, const double *U, oc_idx ld, oc_idx m, double *X, oc_idx ldx, oc_idx nb) {
   oc_idx um = lb_trsm_um(), sz, q, top = m & ~(um - 1);
+  if (m > 64) {
+    oc_idx h = LB_TRSM_HALF(m);
+    lb_lu_trsm_u(fast, U + h + h * ld, ld, m - h, X + h, ldx, nb);
+    lb_lu_gemm(fast, h, nb, m - h, U + h * ld, ld, X + h, ldx, X, ldx);
+    lb_lu_trsm_u(fast, U, ld, h, X, ldx, nb);
+    return;
+  }
   for (sz = 1; sz < um; sz <<= 1)
-    if (m & sz) lb_lu_trsv_u_block(U, ld, m, x, (m & ~(sz - 1)) - sz, sz);
-  for (q = 1; q <= m / um; q++) lb_lu_trsv_u_block(U, ld, m, x, top - um * q, um);
+    if (m & sz) lb_lu_trsm_u_block(fast, U, ld, m, X, ldx, nb, (m & ~(sz - 1)) - sz, sz);
+  for (q = 1; q <= m / um; q++) lb_lu_trsm_u_block(fast, U, ld, m, X, ldx, nb, top - um * q, um);
 }
 static void lb_lu_swaprows(double *a, oc_idx ld, oc_idx c0, oc_idx c1, oc_idx r, oc_idx p) {
   oc_idx j;
@@ -5249,8 +5222,8 @@ static void lb_lu_swaprows(double *a, oc_idx ld, oc_idx c0, oc_idx c1, oc_idx r,
 }
 /* DGETRF2 on the m x n matrix at a; piv[k] (0-based, relative) is the row swapped with row k.
    Returns INFO (0, or the 1-based index of the first zero pivot). */
-static oc_idx lb_lu_getrf2(double *a, oc_idx ld, oc_idx m, oc_idx n, oc_idx *piv) {
-  oc_idx i, j, k, n1, n2, mn, info, iinfo;
+static oc_idx lb_lu_getrf2(int fast, double *a, oc_idx ld, oc_idx m, oc_idx n, oc_idx *piv) {
+  oc_idx i, k, n1, n2, mn, info, iinfo;
   if (m == 0 || n == 0) return 0;
   if (m == 1) {
     piv[0] = 0;
@@ -5274,17 +5247,12 @@ static oc_idx lb_lu_getrf2(double *a, oc_idx ld, oc_idx m, oc_idx n, oc_idx *piv
   mn = m < n ? m : n;
   n1 = mn / 2;
   n2 = n - n1;
-  info = lb_lu_getrf2(a, ld, m, n1, piv);
+  info = lb_lu_getrf2(fast, a, ld, m, n1, piv);
   for (k = 0; k < n1; k++)
     if (piv[k] != k) lb_lu_swaprows(a, ld, n1, n, k, piv[k]);
-  for (j = n1; j < n; j++) lb_lu_trsv_l(a, ld, n1, a + j * ld);
-  for (i = n1; i < m; i++)
-    for (j = n1; j < n; j++) {
-      double acc = 0;
-      for (k = 0; k < n1; k++) acc = fma(a[i + k * ld], a[k + j * ld], acc);
-      a[i + j * ld] = a[i + j * ld] - acc;
-    }
-  iinfo = lb_lu_getrf2(a + n1 + n1 * ld, ld, m - n1, n2, piv + n1);
+  lb_lu_trsm_l(fast, a, ld, n1, a + n1 * ld, ld, n2);
+  lb_lu_gemm(fast, m - n1, n2, n1, a + n1, ld, a + n1 * ld, ld, a + n1 + n1 * ld, ld);
+  iinfo = lb_lu_getrf2(fast, a + n1 + n1 * ld, ld, m - n1, n2, piv + n1);
   if (info == 0 && iinfo > 0) info = iinfo + n1;
   for (k = n1; k < mn; k++) {
     piv[k] += n1;
@@ -5292,14 +5260,22 @@ static oc_idx lb_lu_getrf2(double *a, oc_idx ld, oc_idx m, oc_idx n, oc_idx *piv
   }
   return info;
 }
-oc_idx oc_lu_getrf(double *a, oc_idx n, oc_idx *piv) { return lb_lu_getrf2(a, n, n, n, piv); }
-void oc_lu_getrs(const double *lu, oc_idx n, const oc_idx *piv, double *b) {
-  oc_idx i;
-  for (i = 0; i < n; i++)
-    if (piv[i] != i) { double t = b[i]; b[i] = b[piv[i]]; b[piv[i]] = t; }
-  lb_lu_trsv_l(lu, n, n, b);
-  lb_lu_trsv_u(lu, n, n, b);
+static oc_idx lb_getrf(double *A, oc_idx m, oc_idx n, oc_idx *piv) {
+  return lb_lu_getrf2(lb_lu_fast(m > n ? m : n), A, m, m, n, piv);
 }
+static void lb_getrs(const double *LU, oc_idx n, const oc_idx *piv, double *B, oc_idx nb) {
+  oc_idx i, c;
+  int fast = lb_lu_fast(n);
+  for (c = 0; c < nb; c++) {
+    double *b = B + c * n;
+    for (i = 0; i < n; i++)
+      if (piv[i] != i) { double t = b[i]; b[i] = b[piv[i]]; b[piv[i]] = t; }
+  }
+  lb_lu_trsm_l(fast, LU, n, n, B, n, nb);
+  lb_lu_trsm_u(fast, LU, n, n, B, n, nb);
+}
+oc_idx oc_lu_getrf(double *a, oc_idx n, oc_idx *piv) { return lb_getrf(a, n, n, piv); }
+void oc_lu_getrs(const double *lu, oc_idx n, const oc_idx *piv, double *b) { lb_getrs(lu, n, piv, b, 1); }
 
 /* Triangular solve in reference-BLAS dtrsv operation order (column storage, leading dim n). */
 static void lb_trsv(const double *T, oc_idx n, int upper, int trans, int unit, double *x) {
@@ -5751,7 +5727,7 @@ static double *lb_solve_square(const double *A, oc_idx n, const double *B, oc_id
       free(X);
       return lb_lstsq(A, n, n, B, nb, -1, NULL);
     }
-    for (c = 0; c < nb; c++) lb_getrs(LU, n, piv, X + c * n);
+    lb_getrs(LU, n, piv, X, nb);
     free(LU);
     free(piv);
   }
@@ -5778,8 +5754,15 @@ static int lb_lacls(const OV *a, const OV *b) {
   return (a->cls == OC_SINGLE || (b && b->cls == OC_SINGLE)) ? OC_SINGLE : OC_DOUBLE;
 }
 
+static int lb_allfinite(const OV *x) {
+  oc_idx i, n = oc_numel(x);
+  for (i = 0; i < n; i++)
+    if (!isfinite(x->re[i]) || (x->im && !isfinite(x->im[i]))) return 0;
+  return 1;
+}
+
 OV *oc_matmul(const OV *a, const OV *b) {
-  oc_idx m, n, k, i, j, l;
+  oc_idx m, n, k;
   int cls, cplx;
   OV *o;
   if (oc_numel(a) == 1 || oc_numel(b) == 1) return oc_binary(OC_OP_EMUL, (OV *)a, (OV *)b);
@@ -5794,27 +5777,20 @@ OV *oc_matmul(const OV *a, const OV *b) {
   cls = lb_rescls(a, b);
   cplx = a->im || b->im;
   o = cplx ? oc_alloc_cplx((oc_class)cls, m, n) : oc_alloc((oc_class)cls, m, n);
-  if (!cplx) {
-    const double *A = a->re, *B = b->re;
-    double *C = o->re;
-    for (j = 0; j < n; j++) {
-      double *cj = C + j * m;
-      for (l = 0; l < k; l++) {
-        double blj = B[l + j * k];
-        const double *al = A + l * m;
-        for (i = 0; i < m; i++) cj[i] += al[i] * blj;
-      }
-    }
-  } else {
-    for (j = 0; j < n; j++)
-      for (l = 0; l < k; l++) {
-        double br = b->re[l + j * k], bi = lb_im(b, l + j * k);
-        for (i = 0; i < m; i++) {
-          double ar = a->re[i + l * m], ai = lb_im(a, i + l * m);
-          o->re[i + j * m] += ar * br - ai * bi;
-          o->im[i + j * m] += ar * bi + ai * br;
-        }
-      }
+  if (!cplx) oc_dgemm(m, n, k, 1.0, a->re, m, b->re, k, o->re, m);
+  else {
+    /* (ar + i ai)(br + i bi) as four real products. A missing imaginary part counts as zeros: they only
+       matter against Inf or NaN, where 0 * x is NaN. */
+    double *za = NULL, *zb = NULL;
+    const double *ai = a->im, *bi = b->im;
+    if (!ai && !lb_allfinite(b)) ai = za = (double *)oc_calloc((size_t)(m * k) + 1, sizeof(double));
+    if (!bi && !lb_allfinite(a)) bi = zb = (double *)oc_calloc((size_t)(k * n) + 1, sizeof(double));
+    oc_dgemm(m, n, k, 1.0, a->re, m, b->re, k, o->re, m);
+    if (ai && bi) oc_dgemm(m, n, k, -1.0, ai, m, bi, k, o->re, m);
+    if (bi) oc_dgemm(m, n, k, 1.0, a->re, m, bi, k, o->im, m);
+    if (ai) oc_dgemm(m, n, k, 1.0, ai, m, b->re, k, o->im, m);
+    free(za);
+    free(zb);
     oc_narrow(o);
   }
   lb_fixcls(o);
@@ -5927,8 +5903,8 @@ OV *oc_inv(const OV *a, int warn) {
   X = (double *)oc_calloc((size_t)(n * n), sizeof(double));
   for (i = 0; i < n; i++) {
     X[i + i * n] = 1;
-    lb_getrs(LU, n, piv, X + i * n);
   }
+  lb_getrs(LU, n, piv, X, n);
   if (warn && rc < DBL_EPSILON) lb_warn_singular(rc);
   free(LU);
   free(piv);
