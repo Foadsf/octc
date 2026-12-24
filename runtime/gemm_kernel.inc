@@ -119,6 +119,22 @@ GM_ATTR static void GM_FN(direct)(oc_idx m, oc_idx n, oc_idx k, double al, const
   for (; j < n; j++) {
     const double *b = B + j * ldb;
     double *c = C + j * ldc;
+    if (m == 1 && j + 4 <= n) { /* row vector * matrix: four columns at a time */
+      const double *a = A, *b1 = b + ldb, *b2 = b1 + ldb, *b3 = b2 + ldb;
+      double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+      for (l = 0; l < k; l++, a += lda) {
+        s0 = GM_SFMA(*a, b[l], s0);
+        s1 = GM_SFMA(*a, b1[l], s1);
+        s2 = GM_SFMA(*a, b2[l], s2);
+        s3 = GM_SFMA(*a, b3[l], s3);
+      }
+      c[0] += al * s0;
+      c[ldc] += al * s1;
+      c[2 * ldc] += al * s2;
+      c[3 * ldc] += al * s3;
+      j += 3;
+      continue;
+    }
     for (i = 0; i + 4 * GM_VL <= m; i += 4 * GM_VL) {
       const double *a = A + i;
       GM_V s0 = GM_SPL(0.0), s1 = s0, s2 = s0, s3 = s0, av = GM_SPL(al);
@@ -139,22 +155,6 @@ GM_ATTR static void GM_FN(direct)(oc_idx m, oc_idx n, oc_idx k, double al, const
       GM_V s = GM_SPL(0.0);
       for (l = 0; l < k; l++, a += lda) s = GM_FMA(GM_LD(a), GM_SPL(b[l]), s);
       GM_ST(c + i, GM_FMA(s, GM_SPL(al), GM_LD(c + i)));
-    }
-    if (m == 1 && j + 4 <= n) { /* row vector * matrix: four columns at a time */
-      const double *a = A, *b1 = b + ldb, *b2 = b1 + ldb, *b3 = b2 + ldb;
-      double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-      for (l = 0; l < k; l++, a += lda) {
-        s0 = GM_SFMA(*a, b[l], s0);
-        s1 = GM_SFMA(*a, b1[l], s1);
-        s2 = GM_SFMA(*a, b2[l], s2);
-        s3 = GM_SFMA(*a, b3[l], s3);
-      }
-      c[0] += al * s0;
-      c[ldc] += al * s1;
-      c[2 * ldc] += al * s2;
-      c[3 * ldc] += al * s3;
-      j += 3;
-      continue;
     }
     for (; i < m; i++) {
       const double *a = A + i;
