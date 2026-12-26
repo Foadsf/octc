@@ -1335,8 +1335,10 @@ OV *oc_reshape(const OV *v, oc_idx r, oc_idx c) {
     oc_error("reshape: can't reshape %s array to %lldx%lld array", oc_dims_str(v), (long long)r, (long long)c);
   w = oc_copy(v);
   if (w->cls == OC_STRUCT || w->cls == OC_CELL || w->cls <= OC_UINT64) {
-    w->r = r;
-    w->c = c;
+    oc_idx d[2]; /* 2-D now, whatever v was */
+    d[0] = r;
+    d[1] = c;
+    oc_set_dims(w, 2, d);
   }
   return w;
 }

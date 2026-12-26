@@ -1211,6 +1211,10 @@ static void gui_extent_data(OV *d, double *lo, double *hi, int logscale) {
   }
 }
 
+/* M x N x 3 image data holds colours; its c is 3 N */
+static int gui_is_truecolor(const OV *C) { return oc_ndims(C) == 3 && oc_dim(C, 2) == 3; }
+static oc_idx gui_image_cols(const OV *C) { return gui_is_truecolor(C) ? oc_dim(C, 1) : C->c; }
+
 /* k: 0 X, 1 Y, 2 Z. Walks hggroup children too. */
 static void gui_child_extent_walk(gui_obj *ax, gui_obj *par, int k, double *lo, double *hi, int *tight, int logscale) {
   int i;
@@ -1272,11 +1276,11 @@ static void gui_child_extent_walk(gui_obj *ax, gui_obj *par, int k, double *lo, 
       nr = gui_vec(c, dn[k], r, 2);
       if (nr < 1) {
         r[0] = 1;
-        r[1] = (double)(k ? cd->r : cd->c);
+        r[1] = (double)(k ? cd->r : gui_image_cols(cd));
       } else if (nr < 2)
         r[1] = r[0];
       {
-        double cnt = (double)(k ? cd->r : cd->c), half = cnt > 1 ? (r[1] - r[0]) / (cnt - 1) / 2 : 0.5;
+        double cnt = (double)(k ? cd->r : gui_image_cols(cd)), half = cnt > 1 ? (r[1] - r[0]) / (cnt - 1) / 2 : 0.5;
         double a = fmin(r[0], r[1]) - half, b = fmax(r[0], r[1]) + half;
         if (a < *lo) *lo = a;
         if (b > *hi) *hi = b;
@@ -1364,6 +1368,7 @@ static void gui_clim_walk(gui_obj *par, double *lo, double *hi) {
     } else if (c->type == GT_IMAGE) {
       if (!gui_is(c, "CDataMapping", "scaled")) continue;
       d = gui_get(c, "CData");
+      if (d && gui_is_truecolor(d)) d = NULL;
     }
     gui_extent_data(d, lo, hi, 0);
   }
@@ -1596,8 +1601,8 @@ static void gui_paint_patch(gui_obj *ax, gui_obj *pa, gcv *cv) {
     }
   }
 }
-static void gui_colormap(gui_obj *fig, double t, double *rgb) {
-  OV *cm = fig ? gui_get(fig, "Colormap") : NULL;
+/* colour at 0 <= t <= 1 of the colormap cm (may be NULL: gray) */
+static void gui_cmap_color(const OV *cm, double t, double *rgb) {
   if (cm && oc_hasdata_cls(cm->cls) && cm->c == 3 && cm->r > 0) {
     oc_idx n = cm->r, i;
     if (!isfinite(t)) t = 0;
@@ -1611,19 +1616,46 @@ static void gui_colormap(gui_obj *fig, double t, double *rgb) {
   }
   rgb[0] = rgb[1] = rgb[2] = t;
 }
+static void gui_colormap(gui_obj *fig, double t, double *rgb) { gui_cmap_color(fig ? gui_get(fig, "Colormap") : NULL, t, rgb); }
+
+/* Cell edges of an image along one direction in whole device pixels, so that neighbouring cells meet
+   without seams: cell k of the n between the data positions d[0] and d[1] covers e[2k] to e[2k+1]. */
+static double *gui_image_edges(gui_obj *ax, int vert, const double *d, oc_idx n, double s) {
+  double *e = (double *)oc_malloc(sizeof(double) * 2 * (size_t)n);
+  double half = n > 1 ? (d[1] - d[0]) / (double)(n - 1) / 2 : (d[1] - d[0]) / 2 + 0.5;
+  oc_idx k;
+  for (k = 0; k < n; k++) {
+    double m = n > 1 ? d[0] + (d[1] - d[0]) * k / (double)(n - 1) : (d[0] + d[1]) / 2, a, b, unused;
+    if (vert) {
+      gui_data_to_px(ax, ax->cache_xl[0], m - half, &unused, &a);
+      gui_data_to_px(ax, ax->cache_xl[0], m + half, &unused, &b);
+    } else {
+      gui_data_to_px(ax, m - half, ax->cache_yl[0], &a, &unused);
+      gui_data_to_px(ax, m + half, ax->cache_yl[0], &b, &unused);
+    }
+    e[2 * k] = floor(fmin(a, b) * s + 0.5);
+    e[2 * k + 1] = floor(fmax(a, b) * s + 0.5);
+    if (e[2 * k + 1] <= e[2 * k] && fmax(a, b) > fmin(a, b)) e[2 * k + 1] = e[2 * k] + 1;
+  }
+  return e;
+}
 
 static void gui_paint_image(gui_obj *ax, gui_obj *im, gcv *cv) {
   OV *C = gui_get(im, "CData");
   gui_obj *fig = gui_figure_of(ax);
-  double xd[2], yd[2], cl[2], s = cv->s;
-  oc_idx r, c;
-  int nx, ny, scaled = gui_is(im, "CDataMapping", "scaled");
+  double xd[2], yd[2], cl[2], s = cv->s, *ex, *ey;
+  OV *cm = fig ? gui_get(fig, "Colormap") : NULL;
+  oc_idx r, c, nmap = cm && cm->c == 3 ? cm->r : 64;
+  oc_idx nc;
+  int nx, ny, scaled = gui_is(im, "CDataMapping", "scaled"), truecolor;
   if (!C || !oc_hasdata_cls(C->cls) || oc_isempty(C)) return;
+  nc = gui_image_cols(C);
+  truecolor = gui_is_truecolor(C);
   nx = gui_vec(im, "XData", xd, 2);
   ny = gui_vec(im, "YData", yd, 2);
-  if (nx < 1) { xd[0] = 1; xd[1] = (double)C->c; } else if (nx < 2) xd[1] = xd[0] + (double)C->c - 1;
+  if (nx < 1) { xd[0] = 1; xd[1] = (double)nc; } else if (nx < 2) xd[1] = xd[0] + (double)nc - 1;
   if (ny < 1) { yd[0] = 1; yd[1] = (double)C->r; } else if (ny < 2) yd[1] = yd[0] + (double)C->r - 1;
-  if (gui_vec(ax, "CLim", cl, 2) < 2 || gui_is(ax, "CLimMode", "auto")) {
+  if (!truecolor && (gui_vec(ax, "CLim", cl, 2) < 2 || gui_is(ax, "CLimMode", "auto"))) {
     oc_idx k;
     cl[0] = INFINITY;
     cl[1] = -INFINITY;
@@ -1634,32 +1666,32 @@ static void gui_paint_image(gui_obj *ax, gui_obj *im, gcv *cv) {
       }
     if (!(cl[1] > cl[0])) cl[1] = cl[0] + 1;
   }
+  ex = gui_image_edges(ax, 0, xd, nc, s);
+  ey = gui_image_edges(ax, 1, yd, C->r, s);
   for (r = 0; r < C->r; r++)
-    for (c = 0; c < C->c; c++) {
-      double cx = C->c > 1 ? xd[0] + (xd[1] - xd[0]) * c / (double)(C->c - 1) : (xd[0] + xd[1]) / 2;
-      double cy = C->r > 1 ? yd[0] + (yd[1] - yd[0]) * r / (double)(C->r - 1) : (yd[0] + yd[1]) / 2;
-      double hx = C->c > 1 ? (xd[1] - xd[0]) / (double)(C->c - 1) / 2 : (xd[1] - xd[0]) / 2 + 0.5;
-      double hy = C->r > 1 ? (yd[1] - yd[0]) / (double)(C->r - 1) / 2 : (yd[1] - yd[0]) / 2 + 0.5;
-      double ax0, ay0, ax1, ay1, rgb[3], v = C->re[c * C->r + r], t;
-      OV *cm = fig ? gui_get(fig, "Colormap") : NULL;
-      oc_idx nmap = cm && cm->c == 3 ? cm->r : 64;
-      gui_data_to_px(ax, cx - hx, cy - hy, &ax0, &ay0);
-      gui_data_to_px(ax, cx + hx, cy + hy, &ax1, &ay1);
+    for (c = 0; c < nc; c++) {
+      double rgb[3], v = C->re[c * C->r + r], t;
+      if (truecolor) {
+        double top = C->cls == OC_UINT8 ? 255.0 : C->cls == OC_UINT16 ? 65535.0 : 1.0;
+        int k;
+        for (k = 0; k < 3; k++) {
+          v = C->re[(c + k * nc) * C->r + r] / top;
+          rgb[k] = v > 0 ? (v < 1 ? v : 1) : 0; /* NaN is black */
+        }
+        gr_fill_rect(cv, ex[2 * c], ey[2 * r], ex[2 * c + 1], ey[2 * r + 1], gr_rgb(rgb, 1));
+        continue;
+      }
       if (scaled) t = (v - cl[0]) / (cl[1] - cl[0]);
       else t = (floor(v) - 1 + 0.5) / (double)nmap;
       if (C->cls == OC_LOGICAL || C->cls == OC_UINT8) {
         if (C->cls == OC_LOGICAL) t = v;
         else if (!scaled) t = (v + 0.5) / 256.0;
       }
-      gui_colormap(fig, t, rgb);
-      { /* snap to whole device pixels so neighbouring cells meet without seams */
-        double bx0 = floor(fmin(ax0, ax1) * s + 0.5), bx1 = floor(fmax(ax0, ax1) * s + 0.5),
-               by0 = floor(fmin(ay0, ay1) * s + 0.5), by1 = floor(fmax(ay0, ay1) * s + 0.5);
-        if (bx1 <= bx0 && fmax(ax0, ax1) > fmin(ax0, ax1)) bx1 = bx0 + 1;
-        if (by1 <= by0 && fmax(ay0, ay1) > fmin(ay0, ay1)) by1 = by0 + 1;
-        gr_fill_rect(cv, bx0, by0, bx1, by1, gr_rgb(rgb, 1));
-      }
+      gui_cmap_color(cm, t, rgb);
+      gr_fill_rect(cv, ex[2 * c], ey[2 * r], ex[2 * c + 1], ey[2 * r + 1], gr_rgb(rgb, 1));
     }
+  free(ex);
+  free(ey);
 }
 
 /* text at an arbitrary angle (degrees, counter-clockwise): drawn upright into a coverage mask and resampled */

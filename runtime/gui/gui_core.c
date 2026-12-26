@@ -254,7 +254,7 @@ static int gui_find(gui_obj *o, const char *name) {
   int i, hit = -1, nhit = 0;
   size_t n = strlen(name);
   for (i = 0; i < o->npr; i++)
-    if (gui_ieq(o->pr[i].name, name)) return i;
+    if (!((o->pr[i].name[0] ^ name[0]) & 0xDF) && gui_ieq(o->pr[i].name, name)) return i;
   /* unique case-insensitive prefix (Octave accepts abbreviated property names) */
   if (n >= 3)
     for (i = 0; i < o->npr; i++) {

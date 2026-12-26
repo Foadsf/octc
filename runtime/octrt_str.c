@@ -441,7 +441,7 @@ static void sx_setfield(OV *s, oc_idx e, const char *name, OV *v) {
 OCB(struct) {
   oc_idx r = 1, c = 1, e, ne;
   int k, dimset = 0;
-  OV *s;
+  OV *s, *shape = NULL;
   OC_BI_PROLOGUE;
   if (nin == 0) { out[0] = oc_struct_new(1, 1); return; }
   if (nin == 1 && in[0]->cls == OC_STRUCT) { out[0] = oc_ref(in[0]); return; }
@@ -450,12 +450,13 @@ OCB(struct) {
   for (k = 0; k < nin; k += 2) {
     if (!sx_isstrrow(in[k])) oc_error("struct: additional arguments must occur as \"field\", VALUE pairs");
     if (in[k + 1]->cls == OC_CELL && !oc_isscalar(in[k + 1])) {
-      if (!dimset) { r = in[k + 1]->r; c = in[k + 1]->c; dimset = 1; }
+      if (!dimset) { r = in[k + 1]->r; c = in[k + 1]->c; dimset = 1; shape = in[k + 1]; }
       else if (r != in[k + 1]->r || c != in[k + 1]->c)
         oc_error("struct: dimensions of parameter 2 do not match those of parameter %d", k + 2);
     }
   }
   s = oc_struct_new(r, c);
+  if (shape) oc_copy_dims(s, shape);
   ne = r * c;
   for (k = 0; k < nin; k += 2) {
     char *nm = sx_buf(in[k], NULL);

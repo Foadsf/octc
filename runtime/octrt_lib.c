@@ -2098,14 +2098,14 @@ OCB(length) {
 }
 OCB(ndims) { OC_BI_PROLOGUE; oc_nargchk("ndims", nin, 1, 1); out[0] = oc_scalar((double)oc_ndims(in[0])); }
 OCB(rows) { OC_BI_PROLOGUE; oc_nargchk("rows", nin, 1, 1); out[0] = oc_scalar((double)in[0]->r); }
-OCB(columns) { OC_BI_PROLOGUE; oc_nargchk("columns", nin, 1, 1); out[0] = oc_scalar((double)in[0]->c); }
+OCB(columns) { OC_BI_PROLOGUE; oc_nargchk("columns", nin, 1, 1); out[0] = oc_scalar((double)oc_dim(in[0], 1)); }
 OCB(isempty) { OC_BI_PROLOGUE; oc_nargchk("isempty", nin, 1, 1); out[0] = oc_logical(oc_numel(in[0]) == 0); }
 OCB(isscalar) { OC_BI_PROLOGUE; oc_nargchk("isscalar", nin, 1, 1); out[0] = oc_logical(in[0]->r == 1 && in[0]->c == 1); }
-OCB(isvector) { OC_BI_PROLOGUE; oc_nargchk("isvector", nin, 1, 1); out[0] = oc_logical((in[0]->r == 1 || in[0]->c == 1) && oc_numel(in[0]) >= 1); }
-OCB(isrow) { OC_BI_PROLOGUE; oc_nargchk("isrow", nin, 1, 1); out[0] = oc_logical(in[0]->r == 1); }
-OCB(iscolumn) { OC_BI_PROLOGUE; oc_nargchk("iscolumn", nin, 1, 1); out[0] = oc_logical(in[0]->c == 1); }
-OCB(ismatrix) { OC_BI_PROLOGUE; oc_nargchk("ismatrix", nin, 1, 1); out[0] = oc_logical(1); }
-OCB(issquare) { OC_BI_PROLOGUE; oc_nargchk("issquare", nin, 1, 1); out[0] = oc_logical(in[0]->r == in[0]->c); }
+OCB(isvector) { OC_BI_PROLOGUE; oc_nargchk("isvector", nin, 1, 1); out[0] = oc_logical(oc_ndims(in[0]) == 2 && (in[0]->r == 1 || in[0]->c == 1) && oc_numel(in[0]) >= 1); }
+OCB(isrow) { OC_BI_PROLOGUE; oc_nargchk("isrow", nin, 1, 1); out[0] = oc_logical(oc_ndims(in[0]) == 2 && in[0]->r == 1); }
+OCB(iscolumn) { OC_BI_PROLOGUE; oc_nargchk("iscolumn", nin, 1, 1); out[0] = oc_logical(oc_ndims(in[0]) == 2 && in[0]->c == 1); }
+OCB(ismatrix) { OC_BI_PROLOGUE; oc_nargchk("ismatrix", nin, 1, 1); out[0] = oc_logical(oc_ndims(in[0]) == 2); }
+OCB(issquare) { OC_BI_PROLOGUE; oc_nargchk("issquare", nin, 1, 1); out[0] = oc_logical(oc_ndims(in[0]) == 2 && in[0]->r == in[0]->c); }
 
 /* ------------------------------------------------------------------ */
 /* Matrix shape manipulation                                           */
