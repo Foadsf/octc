@@ -108,7 +108,8 @@ Programs are script files (with local functions) or function files; functions in
   `"seed"` generators, so seeded programs print the same numbers as Octave.
 * **Search path:** `addpath(fullfile(fileparts(mfilename('fullpath')), 'lib'))`, `genpath`
   and similar calls with arguments known at compile time are resolved by octc, so programs
-  that set up their own path compile unchanged.
+  that set up their own path compile unchanged. A relative folder is looked up next to the
+  calling file, then in the current directory; `pwd` is the directory octc runs in.
 * **Output** is formatted exactly like Octave (`x = 5`, column scaling, `Columns 1 through
   8:`, cell/struct layouts, `format long`) and error messages/identifiers follow Octave, so
   `err.message` prints the same text.

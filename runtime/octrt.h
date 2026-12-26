@@ -169,7 +169,7 @@ struct OV {
   uint8_t cls;   /* oc_class */
   uint8_t cplx;  /* 1 if im != NULL (complex numeric) */
   uint8_t dq;    /* char array came from a double-quoted literal */
-  uint8_t magic; /* 1 = magic colon ':' in an index list */
+  uint8_t magic; /* 1 = magic colon ':' in an index list, 2 = range with fractions, 3 = diagonal matrix (both for display), 4 = see oc_range_ix */
   oc_idx r, c;   /* dimensions (2-D) */
   oc_idx cap;    /* allocated element capacity of re/im/cell */
   double *re;    /* numeric/char/logical data, column-major */
@@ -336,6 +336,8 @@ enum { OC_OP_NEG, OC_OP_NOT, OC_OP_UPLUS, OC_OP_TRANSPOSE, OC_OP_CTRANSPOSE };
 OV *oc_binary(int op, OV *a, OV *b);
 OV *oc_unary(int op, OV *a);
 OV *oc_range(OV *base, OV *inc, OV *limit);           /* inc may be NULL */
+OV *oc_range_ix(OV *base, OV *inc, OV *limit);        /* the same as an argument of oc_index, not stored in full */
+void oc_index_args(const OV *x, int n, OV **idx);      /* store such ranges in full unless x is an array */
 oc_idx oc_range_count(double base, double inc, double limit);
 OV *oc_horzcat(int n, OV **v);
 OV *oc_vertcat(int n, OV **v);
@@ -411,6 +413,7 @@ OV *oc_anon(oc_fn f, const char *text, int ncap, OV **caps); /* caps borrowed (r
 oc_fn oc_lookup_fn(const char *name);                  /* user functions then builtins; NULL if none */
 extern int (*oc_pkg_load_hook)(const char *name); /* set by programs that pkg load Forge packages */
 void oc_register_fn(const char *name, oc_fn f);
+void oc_compiled_dir(const char *d); /* addpath argument whose functions were compiled in */
 void oc_register_arity(const char *name, int nin, int nout); /* declared counts, negative = varargin/varargout */
 OV *oc_nargin_of(const OV *fcn, int out);              /* nargin (FCN) / nargout (FCN) */        /* user function registry (feval, str2func) */
 OV *oc_call_named(const char *name, int nin, OV **in); /* feval by name, single result */

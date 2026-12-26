@@ -674,26 +674,138 @@ OCB(path) {
   out[0] = oc_str(sy_path ? sy_path : ".");
 }
 
+/* Is directory d in the path string? Returns its position, or NULL. */
+static char *sy_path_find(const char *d) {
+  size_t ld = strlen(d);
+  char *p = sy_path;
+  while (p && *p) {
+    size_t n = strcspn(p, SY_PATHSEP);
+    if (n == ld && strncmp(p, d, n) == 0) return p;
+    p += n;
+    if (*p) p++;
+  }
+  return NULL;
+}
+static int sy_path_remove(const char *d) {
+  char *p = sy_path_find(d);
+  size_t n = strlen(d);
+  if (!p) return 0;
+  if (p[n]) memmove(p, p + n + 1, strlen(p + n + 1) + 1); /* with the separator behind it */
+  else if (p > sy_path) p[-1] = 0;                        /* the last one: with the separator before it */
+  else *p = 0;
+  return 1;
+}
+/* Cuts the first directory off *s, a list as genpath returns it; without a separator at its end. */
+static char *sy_path_next(char **s) {
+  char *d = *s, *e;
+  size_t n;
+  if (!d) return NULL;
+  e = strstr(d, SY_PATHSEP);
+  if (e) *e = 0;
+  *s = e ? e + 1 : NULL;
+  for (n = strlen(d); n > 1 && sy_issep(d[n - 1]) && d[n - 2] != ':'; n--) d[n - 1] = 0;
+  return d;
+}
+
+/* Directories that were on the search path when the program was compiled. Their functions are part of
+   the executable, so nothing is missing when the folder itself is not there at run time. */
+static char **sy_compiled;
+static int sy_ncompiled;
+void oc_compiled_dir(const char *d) {
+  sy_compiled = (char **)oc_realloc(sy_compiled, (size_t)(sy_ncompiled + 1) * sizeof *sy_compiled);
+  sy_compiled[sy_ncompiled++] = oc_strdup(d);
+}
+static int sy_compiled_in(const char *d) {
+  OV *v = oc_mfilename_full("x", 0); /* a folder next to the program: from mfilename ("fullpath") */
+  char *me = oc_to_cstr(v);
+  size_t n = strlen(me) - 1;
+  int k, r = n > 1 && strncmp(d, me, n) == 0;
+  for (k = 0; k < sy_ncompiled && !r; k++) r = strcmp(d, sy_compiled[k]) == 0;
+  free(me);
+  oc_unref(v);
+  return r;
+}
+
+/* addpath (DIR1, ..., OPTION): each DIR may be a list as genpath returns it. Directories that do
+   not exist give a warning, as in Octave, which handles them from the last to the first when it
+   prepends. */
 OCB(addpath) {
-  int k;
+  int k, i, n = 0, cap = 0, atend = 0;
+  char **dirs = NULL;
   OC_BI_PROLOGUE;
+  if (nin < 1) oc_error("Invalid call to addpath");
   if (nout > 0) out[0] = oc_str(sy_path ? sy_path : ".");
+  if (!sy_path) sy_path = oc_strdup(".");
+  if (oc_isnumeric_cls(in[nin - 1]->cls) || in[nin - 1]->cls == OC_LOGICAL) {
+    double v = oc_numel(in[nin - 1]) == 1 ? in[nin - 1]->re[0] : -1;
+    if (v != 0 && v != 1) oc_error("addpath: OPTION must be '-begin'/0 or '-end'/1");
+    atend = v == 1;
+    nin--;
+  } else if (in[nin - 1]->cls == OC_CHAR && (oc_str_eq(in[nin - 1], "-end") || oc_str_eq(in[nin - 1], "-END"))) {
+    atend = 1;
+    nin--;
+  } else if (in[nin - 1]->cls == OC_CHAR && (oc_str_eq(in[nin - 1], "-begin") || oc_str_eq(in[nin - 1], "-BEGIN")))
+    nin--;
   for (k = 0; k < nin; k++) {
-    char *s = oc_to_cstr(in[k]);
-    if (s[0] != '-') {
-      size_t l = sy_path ? strlen(sy_path) : 1, ls = strlen(s);
-      char *np = (char *)oc_malloc(l + ls + 2);
-      sprintf(np, "%s%s%s", s, SY_PATHSEP, sy_path ? sy_path : ".");
-      free(sy_path);
-      sy_path = np;
+    char *s, *rest, *d;
+    if (in[k]->cls != OC_CHAR) oc_error("addpath: all arguments must be strings");
+    rest = s = oc_to_cstr(in[k]);
+    while ((d = sy_path_next(&rest)) != NULL) {
+      if (!*d) continue;
+      if (n == cap) {
+        cap = cap ? 2 * cap : 8;
+        dirs = (char **)oc_realloc(dirs, (size_t)cap * sizeof *dirs);
+      }
+      dirs[n++] = oc_strdup(d);
     }
     free(s);
   }
+  for (i = 0; i < n; i++) {
+    char *d = dirs[atend ? i : n - 1 - i], *np;
+    int isdir = 0;
+    if (!sy_stat(d, &isdir, NULL, NULL)) {
+      if (!sy_compiled_in(d)) {
+#ifdef _WIN32
+        /* a folder on the way to it is missing, or only the last part */
+        SetLastError(0);
+        GetFileAttributesA(d);
+        oc_warning("addpath: %s: The system cannot find the %s specified.\n", d,
+                   GetLastError() == ERROR_PATH_NOT_FOUND ? "path" : "file");
+#else
+        oc_warning("addpath: %s: %s", d, strerror(errno));
+#endif
+      }
+    } else if (!isdir) {
+      /* Octave ignores a file silently */
+    } else {
+      sy_path_remove(d);
+      np = (char *)oc_malloc(strlen(sy_path) + strlen(d) + 2);
+      if (!*sy_path) strcpy(np, d);
+      else if (!atend && sy_path[0] == '.' && (!sy_path[1] || sy_path[1] == SY_PATHSEP[0])) /* "." stays first */
+        sprintf(np, ".%s%s%s", SY_PATHSEP, d, sy_path + 1);
+      else if (atend) sprintf(np, "%s%s%s", sy_path, SY_PATHSEP, d);
+      else sprintf(np, "%s%s%s", d, SY_PATHSEP, sy_path);
+      free(sy_path);
+      sy_path = np;
+    }
+    free(d);
+  }
+  free(dirs);
 }
 
 OCB(rmpath) {
+  int k;
   OC_BI_PROLOGUE;
+  if (nin < 1) oc_error("Invalid call to rmpath");
   if (nout > 0) out[0] = oc_str(sy_path ? sy_path : ".");
+  for (k = 0; k < nin; k++) {
+    char *s, *rest, *d;
+    if (in[k]->cls != OC_CHAR) oc_error("rmpath: all arguments must be strings");
+    rest = s = oc_to_cstr(in[k]);
+    while ((d = sy_path_next(&rest)) != NULL)
+      if (*d && !sy_path_remove(d) && !sy_compiled_in(d)) oc_warning("rmpath: %s: not found", d);
+    free(s);
+  }
 }
 
 OCB(genpath) {

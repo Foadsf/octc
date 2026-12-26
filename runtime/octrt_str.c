@@ -1025,7 +1025,10 @@ static OV *sx_strfind1(const OV *s, const char *p, size_t pn, int overlaps) {
   pos = (double *)oc_malloc(cap * sizeof(double));
   if (pn > 0 && pn <= sn) {
     for (i = 0; i + pn <= sn;) {
-      if (!memcmp(buf + i, p, pn)) {
+      const char *q = (const char *)memchr(buf + i, p[0], sn - pn + 1 - i);
+      if (!q) break;
+      i = (size_t)(q - buf);
+      if (!memcmp(q, p, pn)) {
         if (cnt == cap) { cap *= 2; pos = (double *)oc_realloc(pos, cap * sizeof(double)); }
         pos[cnt++] = (double)(i + 1);
         i += overlaps ? 1 : pn;
@@ -1034,7 +1037,7 @@ static OV *sx_strfind1(const OV *s, const char *p, size_t pn, int overlaps) {
       }
     }
   }
-  r = cnt ? sx_rowvec(pos, (oc_idx)cnt) : oc_alloc(OC_DOUBLE, 1, 0);
+  r = cnt ? sx_rowvec(pos, (oc_idx)cnt) : oc_alloc(OC_DOUBLE, 0, 0);
   free(pos);
   free(buf);
   return r;

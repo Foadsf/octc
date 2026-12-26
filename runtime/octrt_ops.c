@@ -503,11 +503,14 @@ OV *oc_range(OV *basev, OV *incv, OV *limitv) {
   int cls = OC_DOUBLE, nonint = 0;
   if (basev->cls > OC_UINT64 || limitv->cls > OC_UINT64 || (incv && incv->cls > OC_UINT64))
     oc_error("invalid types found in range");
+  if (basev->cls == OC_LOGICAL || limitv->cls == OC_LOGICAL || (incv && incv->cls == OC_LOGICAL))
+    oc_error("invalid types found in range expression");
   if (oc_numel(basev) == 0 || oc_numel(limitv) == 0 || (incv && oc_numel(incv) == 0)) return oc_alloc(OC_DOUBLE, 1, 0);
   base = basev->re[0];
   limit = limitv->re[0];
   if (incv) inc = incv->re[0];
-  if (oc_isint_cls(basev->cls)) cls = basev->cls;
+  if (basev->cls == OC_CHAR && limitv->cls == OC_CHAR) cls = OC_CHAR; /* 'a':'z' */
+  else if (oc_isint_cls(basev->cls)) cls = basev->cls;
   else if (oc_isint_cls(limitv->cls)) cls = limitv->cls;
   else if (incv && oc_isint_cls(incv->cls)) cls = incv->cls;
   else if (basev->cls == OC_SINGLE || limitv->cls == OC_SINGLE) cls = OC_SINGLE;
@@ -526,6 +529,46 @@ OV *oc_range(OV *basev, OV *incv, OV *limitv) {
   }
   if (nonint && n > 1) r->magic = 2;
   return r;
+}
+
+/* The range of an index expression x(a:b), x(a:s:b). When it is a plain list of whole numbers only its
+   start and step are stored (magic 4, in re[0] and re[1]; r and c are the full size). The compiler
+   uses this for arguments of oc_index and oc_index_named alone; oc_index_args expands it whenever
+   the indexed value is something other than an array. */
+OV *oc_range_ix(OV *basev, OV *incv, OV *limitv) {
+  double base, inc = 1, limit;
+  oc_idx n;
+  OV *r;
+  if (basev->cls != OC_DOUBLE || limitv->cls != OC_DOUBLE || oc_numel(basev) != 1 || oc_numel(limitv) != 1 || basev->sp ||
+      limitv->sp || (incv && (incv->cls != OC_DOUBLE || oc_numel(incv) != 1 || incv->sp)))
+    return oc_range(basev, incv, limitv);
+  base = basev->re[0];
+  limit = limitv->re[0];
+  if (incv) inc = incv->re[0];
+  if (!(fabs(base) < 4503599627370496.0 && fabs(limit) < 4503599627370496.0 && fabs(inc) < 4503599627370496.0) ||
+      base != floor(base) || inc != floor(inc) || (n = oc_range_count(base, inc, limit)) < 2)
+    return oc_range(basev, incv, limitv);
+  r = oc_alloc(OC_DOUBLE, 1, 1);
+  r->c = n;
+  r->magic = 4;
+  r->re[0] = base;
+  r->re[1] = inc;
+  return r;
+}
+void oc_index_args(const OV *x, int n, OV **idx) {
+  int i;
+  oc_idx k, m;
+  if (x->cls <= OC_STRUCT && !x->sp) return;
+  for (i = 0; i < n; i++)
+    if (idx[i]->magic == 4) {
+      double base = idx[i]->re[0], inc = idx[i]->re[1], *p;
+      m = idx[i]->c;
+      p = (double *)oc_malloc(sizeof(double) * (size_t)m);
+      for (k = 0; k < m; k++) p[k] = base + (double)k * inc;
+      idx[i]->re = p;
+      idx[i]->cap = m;
+      idx[i]->magic = 0;
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -760,7 +803,8 @@ OV *oc_vertcat(int n, OV **v) {
 /* Index lists                                                         */
 /* ------------------------------------------------------------------ */
 typedef struct {
-  oc_idx *p;     /* 0-based positions (NULL when colon) */
+  oc_idx *p;     /* 0-based positions, or NULL: lo, lo + step, ... (a colon is 0, 1, ...) */
+  oc_idx lo, step;
   oc_idx n;      /* count */
   int colon;
   int logical;
@@ -815,6 +859,7 @@ static void op_ix_free(op_ix *ix) {
 static void op_ix_make(const OV *v, oc_idx extent, op_ix *ix, int pos, int npos, int grow) {
   oc_idx k, n;
   memset(ix, 0, sizeof(*ix));
+  ix->step = 1;
   if (op_is_colon(v)) {
     ix->colon = 1;
     ix->n = extent;
@@ -832,13 +877,13 @@ static void op_ix_make(const OV *v, oc_idx extent, op_ix *ix, int pos, int npos,
     ix->n = 0;
     for (k = 0; k < nn; k++)
       if (v->re[k] != 0) {
-        if (!grow && k >= extent) {
-          op_ix_free(ix);
-          op_oob(k + 1, pos, npos, extent);
-        }
         ix->p[ix->n++] = k;
-        if (k + 1 > ix->maxp) ix->maxp = k + 1;
+        ix->maxp = k + 1;
       }
+    if (!grow && ix->maxp > extent) {
+      op_ix_free(ix);
+      op_oob(ix->maxp, pos, npos, extent);
+    }
     if (v->r == 1) {
       ix->r = 1;
       ix->c = ix->n;
@@ -850,6 +895,18 @@ static void op_ix_make(const OV *v, oc_idx extent, op_ix *ix, int pos, int npos,
   }
   if (v->cls > OC_UINT64) oc_error("subscript indices must be either positive integers or logicals");
   n = oc_numel(v);
+  if (v->magic == 4) {
+    double a = v->re[0], b = a + (double)(n - 1) * v->re[1];
+    if (a < 1 || b < 1) op_badidx(a < b ? a : b, pos, npos);
+    ix->lo = (oc_idx)a - 1;
+    ix->step = (oc_idx)v->re[1];
+    ix->n = n;
+    ix->r = 1;
+    ix->c = n;
+    ix->maxp = (oc_idx)(a > b ? a : b);
+    if (!grow && ix->maxp > extent) op_oob(ix->maxp, pos, npos, extent);
+    return;
+  }
   ix->p = n <= 1 ? &ix->sbuf : (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)n);
   ix->n = n;
   ix->r = v->r;
@@ -865,17 +922,18 @@ static void op_ix_make(const OV *v, oc_idx extent, op_ix *ix, int pos, int npos,
       op_ix_free(ix);
       op_badidx(d, pos, npos);
     }
-    q = q - 1;
-    if (!grow && q >= extent) {
-      op_ix_free(ix);
-      op_oob(q + 1, pos, npos, extent);
-    }
-    ix->p[k] = q;
-    if (q + 1 > ix->maxp) ix->maxp = q + 1;
+    ix->p[k] = q - 1;
+    if (q > ix->maxp) ix->maxp = q;
+  }
+  if (!grow && ix->maxp > extent) { /* Octave names the largest one */
+    op_ix_free(ix);
+    op_oob(ix->maxp, pos, npos, extent);
   }
 }
 
-static oc_idx op_ixat(const op_ix *ix, oc_idx k) { return ix->colon ? k : ix->p[k]; }
+static oc_idx op_ixat(const op_ix *ix, oc_idx k) { return ix->p ? ix->p[k] : ix->lo + k * ix->step; }
+/* do the positions follow one another? */
+static int op_ix_block(const op_ix *ix) { return !ix->p && ix->step == 1; }
 
 /* Copy element `src` of x into element `dst` of res (same class family). */
 static void op_copy_elem(OV *res, oc_idx dst, const OV *x, oc_idx src) {
@@ -1056,12 +1114,14 @@ static OV *op_index_impl(OV *x, int n, OV **idx);
 OV *oc_index(OV *x, int n, OV **idx) {
   op_ixname = NULL;
   op_ixval = x;
+  oc_index_args(x, n, idx);
   return op_index_impl(x, n, idx);
 }
 
 OV *oc_index_named(OV *x, int n, OV **idx, const char *name) {
   OV *r;
   if (x->cls == OC_FUNC) return oc_index(x, n, idx);
+  oc_index_args(x, n, idx);
   op_ixname = name;
   op_ixval = x;
   r = op_index_impl(x, n, idx);
@@ -1144,7 +1204,7 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
     }
     res = op_alloc_like(x, rr, rc);
     if (x->cls <= OC_UINT64 && !x->im && res->re) {
-      if (ix.colon) memcpy(res->re, x->re, sizeof(double) * (size_t)ix.n);
+      if (op_ix_block(&ix)) memcpy(res->re, x->re + ix.lo, sizeof(double) * (size_t)ix.n);
       else
         for (k = 0; k < ix.n; k++) res->re[k] = x->re[op_ixat(&ix, k)];
     } else
@@ -1166,7 +1226,7 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
       for (j = 0; j < ic.n; j++) {
         oc_idx cj = op_ixat(&ic, j) * x->r;
         double *dp = res->re + j * ir.n;
-        if (ir.colon) memcpy(dp, x->re + cj, sizeof(double) * (size_t)ir.n);
+        if (op_ix_block(&ir)) memcpy(dp, x->re + cj + ir.lo, sizeof(double) * (size_t)ir.n);
         else
           for (i = 0; i < ir.n; i++) dp[i] = x->re[op_ixat(&ir, i) + cj];
       }
@@ -1891,7 +1951,7 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
       return op_alloc_like(x, 0, 0);
     }
     del = (char *)oc_calloc((size_t)(N ? N : 1), 1);
-    for (k = 0; k < ix.n; k++) del[ix.p[k]] = 1;
+    for (k = 0; k < ix.n; k++) del[op_ixat(&ix, k)] = 1;
     for (k = 0; k < N; k++)
       if (!del[k]) m++;
     if (x->c == 1 && x->r != 1) res = op_alloc_like(x, m, 1);
@@ -1923,8 +1983,8 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
         char *seen = (char *)oc_calloc((size_t)(E[k] ? E[k] : 1), 1);
         oc_idx q, m = 0;
         for (q = 0; q < ix[k].n; q++)
-          if (!seen[ix[k].p[q]]) {
-            seen[ix[k].p[q]] = 1;
+          if (!seen[op_ixat(&ix[k], q)]) {
+            seen[op_ixat(&ix[k], q)] = 1;
             m++;
           }
         full = m == E[k];
@@ -1980,8 +2040,8 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
       char *seen = (char *)oc_calloc((size_t)(x->r ? x->r : 1), 1);
       oc_idx cnt = 0;
       for (i = 0; i < ir.n; i++)
-        if (!seen[ir.p[i]]) {
-          seen[ir.p[i]] = 1;
+        if (!seen[op_ixat(&ir, i)]) {
+          seen[op_ixat(&ir, i)] = 1;
           cnt++;
         }
       rows_all = cnt == x->r;
@@ -1991,8 +2051,8 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
       char *seen = (char *)oc_calloc((size_t)(x->c ? x->c : 1), 1);
       oc_idx cnt = 0;
       for (j = 0; j < ic.n; j++)
-        if (!seen[ic.p[j]]) {
-          seen[ic.p[j]] = 1;
+        if (!seen[op_ixat(&ic, j)]) {
+          seen[op_ixat(&ic, j)] = 1;
           cnt++;
         }
       cols_all = cnt == x->c;

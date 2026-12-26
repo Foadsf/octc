@@ -363,7 +363,20 @@ OCB(fread) {
     unsigned char buf[8], *chunk = NULL;
     size_t inblock = 0;
     int bulk = (skip == 0);
-    if (bulk) chunk = (unsigned char *)oc_malloc(65536 * (size_t)p.size / (size_t)p.size * (size_t)p.size);
+    if (bulk) {
+      /* make room for the rest of the file at once where its size is known */
+      long at = ftell(f), end = -1;
+      chunk = (unsigned char *)oc_malloc(65536);
+      if (at >= 0 && nmax > 4096 && fseek(f, 0, SEEK_END) == 0) {
+        end = ftell(f);
+        fseek(f, at, SEEK_SET);
+      }
+      if (end > at) {
+        double room = (double)((end - at) / p.size) + 1;
+        cap = (size_t)(room < nmax ? room : nmax);
+        vals = (double *)oc_malloc((cap ? cap : 1) * sizeof(double));
+      }
+    }
     while ((double)nv < nmax) {
       if (bulk) {
         size_t want = 65536 / (size_t)p.size, got, k;
@@ -374,7 +387,10 @@ OCB(fread) {
           cap = (nv + got) * 2 + 16;
           vals = (double *)oc_realloc(vals, cap * sizeof(double));
         }
-        for (k = 0; k < got; k++) vals[nv + k] = io_decode_elem(chunk + k * (size_t)p.size, &p, be);
+        if (p.size == 1 && p.kind == 1)
+          for (k = 0; k < got; k++) vals[nv + k] = chunk[k];
+        else
+          for (k = 0; k < got; k++) vals[nv + k] = io_decode_elem(chunk + k * (size_t)p.size, &p, be);
         nv += got;
         if (got < want) break;
       } else {
@@ -397,23 +413,23 @@ OCB(fread) {
   /* shape */
   if (sizespec) {
     oc_idx m = (oc_idx)rows, n;
-    if (m == 0) {
-      r = oc_alloc(outc, 0, cols > 0 ? cols : 0);
+    if (m == 0 || (nv == 0 && cols >= 0)) {
+      r = oc_alloc(outc, 0, 0);
     } else {
       n = (oc_idx)((nv + (size_t)m - 1) / (size_t)m);
       if (cols >= 0 && n > cols) n = cols;
       r = oc_alloc(outc, m, n);
-      for (i = 0; (size_t)i < nv && (oc_idx)i < m * n; i++) r->re[i] = vals[i];
+      if (nv && m * n) memcpy(r->re, vals, sizeof(double) * ((oc_idx)nv < m * n ? nv : (size_t)(m * n)));
       goto done;
     }
   } else {
     r = oc_alloc(outc, (oc_idx)nv, nv ? 1 : 0);
-    if (nv == 0) {
+    if (nv == 0) { /* 0x1 when reading to the end of the file, 0x0 for a count */
       r->r = 0;
-      r->c = 0;
+      r->c = isinf(nmax) ? 1 : 0;
     }
   }
-  for (i = 0; (size_t)i < nv && (oc_idx)i < oc_numel(r); i++) r->re[i] = vals[i];
+  if (nv && oc_numel(r)) memcpy(r->re, vals, sizeof(double) * ((oc_idx)nv < oc_numel(r) ? nv : (size_t)oc_numel(r)));
 done:
   if (outc != OC_DOUBLE && outc != OC_SINGLE && outc != OC_CHAR && outc != OC_LOGICAL) {
     oc_idx k;

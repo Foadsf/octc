@@ -1,0 +1,33 @@
+all=on Octave:array-as-logical=off Octave:array-to-scalar=off Octave:array-to-vector=off Octave:imag-to-real=off Octave:language-extension=off Octave:missing-semicolon=off Octave:neg-dim-as-zero=off Octave:separator-insert=off Octave:single-quote-string=off Octave:str-to-num=off Octave:mixed-string-concat=off Octave:variable-switch-label=off
+    1   13
+all=on
+all=off
+hidden too
+a:b=off
+a:b=on
+all=off a:b=on
+a:b=on
+14
+all=on
+my:id=on
+my:id=off
+my:id=on
+my:id=on
+my:id=error
+my:id | value 3
+backtrace=on
+backtrace=on
+backtrace=on
+all=on my:id=error x:1=off
+warning: cannot specify "all" warning ID with state "error"
+addpath: no_such_folder:
+rmpath: not_on_the_path: not found
+1
+1
+1
+1
+1
+addpath: OPTION must be '-begin'/0 or '-end'/1
+foo|
+foo|bar|id:x
+lastwarn: all arguments must be strings

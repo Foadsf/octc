@@ -897,59 +897,93 @@ int oc_switch_match(OV *v, OV *c) {
   return oc_isequal(v, c);
 }
 
+/* Warning states: "all" plus one entry per identifier, in the order they were set. As in Octave,
+ * setting "all" forgets the individual entries, and "backtrace" is a separate switch. */
+enum { CR_W_ON, CR_W_OFF, CR_W_ERROR };
 typedef struct cr_wstate {
   char *id;
-  int off;
+  int st;
   struct cr_wstate *next;
 } cr_wstate;
 static cr_wstate *cr_wlist = NULL;
 static int cr_warn_all_off = 0;
-static char *cr_last_warn = NULL;
+static int cr_backtrace_off = 0;
+static char *cr_last_warn = NULL, *cr_last_warn_id = NULL;
 
-static int cr_warning_enabled(const char *id) {
-  cr_wstate *w;
-  if (id && *id)
-    for (w = cr_wlist; w; w = w->next)
-      if (strcmp(w->id, id) == 0) return !w->off;
-  return !cr_warn_all_off;
-}
-static void cr_warning_set(const char *id, int off) {
-  cr_wstate *w;
-  for (w = cr_wlist; w; w = w->next)
-    if (strcmp(w->id, id) == 0) {
-      w->off = off;
+static void cr_warning_put(const char *id, int st) {
+  cr_wstate **w = &cr_wlist;
+  for (; *w; w = &(*w)->next)
+    if (strcmp((*w)->id, id) == 0) {
+      (*w)->st = st;
       return;
     }
-  w = (cr_wstate *)oc_calloc(1, sizeof(cr_wstate));
-  w->id = oc_strdup(id);
-  w->off = off;
-  w->next = cr_wlist;
-  cr_wlist = w;
+  *w = (cr_wstate *)oc_calloc(1, sizeof(cr_wstate));
+  (*w)->id = oc_strdup(id);
+  (*w)->st = st;
 }
-
-static int cr_backtrace_on(void) {
+/* the identifiers Octave starts with switched off */
+static void cr_warning_init(void) {
+  static const char *const ids[] = {"array-as-logical", "array-to-scalar", "array-to-vector", "imag-to-real",
+                                    "language-extension", "missing-semicolon", "neg-dim-as-zero", "separator-insert",
+                                    "single-quote-string", "str-to-num", "mixed-string-concat", "variable-switch-label"};
+  static int done;
+  size_t k;
+  char id[64];
+  if (done) return;
+  done = 1;
+  for (k = 0; k < sizeof ids / sizeof ids[0]; k++) {
+    sprintf(id, "Octave:%s", ids[k]);
+    cr_warning_put(id, CR_W_OFF);
+  }
+}
+static int cr_warning_state(const char *id) {
   cr_wstate *w;
-  for (w = cr_wlist; w; w = w->next)
-    if (strcmp(w->id, "backtrace") == 0) return !w->off;
-  return 1;
+  cr_warning_init();
+  if (id && *id)
+    for (w = cr_wlist; w; w = w->next)
+      if (strcmp(w->id, id) == 0) return w->st;
+  return cr_warn_all_off ? CR_W_OFF : CR_W_ON;
+}
+static void cr_warning_set(const char *id, int st) {
+  cr_warning_init();
+  if (strcmp(id, "all") == 0) {
+    while (cr_wlist) {
+      cr_wstate *w = cr_wlist;
+      cr_wlist = w->next;
+      free(w->id);
+      free(w);
+    }
+    cr_warn_all_off = st == CR_W_OFF;
+  } else if (strcmp(id, "backtrace") == 0)
+    cr_backtrace_off = st == CR_W_OFF;
+  else
+    cr_warning_put(id, st);
 }
 
+static void cr_set_last_warn(char *msg, const char *id) { /* takes msg over */
+  char *nid = oc_strdup(id ? id : "");
+  free(cr_last_warn);
+  free(cr_last_warn_id);
+  cr_last_warn = msg;
+  cr_last_warn_id = nid;
+}
 static void cr_emit_warning(const char *id, char *msg) {
-  if (!cr_warning_enabled(id)) {
-    free(msg);
+  int st = cr_warning_state(id);
+  if (st == CR_W_OFF) { /* not shown, but lastwarn has it */
+    cr_set_last_warn(msg, id);
     return;
   }
+  if (st == CR_W_ERROR) oc_error_id(id, "%s", msg);
   fflush(stdout);
   fprintf(stderr, "warning: %s\n", msg);
   /* Octave follows a warning raised in a function or script with where it came from (unless
    * warning ("off", "backtrace")) and a blank line */
-  if (oc_tb_top && cr_backtrace_on()) {
+  if (oc_tb_top && !cr_backtrace_off) {
     cr_tb_print_live(stderr, "warning");
     fputc('\n', stderr);
   }
   fflush(stderr);
-  free(cr_last_warn);
-  cr_last_warn = msg;
+  cr_set_last_warn(msg, id);
 }
 void oc_warning(const char *fmt, ...) {
   va_list ap;
@@ -1522,7 +1556,7 @@ static void cr_calc_fmt(const OV *v, int scalar, cr_rfmt *f) {
     if (xmin > 0) { ldmin = xmin; rdmin = prec > xmin ? prec - xmin : prec; }
     else if (xmin < 0) { ldmin = 1; rdmin = prec > xmin ? prec - xmin : prec; }
     else { ldmin = 1; rdmin = prec > 1 ? prec - 1 : prec; }
-    if (scalar) { ld = ldmax; rd = rdmax; }
+    if (scalar && !v->im) { ld = ldmax; rd = rdmax; }
     else { ld = ldmax > ldmin ? ldmax : ldmin; rd = rdmax > rdmin ? rdmax : rdmin; }
     f->kind = 1;
     f->rd = rd;
@@ -1553,12 +1587,12 @@ static void cr_pad(int n) {
   while (n-- > 0) putchar(' ');
 }
 
-static void cr_fmt_cplx(char *buf, size_t bs, double re, double im, const cr_rfmt *f, int width) {
+/* width and iwidth: fields of the real and the imaginary part */
+static void cr_fmt_cplx(char *buf, size_t bs, double re, double im, const cr_rfmt *f, int width, int iwidth) {
   char a[64], b[64];
   cr_rfmt fi = *f;
   cr_fmt_num(a, sizeof(a), re, f, width);
-  cr_fmt_num(b, sizeof(b), fabs(im), &fi, 0);
-  if (im != im) snprintf(b, sizeof(b), "NaN");
+  cr_fmt_num(b, sizeof(b), fabs(im), &fi, iwidth);
   snprintf(buf, bs, "%s %c %si", a, (im < 0 || (im == 0 && signbit(im))) ? '-' : '+', b);
 }
 
@@ -1616,7 +1650,7 @@ static void cr_print_numeric_rows(const OV *v, int ind, int with_blank) {
         cr_pad(ind);
         for (j = c0; j < c1; j++) {
           if (v->im) {
-            cr_fmt_cplx(buf, sizeof(buf), v->re[i + j * R], v->im[i + j * R], &f, f.fw);
+            cr_fmt_cplx(buf, sizeof(buf), v->re[i + j * R], v->im[i + j * R], &f, f.fw, f.fw - 1);
           } else {
             cr_fmt_num(buf, sizeof(buf), v->re[i + j * R], &f, f.fw);
           }
@@ -1638,7 +1672,7 @@ static void cr_scalar_str(char *buf, size_t bs, const OV *v) {
     cr_rfmt f;
     cr_calc_fmt(v, 1, &f);
     if (v->im) {
-      cr_fmt_cplx(buf, bs, v->re[0], v->im[0], &f, f.fw);
+      cr_fmt_cplx(buf, bs, v->re[0], v->im[0], &f, f.fw, 0);
     } else {
       cr_fmt_num(buf, bs, v->re[0], &f, 0);
     }
@@ -1661,8 +1695,9 @@ static const char *cr_func_text(const OV *v) {
 }
 
 /* N-D numeric/char/logical display: one "ans(:,:,k,...) =" block per page,
- * each formatted on its own like Octave. Returns 1 if v was handled. */
-static int cr_print_nd_pages(OV *v, int ind) {
+ * each formatted on its own like Octave. disp leaves out the blank line after the
+ * last one (blank = 0). Returns 1 if v was handled. */
+static int cr_print_nd_pages(OV *v, int ind, int blank) {
   oc_idx d[OC_MAXDIMS], cnt[OC_MAXDIMS], pages = 1, p, psz;
   int nd = oc_get_dims(v, d), k;
   if (nd <= 2 || v->cls == OC_CELL || v->cls == OC_STRUCT || v->cls == OC_FUNC || oc_numel(v) == 0) return 0;
@@ -1682,17 +1717,17 @@ static int cr_print_nd_pages(OV *v, int ind) {
     for (k = 2; k < nd && m < sizeof lbl; k++) m += (size_t)snprintf(lbl + m, sizeof lbl - m, ",%lld", (long long)(cnt[k] + 1));
     if (m < sizeof lbl) snprintf(lbl + m, sizeof lbl - m, ")");
     cr_pad(ind);
-    printf("%s =\n\n", lbl);
+    if (psz != 1 || pg->cls == OC_CHAR) printf("%s =\n\n", lbl);
     if (pg->cls == OC_CHAR) {
       cr_print_charmat(pg, ind);
-      putchar('\n');
+      if (blank || p + 1 < pages) putchar('\n');
     } else if (psz == 1) {
       char buf[160];
       cr_scalar_str(buf, sizeof(buf), pg);
-      cr_pad(ind);
-      printf("%s\n\n", buf);
+      printf("%s = %s\n", lbl, buf);
+      if (blank && p + 1 == pages) putchar('\n');
     } else
-      cr_print_numeric_rows(pg, ind, 1);
+      cr_print_numeric_rows(pg, ind, blank || p + 1 < pages);
     oc_unref(pg);
     for (k = 2; k < nd && ++cnt[k] == d[k]; k++) cnt[k] = 0;
   }
@@ -1767,7 +1802,7 @@ void oc_print_value(OV *v, const char *name, int ind) {  oc_idx n = oc_numel(v),
     if (oc_ndims(v) > 2 && n > 0) {
       cr_pad(ind);
       printf("%s =\n\n", name);
-      cr_print_nd_pages(v, ind);
+      cr_print_nd_pages(v, ind, 1);
       return;
     }
     if (v->r == 1 || n == 0) {
@@ -1798,7 +1833,7 @@ void oc_print_value(OV *v, const char *name, int ind) {  oc_idx n = oc_numel(v),
   }
   cr_pad(ind);
   printf("%s =\n\n", name);
-  if (cr_print_nd_pages(v, ind)) return;
+  if (cr_print_nd_pages(v, ind, 1)) return;
   if (v->magic == 3) printf("Diagonal Matrix\n\n");
   cr_print_numeric_rows(v, ind, 1);
 }
@@ -1819,7 +1854,7 @@ void oc_disp(OV *v) {
       putchar('\n');
       return;
     }
-    cr_print_charmat(v, 0);
+    if (!cr_print_nd_pages(v, 0, 0)) cr_print_charmat(v, 0);
     return;
   case OC_CELL:
     if (n == 0) {
@@ -1859,7 +1894,7 @@ void oc_disp(OV *v) {
     break;
   }
   if (n == 0) return;
-  if (cr_print_nd_pages(v, 0)) return;
+  if (cr_print_nd_pages(v, 0, 0)) return;
   if (n == 1) {
     cr_scalar_str(buf, sizeof(buf), v);
     printf("%s\n", buf);
@@ -2572,6 +2607,24 @@ OCB(lasterr) {
   out[0] = oc_str(cr_err_msg ? cr_err_msg : "");
   if (nout > 1) out[1] = oc_str(cr_err_id ? cr_err_id : "");
 }
+/* [MSG, MSGID] = lastwarn (), lastwarn (MSG), lastwarn (MSG, MSGID): setting returns the old values */
+OCB(lastwarn) {
+  int k;
+  char *msg, *id;
+  OC_BI_PROLOGUE;
+  if (nin > 2) oc_error("Invalid call to lastwarn");
+  for (k = 0; k < nin; k++)
+    if (in[k]->cls != OC_CHAR) oc_error("lastwarn: all arguments must be strings");
+  if (nin == 0 || nout > 0) {
+    out[0] = oc_str(cr_last_warn ? cr_last_warn : "");
+    if (nout > 1) out[1] = oc_str(cr_last_warn_id ? cr_last_warn_id : "");
+  }
+  if (nin == 0) return;
+  msg = oc_to_cstr(in[0]);
+  id = nin > 1 ? oc_to_cstr(in[1]) : oc_strdup("");
+  cr_set_last_warn(msg, id);
+  free(id);
+}
 OCB(MException) {
   char *id, *msg;
   size_t n;
@@ -2650,98 +2703,73 @@ OCB(assert) {
       oc_error("ASSERT errors for:  assert (cond,expected,tol)\n\n  Observed and expected values differ");
   }
 }
-/* A warning-query result: a scalar struct with identifier/state fields. */
-static OV *cr_warn_struct(const char *ident, int off) {
-  OV *s = oc_struct_new(1, 1);
-  oc_struct_set(s, 0, "identifier", oc_str(ident));
-  oc_struct_set(s, 0, "state", oc_str(off ? "off" : "on"));
+static const char *cr_warn_name(int st) { return st == CR_W_ERROR ? "error" : st == CR_W_OFF ? "off" : "on"; }
+static void cr_warn_field(OV *s, oc_idx k, const char *ident, int st) {
+  oc_struct_set(s, k, "identifier", oc_str(ident));
+  oc_struct_set(s, k, "state", oc_str(cr_warn_name(st)));
+}
+/* The state of one identifier (scalar struct), or with NULL of all of them ("all" first). */
+static OV *cr_warn_struct(const char *ident) {
+  cr_wstate *w;
+  oc_idx n = 1;
+  OV *s;
+  cr_warning_init();
+  if (ident) {
+    s = oc_struct_new(1, 1);
+    /* for "backtrace" Octave reports the state of "all" too */
+    cr_warn_field(s, 0, ident, cr_warning_state(ident));
+    return s;
+  }
+  for (w = cr_wlist; w; w = w->next) n++;
+  s = oc_struct_new(1, n);
+  cr_warn_field(s, 0, "all", cr_warn_all_off ? CR_W_OFF : CR_W_ON);
+  for (n = 1, w = cr_wlist; w; w = w->next, n++) cr_warn_field(s, n, w->id, w->st);
   return s;
 }
 OCB(warning) {
   char *id = NULL, *msg;
   OC_BI_PROLOGUE;
-  if (nin == 0) return;
+  if (nin == 0) {
+    if (nout > 0) out[0] = cr_warn_struct(NULL);
+    return;
+  }
   if (in[0]->cls == OC_CHAR && (oc_str_eq(in[0], "off") || oc_str_eq(in[0], "on") || oc_str_eq(in[0], "query") ||
                                 oc_str_eq(in[0], "error"))) {
-    int off = oc_str_eq(in[0], "off");
-    if (oc_str_eq(in[0], "query")) {
-      /* warning ("query", ["all" | id]): return the state as a struct */
-      const char *qid = "all";
-      int qoff;
-      if (nin >= 2) {
-        if (in[1]->cls != OC_CHAR) oc_error("warning: ID must be a string");
-        qid = oc_str_eq(in[1], "all") ? "all" : NULL;
-        if (!qid) {
-          char *s = oc_to_cstr(in[1]);
-          qoff = !cr_warning_enabled(s);
-          if (nout > 0) out[0] = cr_warn_struct(s, qoff);
-          free(s);
-          return;
-        }
-      }
-      qoff = cr_warn_all_off;
-      if (nout > 0) {
-        if (nin >= 2) {
-          out[0] = cr_warn_struct("all", qoff);
-        } else {
-          /* warning ("query") with no ID: Octave returns a struct ARRAY
-           * -- "all" first, then every individually-set warning ID */
-          cr_wstate *w;
-          oc_idx cnt = 1, e = 1;
-          OV *arr;
-          for (w = cr_wlist; w; w = w->next) cnt++;
-          arr = oc_struct_new(1, cnt);
-          oc_struct_set(arr, 0, "identifier", oc_str("all"));
-          oc_struct_set(arr, 0, "state", oc_str(qoff ? "off" : "on"));
-          for (w = cr_wlist; w; w = w->next, e++) {
-            oc_struct_set(arr, e, "identifier", oc_str(w->id));
-            oc_struct_set(arr, e, "state", oc_str(w->off ? "off" : "on"));
-          }
-          out[0] = arr;
-        }
-      }
-      return;
-    }
-    if (nin < 2 || oc_str_eq(in[1], "all")) {
-      cr_warn_all_off = off;
-      if (!off) {
-        cr_wstate *w;
-        for (w = cr_wlist; w; w = w->next) w->off = 0;
-      }
-    } else {
-      char *s = oc_to_cstr(in[1]);
-      cr_warning_set(s, off);
-      free(s);
-    }
+    int st = oc_str_eq(in[0], "off") ? CR_W_OFF : oc_str_eq(in[0], "error") ? CR_W_ERROR : CR_W_ON;
+    int query = oc_str_eq(in[0], "query");
+    char *s;
+    if (nin >= 2 && in[1]->cls != OC_CHAR) oc_error("warning: ID must be a string");
+    s = nin >= 2 ? oc_to_cstr(in[1]) : oc_strdup("all");
+    if (st == CR_W_ERROR && strcmp(s, "all") == 0) oc_error("warning: cannot specify \"all\" warning ID with state \"error\"");
+    /* the result is the state before the change */
+    if (nout > 0) out[0] = cr_warn_struct(nin < 2 || (!query && strcmp(s, "all") == 0) ? NULL : s);
+    if (!query) cr_warning_set(s, st);
+    free(s);
     return;
   }
   if (in[0]->cls == OC_STRUCT) {
     /* warning (s): set the state of each warning in the struct (array) */
     oc_idx e, n = oc_numel(in[0]);
+    OV *old = nout > 0 ? cr_warn_struct(NULL) : NULL;
     for (e = 0; e < n; e++) {
       OV *ident = oc_struct_get(in[0], e, "identifier");
       OV *state = oc_struct_get(in[0], e, "state");
       char *sid, *sst;
-      int off;
+      int st;
       if (!ident || !state || ident->cls != OC_CHAR || state->cls != OC_CHAR)
         oc_error("warning: struct argument must have 'identifier' and 'state' fields");
       sid = oc_to_cstr(ident);
       sst = oc_to_cstr(state);
-      if (strcmp(sst, "off") == 0) off = 1;
-      else if (strcmp(sst, "on") == 0) off = 0;
+      if (strcmp(sst, "off") == 0) st = CR_W_OFF;
+      else if (strcmp(sst, "on") == 0) st = CR_W_ON;
+      else if (strcmp(sst, "error") == 0) st = CR_W_ERROR;
       else oc_error("warning: unsupported state '%s'", sst);
-      if (strcmp(sid, "all") == 0) {
-        cr_warn_all_off = off;
-        if (!off) {
-          cr_wstate *w;
-          for (w = cr_wlist; w; w = w->next) w->off = 0;
-        }
-      } else {
-        cr_warning_set(sid, off);
-      }
+      if (strcmp(sid, "all") == 0) cr_warn_all_off = st == CR_W_OFF; /* the others keep their state here */
+      else cr_warning_set(sid, st);
       free(sid);
       free(sst);
     }
+    if (old) out[0] = old;
     return;
   }
   msg = cr_message_from_args(nin, in, &id);

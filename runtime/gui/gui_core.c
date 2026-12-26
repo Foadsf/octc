@@ -3567,8 +3567,8 @@ static void gui_render_offscreen(gui_obj *fig, double scale, uint32_t **pix, int
   gui_obj *saved_hover = fig->hover, *saved_tip = fig->tip, *saved_popup = fig->popup;
   int saved_menu = fig->menu_open;
   gui_fig_size(fig, &fw, &fh);
-  *w = (int)lround(fw * scale);
-  *h = (int)lround(fh * scale);
+  *w = (int)floor(fw * scale + 1e-6); /* print rounds down, as in Octave */
+  *h = (int)floor(fh * scale + 1e-6);
   if (*w < 1) *w = 1;
   if (*h < 1) *h = 1;
   *pix = (uint32_t *)oc_malloc(sizeof(uint32_t) * (size_t)*w * (size_t)*h);

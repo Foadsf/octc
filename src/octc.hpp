@@ -194,6 +194,7 @@ bool isGuiBuiltin(const std::string &name);
 struct Program {
   std::vector<SourceFile> files;
   std::vector<std::string> searchPath;
+  std::vector<std::string> compiledDirs;  // relative addpath arguments found at compile time, as written
   int entryFile = 0;
   bool usesGui = false;  // set by codegen: the program references graphics builtins
   bool scilab = false;   // the program is written in Scilab

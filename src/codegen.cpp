@@ -306,8 +306,9 @@ struct FnGen {
   bool isCsList(const ExprP &e) const;
   std::string genArgs(const std::vector<ExprP> &args, const std::string &base, int &count, bool &isList,
                       std::string &listName);
+  // rangeIx: the arguments go to oc_index or oc_index_named, which take ranges in short form
   void genArgsInto(const std::vector<ExprP> &args, const std::string &base, std::string &arr, std::string &cnt,
-                   std::string &listName);
+                   std::string &listName, bool rangeIx = false);
   void pushCs(const ExprP &e, const std::string &listName);
   std::string callFn(const std::string &fn, const std::string &name, const std::vector<ExprP> &args, int line,
                      int col);
@@ -778,6 +779,11 @@ struct Gen {
         out = fs::path(file).stem().string();
         return true;
       }
+      if (e->name == "pwd") {
+        std::error_code ec;
+        out = fs::current_path(ec).string();
+        return !ec;
+      }
       return false;
     }
     if (e->k == EK::Matrix && e->rows.size() == 1) {
@@ -851,7 +857,11 @@ struct Gen {
       if (p.empty() || p[0] == '-') continue;
       fs::path d(p);
       std::error_code ec;
-      if (d.is_relative()) d = fs::path(file).parent_path() / d;  // relative to the calling file
+      if (d.is_relative()) {  // relative to the calling file or, as in Octave, to the current directory
+        fs::path here = fs::path(file).parent_path() / d;
+        if (fs::is_directory(here, ec)) d = here;
+        if (fs::is_directory(d, ec)) prog.compiledDirs.push_back(p);
+      }
       if (!fs::is_directory(d, ec)) continue;
       std::string ds = fs::weakly_canonical(d, ec).string();
       if (std::find(prog.searchPath.begin(), prog.searchPath.end(), ds) == prog.searchPath.end())
@@ -1573,7 +1583,7 @@ void FnGen::pushCs(const ExprP &e, const std::string &listName) {
 
 // Evaluate argument expressions into a C array (or an oc_list when cs-lists are present).
 void FnGen::genArgsInto(const std::vector<ExprP> &args, const std::string &base, std::string &arr, std::string &cnt,
-                        std::string &listName) {
+                        std::string &listName, bool rangeIx) {
   bool anyCs = false;
   for (auto &a : args)
     if (isCsList(a)) anyCs = true;
@@ -1587,7 +1597,13 @@ void FnGen::genArgsInto(const std::vector<ExprP> &args, const std::string &base,
     std::vector<std::string> ts;
     for (size_t i = 0; i < args.size(); i++) {
       if (!base.empty() && !endStack.empty()) endStack.back().k = (int)i;
-      ts.push_back(gx(args[i]));
+      const ExprP &a = args[i];
+      if (rangeIx && a->k == EK::Range) {
+        std::string lo = gx(a->a), step = a->b ? gx(a->b) : "NULL", hi = gx(a->c), t = tmp();
+        sc(t + " = oc_range_ix(" + lo + ", " + step + ", " + hi + ");");
+        ts.push_back(t);
+      } else
+        ts.push_back(gx(a));
     }
     arr = uniq("a");
     std::string decl = "OV *" + arr + "[" + std::to_string(ts.size()) + "] = {";
@@ -1944,7 +1960,7 @@ std::string FnGen::genIndexValue(const ExprP &e) {
   std::string b = gx(base);
   std::string arr, cnt, ln;
   endStack.push_back({b, 0, (int)e->args.size()});
-  genArgsInto(e->args, b, arr, cnt, ln);
+  genArgsInto(e->args, b, arr, cnt, ln, !sci && e->brk == '(');
   endStack.pop_back();
   std::string t = tmp();
   if (e->brk == '(' && base->k == EK::Id)
@@ -2456,9 +2472,9 @@ void FnGen::genMultiAssign(const StmtP &s) {
     std::string b = gx(r->a);
     std::string arr, cnt, ln;
     endStack.push_back({b, 0, (int)r->args.size()});
-    genArgsInto(r->args, b, arr, cnt, ln);
+    genArgsInto(r->args, b, arr, cnt, ln, !sci);
     endStack.pop_back();
-    sc("if (" + b + "->cls == OC_FUNC) { oc_call(" + b + ", " + cnt + ", " + arr + ", " + ns + ", " + o +
+    sc("if (" + b + "->cls == OC_FUNC) { oc_index_args(" + b + ", " + cnt + ", " + arr + "); oc_call(" + b + ", " + cnt + ", " + arr + ", " + ns + ", " + o +
        "); } else { " + (sci ? "sci_index_multi(" + b + ", " + cnt + ", " + arr + ", " + ns + ", " + o + "); }"
                          : o + "[0] = oc_index(" + b + ", " + cnt + ", " + arr + "); }"));
     if (!ln.empty()) sc("oc_list_free(&" + ln + ");");
@@ -2725,10 +2741,10 @@ void FnGen::genExprStmt(const StmtP &s) {
     std::string b = gx(e->a);
     std::string arr, cnt, ln;
     endStack.push_back({b, 0, (int)e->args.size()});
-    genArgsInto(e->args, b, arr, cnt, ln);
+    genArgsInto(e->args, b, arr, cnt, ln, !sci);
     endStack.pop_back();
     std::string t = tmp();
-    sc("if (" + b + "->cls == OC_FUNC) { OV *o_[1] = {0}; oc_call(" + b + ", " + cnt + ", " + arr + ", 0, o_); " + t +
+    sc("if (" + b + "->cls == OC_FUNC) { OV *o_[1] = {0}; oc_index_args(" + b + ", " + cnt + ", " + arr + "); oc_call(" + b + ", " + cnt + ", " + arr + ", 0, o_); " + t +
        " = o_[0]; } else " + t +
        (e->a->k == EK::Id ? " = oc_index_named(" + b + ", " + cnt + ", " + arr + ", " + cstr(e->a->name) + ");"
                           : " = oc_index(" + b + ", " + cnt + ", " + arr + ");"));
@@ -3137,9 +3153,9 @@ std::string FnGen::genAnon(const ExprP &e) {
     std::string bv = sub.gx(b->a);
     std::string arr, cnt, ln;
     sub.endStack.push_back({bv, 0, (int)b->args.size()});
-    sub.genArgsInto(b->args, bv, arr, cnt, ln);
+    sub.genArgsInto(b->args, bv, arr, cnt, ln, !sci);
     sub.endStack.pop_back();
-    sub.sc("if (" + bv + "->cls == OC_FUNC) oc_call(" + bv + ", " + cnt + ", " + arr + ", nout, out); else out[0] = oc_index_named(" +
+    sub.sc("if (" + bv + "->cls == OC_FUNC) { oc_index_args(" + bv + ", " + cnt + ", " + arr + "); oc_call(" + bv + ", " + cnt + ", " + arr + ", nout, out); } else out[0] = oc_index_named(" +
            bv + ", " + cnt + ", " + arr + ", " + cstr(b->a->name) + ");");
     if (!ln.empty()) sub.sc("oc_list_free(&" + ln + ");");
     passthrough = true;
@@ -3721,7 +3737,10 @@ std::string Gen::run() {
     o << "    for (k_ = 0; k_ < n_; k_++) oc_unref(a_[k_]);\n    free(a_);\n  }\n";
   }
   o << "}\n\n";
-  o << "int main(int argc, char **argv) {\n  oc_init(argc, argv);\n  oc_run_main(octc_entry);\n  return 0;\n}\n";
+  o << "int main(int argc, char **argv) {\n  oc_init(argc, argv);\n";
+  for (auto &d : std::set<std::string>(prog.compiledDirs.begin(), prog.compiledDirs.end()))
+    o << "  oc_compiled_dir(" << cstr(d) << ");\n";
+  o << "  oc_run_main(octc_entry);\n  return 0;\n}\n";
   return o.str();
 }
 
