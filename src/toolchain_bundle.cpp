@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Self-contained reader/extractor for an embedded C11 toolchain payload ("OCTCTC01").
 // Payload storage:
-//   - macOS Mach-O: section (__DATA, __octc_tc) created via -Wl,-sectcreate,__DATA,__octc_tc,<file>
+//   - macOS Mach-O: section (__DATA, __octc_tc) (-Wl,-sectcreate, or .incbin when cross-built)
 //   - Linux ELF / Windows PE (and macOS fallback): payload appended to executable + 40-byte footer:
 //       [0..7]   "OCTCTC01"
 //       [8..15]  uint64_t payloadOffset (LE)
@@ -50,8 +50,10 @@
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
-#include <mach-o/getsect.h>
-#include <mach-o/ldsyms.h>
+#include <mach-o/loader.h>
+// Declared here because Zig's macOS headers have neither <mach-o/getsect.h> nor <mach-o/ldsyms.h>.
+extern "C" uint8_t *getsectiondata(const struct mach_header_64 *, const char *, const char *, unsigned long *);
+extern "C" const struct mach_header_64 _mh_execute_header;
 #endif
 
 namespace fs = std::filesystem;

@@ -1,0 +1,59 @@
+name: mac-check
+
+# Runs the released octc on real Macs. Nothing waits for this: GitHub often has no Mac to give,
+# so the release workflow builds the macOS files on Linux.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "ID of the Release run whose files to check"
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  run:
+    name: octc ${{ matrix.target }}
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: macos-arm64, os: macos-latest }
+          - { target: macos-x64,   os: macos-15-intel }
+    env:
+      RUN: ${{ inputs.run || github.event.workflow_run.id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Fetch the executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN" -n "octc-${{ matrix.target }}" -D dist
+          chmod 755 "dist/octc-${{ matrix.target }}"
+      - name: Verify zero-dependency standalone build (empty PATH)
+        run: |
+          BIN="$PWD/dist/octc-${{ matrix.target }}"
+          otool -L "$BIN"
+          codesign --verify --strict --verbose "$BIN"
+          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" version
+          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" doctor | tee doctor.txt
+          grep -q "embedded C11 backend" doctor.txt
+          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" build examples/hello.m -o /tmp/hello
+          /tmp/hello | tee hello.txt
+          grep -q "det(magic(3)) = -360" hello.txt
+          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" build examples/hello.m --target linux-x64 -o /tmp/hello-linux
+          file /tmp/hello-linux | tee /dev/stderr | grep -q "ELF 64-bit"
+      - name: Conformance test (bundled backend)
+        run: |
+          python3 tests/run_tests.py --octc "dist/octc-${{ matrix.target }}" --cc bundled -k basics
+          python3 tests/run_tests.py --octc "dist/octc-${{ matrix.target }}" --cc bundled -k bughunt_core

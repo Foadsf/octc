@@ -271,7 +271,7 @@ self-contained file. `scripts/build-octc-zig.sh <triple> <out>` cross-compiles `
 Releases (`.github/workflows/release.yml`, on `v*` tags) publish bare, zero-dependency
 monolithic `octc` executables (no archive wrappers, embedded C11 backend) for `linux-x64`,
 `linux-arm64`, `linux-armv7`, `linux-riscv64`, `windows-x64`, `windows-arm64`, `macos-arm64`,
-and `macos-x64`, each verified under an empty `PATH` on real hardware (or QEMU).
+and `macos-x64`. The Linux and Windows files are verified under an empty `PATH` on real hardware (or QEMU) before publishing. The macOS files are cross-built and signed on Linux; `mac-check.yml` runs them on real Macs, and a release does not wait for it.
 
 ## Layout
 
@@ -286,7 +286,7 @@ runtime/gui graphics: object system, renderer, fonts, PNG, Win32/X11/Cocoa backe
 stdlib/     library functions written in Octave; stdlib/scilab: the same in Scilab
 tests/      cases/*.m  expected/*.out  scilab/  run_tests.py  gui/
 examples/   hello.m bench_loops.m
-.github/    workflows/ci.yml  workflows/release.yml
+.github/    workflows/ci.yml  workflows/release.yml  workflows/mac-check.yml
 ```
 
 ## Roadmap

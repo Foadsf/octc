@@ -4,7 +4,7 @@ name: Release
 # OS/architecture:
 #   - octc itself is statically linked against its C/C++ runtime (Alpine musl on
 #     Linux x64/arm64, static cross-GCC on armv7/riscv64, MSVC /MT on Windows,
-#     native Apple Clang + ad-hoc signed Mach-O on macOS)
+#     Zig cross-build + ad-hoc signed Mach-O on macOS)
 #   - Each executable embeds a pruned C11-only Zig toolchain payload directly
 #     inside the binary (appended + footer on ELF/PE; Mach-O __DATA,__octc_tc
 #     section on macOS), so `octc build` works with no external C compiler installed
@@ -217,56 +217,50 @@ jobs:
           name: octc-${{ matrix.target }}
           path: dist/octc-${{ matrix.target }}.exe
 
+  # Cross-built with Zig: GitHub often has no Mac to give, and publishing must not wait for one.
+  # The method is that of https://github.com/Foadsf/floss-macos-gui-mwe; mac-check.yml runs the
+  # result on real Macs, and nothing waits for it.
   build-macos:
     name: octc ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: macos-arm64, os: macos-latest,   arch: arm64,  zig_arch: aarch64 }
-          - { target: macos-x64,   os: macos-15-intel, arch: x86_64, zig_arch: x86_64 }
+          - { target: macos-arm64, arch: arm64,  zig_arch: aarch64 }
+          - { target: macos-x64,   arch: x86_64, zig_arch: x86_64 }
+    env:
+      SIGNER: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+      SIGNER_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
     steps:
       - uses: actions/checkout@v6
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
       - name: Prepare pruned C11 backend payload
         run: |
           URL="https://ziglang.org/download/${ZIG_VERSION}/zig-${{ matrix.zig_arch }}-macos-${ZIG_VERSION}.tar.xz"
-          curl -fSL --retry 5 --retry-delay 3 "$URL" -o /tmp/zig.tar.xz
+          curl -fSL --retry 5 --retry-delay 3 "$URL" -o "$RUNNER_TEMP/zig.tar.xz"
           python3 scripts/bundle-toolchain.py \
-            --zig-archive /tmp/zig.tar.xz \
-            --payload-out "$PWD/payload.bin"
-          rm -f /tmp/zig.tar.xz
-      - name: Build standalone Mach-O executable with embedded section
+            --zig-archive "$RUNNER_TEMP/zig.tar.xz" \
+            --payload-out "$RUNNER_TEMP/payload.bin"
+      - name: Cross-compile Mach-O executable with embedded section
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
-                -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-                -DOCTC_EMBED_TOOLCHAIN_PAYLOAD="$PWD/payload.bin"
-          cmake --build build --parallel
-          mkdir -p dist
-          cp build/octc "dist/octc-${{ matrix.target }}"
-          strip -x "dist/octc-${{ matrix.target }}"
-          codesign --force --sign - "dist/octc-${{ matrix.target }}"
-          rm -f "$PWD/payload.bin"
-      - name: Verify zero-dependency standalone build (empty PATH)
+          sh scripts/build-octc-zig.sh ${{ matrix.zig_arch }}-macos.11.0 \
+            "dist/octc-${{ matrix.target }}" "$RUNNER_TEMP/payload.bin"
+      - name: Sign (ad hoc)
         run: |
-          BIN="$PWD/dist/octc-${{ matrix.target }}"
-          ls -lh "$BIN"
-          otool -L "$BIN"
-          codesign --verify --strict "$BIN"
-          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" version
-          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" doctor | tee doctor.txt
-          grep -q "embedded C11 backend" doctor.txt
-          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" build examples/hello.m -o /tmp/hello
-          /tmp/hello | tee hello.txt
-          grep -q "det(magic(3)) = -360" hello.txt
-          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/nonexistent "$BIN" build examples/hello.m --target linux-x64 -o /tmp/hello-linux
-          file /tmp/hello-linux | tee /dev/stderr | grep -q "ELF 64-bit"
-      - name: Conformance test (bundled backend)
+          curl -fsSL --retry 5 --retry-delay 3 "$SIGNER" -o "$RUNNER_TEMP/rcodesign.tar.gz"
+          echo "$SIGNER_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c
+          tar xf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP" --strip-components 1
+          "$RUNNER_TEMP/rcodesign" sign --binary-identifier io.github.foadsf.octc "dist/octc-${{ matrix.target }}"
+      - name: Check the executable without a Mac
         run: |
           BIN="dist/octc-${{ matrix.target }}"
-          python3 tests/run_tests.py --octc "$BIN" --cc bundled -k basics
-          python3 tests/run_tests.py --octc "$BIN" --cc bundled -k bughunt_core
+          ls -lh "$BIN"
+          file "$BIN"
+          python3 scripts/check-macho.py "$BIN" --arch ${{ matrix.arch }} --payload "$RUNNER_TEMP/payload.bin"
       - uses: actions/upload-artifact@v6
         with:
           name: octc-${{ matrix.target }}
