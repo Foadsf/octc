@@ -362,6 +362,10 @@ static gui_obj *gui_newplot(gui_obj *ax) {
     gui_put(ax, "YDir", oc_str("normal"));
     gui_put(ax, "__tight__", oc_str("off"));
     gui_put(ax, "XGrid", oc_str("off"));
+    gui_put(ax, "XMinorGrid", oc_str("off"));
+    gui_put(ax, "YMinorGrid", oc_str("off"));
+    gui_put(ax, "XMinorTick", oc_str("off"));
+    gui_put(ax, "YMinorTick", oc_str("off"));
     gui_put(ax, "YGrid", oc_str("off"));
     gui_put(ax, "ZGrid", oc_str("off"));
     gui_put(ax, "View", gui_vecv(2, (double[2]){0, 90}));
@@ -653,8 +657,14 @@ static void gui_plot_impl(int nin, OV **in, int nout, OV **out, const char *fnam
     gui_obj *ln = gui_from_handle(hs.v[i]->re[0]);
     gui_set_pairs(ln, nin - prop_start, in + prop_start, fname);
   }
-  if (logx) gui_put(ax, "XScale", oc_str("log"));
-  if (logy) gui_put(ax, "YScale", oc_str("log"));
+  if (logx) {
+    gui_put(ax, "XScale", oc_str("log"));
+    gui_put(ax, "XMinorTick", oc_str("on"));
+  }
+  if (logy) {
+    gui_put(ax, "YScale", oc_str("log"));
+    gui_put(ax, "YMinorTick", oc_str("on"));
+  }
   gui_dirty(ax);
   if (nout > 0) {
     OV *r = oc_alloc(OC_DOUBLE, hs.n, hs.n ? 1 : 0);
@@ -1176,13 +1186,16 @@ OCB(grid) {
   OC_BI_PROLOGUE;
   ax = gui_target_axes(nin, in, &k);
   r = gui_onoff_arg(nin, in, k, gui_on(ax, "XGrid"), "grid");
-  if (r == 2) {
-    gui_put(ax, "XMinorGrid", oc_str("on"));
-    gui_put(ax, "YMinorGrid", oc_str("on"));
-    r = 1;
+  if (r == 2) { /* grid minor: a toggle of its own */
+    r = !gui_on(ax, "XMinorGrid");
+    gui_put(ax, "XMinorGrid", oc_str(r ? "on" : "off"));
+    gui_put(ax, "YMinorGrid", oc_str(r ? "on" : "off"));
+  } else { /* a log axis gets its minor grid with the major one */
+    gui_put(ax, "XGrid", oc_str(r ? "on" : "off"));
+    gui_put(ax, "YGrid", oc_str(r ? "on" : "off"));
+    gui_put(ax, "XMinorGrid", oc_str(r && gui_is(ax, "XScale", "log") ? "on" : "off"));
+    gui_put(ax, "YMinorGrid", oc_str(r && gui_is(ax, "YScale", "log") ? "on" : "off"));
   }
-  gui_put(ax, "XGrid", oc_str(r ? "on" : "off"));
-  gui_put(ax, "YGrid", oc_str(r ? "on" : "off"));
   gui_dirty(ax);
 }
 

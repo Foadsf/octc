@@ -63,7 +63,7 @@ struct gui_obj {
   int waiting;  /* nesting depth of uiwait on this figure */
   int resumed;  /* uiresume was called */
   int closing;  /* CloseRequestFcn is running */
-  int size_pending;
+  int size_pending;  /* the program changed the size: SizeChangedFcn is due when events are next processed */
   gui_obj *focus, *hover, *press, *capture;
   int press_part;     /* control-specific: which part was pressed */
   int focus_visible;  /* focus ring after keyboard navigation */

@@ -515,50 +515,82 @@ static void gui_split_path(const char *full, OV **fname, OV **fpath) {
   *fpath = oc_strn(full, (size_t)(s - full + 1));
 }
 
+/* one line of the filter list for gb_file_dialog: PATTERN and an optional description */
+static void gui_add_filter(char *list, size_t cap, OV *pat, OV *desc) {
+  char *p = oc_to_cstr(pat), *d = desc && desc->cls == OC_CHAR && !oc_isempty(desc) ? oc_to_cstr(desc) : NULL;
+  size_t n = strlen(list), i;
+  for (i = 0; p[i]; i++) if (p[i] == '\t' || p[i] == '\n') p[i] = ' ';
+  for (i = 0; d && d[i]; i++) if (d[i] == '\t' || d[i] == '\n') d[i] = ' ';
+  if (p[0] && n + strlen(p) + (d ? strlen(d) : 0) + 3 < cap)
+    sprintf(list + n, "%s%s%s%s", n ? "\n" : "", p, d ? "\t" : "", d ? d : "");
+  free(p);
+  free(d);
+}
+
+/* [FNAME, FPATH, FLTIDX] = uigetfile (FLT, DIALOG_NAME, DEFAULT_FILE, "MultiSelect", MODE) and uiputfile */
 static void gui_file_impl(int save, int nin, OV **in, int nout, OV **out) {
-  char pattern[256] = "", title[256], initial[1024] = "", chosen[2048];
-  int r, k;
+  static char chosen[65536];
+  char filters[4096] = "", title[256], initial[1024] = "";
+  const char *pattern = filters;
+  int r, k, multi = 0, index = 1, npos = 0;
   gui_hooks_install();
-  if (nin >= 1) {
-    if (in[0]->cls == OC_CHAR) {
-      char *s = oc_to_cstr(in[0]);
-      snprintf(pattern, sizeof pattern, "%s", s);
+  /* the properties follow the positional arguments */
+  for (npos = 0; npos < nin && npos < 3; npos++)
+    if (in[npos]->cls == OC_CHAR) {
+      char *s = oc_to_cstr(in[npos]);
+      int prop = gui_ieq(s, "MultiSelect") || gui_ieq(s, "Position");
       free(s);
-    } else if (in[0]->cls == OC_CELL && oc_numel(in[0]) > 0) {
-      /* {'*.csv;*.txt', 'Data files'; ...}: use the first column of the first row */
-      char *s = oc_to_cstr(in[0]->cell[0]);
-      snprintf(pattern, sizeof pattern, "%s", s);
-      free(s);
+      if (prop) break;
+    }
+  for (k = npos; k + 1 < nin; k += 2) {
+    char *p, *v;
+    if (in[k]->cls != OC_CHAR) oc_error("%s: PROPERTY arguments must be strings", save ? "uiputfile" : "uigetfile");
+    p = oc_to_cstr(in[k]);
+    if (gui_ieq(p, "MultiSelect") && in[k + 1]->cls == OC_CHAR) {
+      v = oc_to_cstr(in[k + 1]);
+      multi = !save && gui_ieq(v, "on");
+      free(v);
+    }
+    free(p);
+  }
+  if (npos >= 1) {
+    if (in[0]->cls == OC_CHAR && !oc_isempty(in[0])) gui_add_filter(filters, sizeof filters, in[0], NULL);
+    else if (in[0]->cls == OC_CELL) { /* {'*.csv;*.txt', 'Data files'; ...} */
+      for (k = 0; k < in[0]->r; k++)
+        if (in[0]->cell[k]->cls == OC_CHAR)
+          gui_add_filter(filters, sizeof filters, in[0]->cell[k], in[0]->c > 1 ? in[0]->cell[k + in[0]->r] : NULL);
     }
   }
   snprintf(title, sizeof title, "%s", save ? "Save File" : "Open File");
-  if (nin >= 2) {
+  if (npos >= 2) {
     char *s = oc_to_cstr(in[1]);
-    snprintf(title, sizeof title, "%s", s);
+    if (s[0]) snprintf(title, sizeof title, "%s", s);
     free(s);
   }
-  if (nin >= 3) {
+  if (npos >= 3) {
     char *s = oc_to_cstr(in[2]);
     snprintf(initial, sizeof initial, "%s", s);
     free(s);
   }
   /* a pattern that is really a file name: "data.csv" */
-  if (pattern[0] && !strchr(pattern, '*') && !initial[0]) {
-    snprintf(initial, sizeof initial, "%s", pattern);
-    {
-      const char *dot = strrchr(pattern, '.');
-      if (dot) snprintf(pattern, sizeof pattern, "*%s", dot);
-    }
+  if (filters[0] && !strpbrk(filters, "*\n\t") && !initial[0]) {
+    const char *dot;
+    snprintf(initial, sizeof initial, "%s", filters);
+    dot = strrchr(initial, '.');
+    if (dot) snprintf(filters, sizeof filters, "*%s", dot);
+    else filters[0] = 0;
   }
   gui_init();
-  r = gui_display == 1 ? gb_file_dialog(save, title, pattern, initial, chosen, sizeof chosen) : -1;
+  r = gui_display == 1 ? gb_file_dialog(save, title, filters, initial, multi, chosen, (int)sizeof chosen, &index) : -1;
   if (r == -1 && gui_display == 1) {
     /* no native chooser: ask for a path in a small dialog */
     const char *btns[2] = {"OK", "Cancel"};
     const char *prompts[1] = {"File name:"};
     const char *defs[1];
     gui_obj *edit[1], *f;
-    defs[0] = initial[0] ? initial : (pattern[0] == '*' && pattern[1] == '.' ? pattern + 1 : "");
+    char ext[64] = "";
+    if (save && pattern[0] == '*' && pattern[1] == '.') snprintf(ext, sizeof ext, "%.*s", (int)strcspn(pattern + 1, ";\t\n"), pattern + 1);
+    defs[0] = initial[0] ? initial : ext;
     f = gui_dlg_build(title, NULL, 2, btns, 1, 1, prompts, defs, 0, NULL, 0, edit, NULL, 1);
     k = gui_dlg_run(f);
     r = 0;
@@ -575,7 +607,27 @@ static void gui_file_impl(int save, int nin, OV **in, int nout, OV **out) {
     }
     r = 0;
   }
-  if (r == 1) {
+  if (r == 1 && strchr(chosen, '\n')) { /* several files of one folder */
+    int n = 1;
+    char *p, *e;
+    OV *names, *fp = NULL;
+    for (p = chosen; *p; p++) n += *p == '\n';
+    names = oc_alloc(OC_CELL, 1, n);
+    for (p = chosen, k = 0; k < n; k++, p = e + 1) {
+      OV *fn, *dir;
+      e = p + strcspn(p, "\n");
+      *e = 0;
+      gui_split_path(p, &fn, &dir);
+      oc_unref(names->cell[k]);
+      names->cell[k] = fn;
+      if (!fp) fp = dir;
+      else oc_unref(dir);
+    }
+    out[0] = names;
+    if (nout > 1) out[1] = fp;
+    else oc_unref(fp);
+    if (nout > 2) out[2] = oc_scalar(index);
+  } else if (r == 1) {
     OV *fn, *fp;
     if (!strchr(chosen, '/') && !strchr(chosen, '\\')) {
       /* relative name: resolve against the current directory */
@@ -598,7 +650,7 @@ static void gui_file_impl(int save, int nin, OV **in, int nout, OV **out) {
     out[0] = fn;
     if (nout > 1) out[1] = fp;
     else oc_unref(fp);
-    if (nout > 2) out[2] = oc_scalar(1);
+    if (nout > 2) out[2] = oc_scalar(index);
   } else {
     out[0] = oc_scalar(0);
     if (nout > 1) out[1] = oc_scalar(0);

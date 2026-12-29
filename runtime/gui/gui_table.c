@@ -440,7 +440,12 @@ static void gui_paint_uitable(gui_obj *t, gcv *cv, gui_obj *fig) {
           break;
         default:
           if (cell.s[0]) {
-            double aw = (g.cw[c] - 10 - (cell.kind == TK_POP ? 14 : 0)) * s;
+            double aw = (g.cw[c] - 10 - (cell.kind == TK_POP ? 14 : 0)) * s, tw;
+            if (cell.kind != TK_POP && (tw = gf_text_width(g.f, fpx, cell.s, -1)) > aw && tw <= g.cw[c] * s) {
+              /* too wide for the margins only: a symbol in a narrow column stays readable */
+              gr_text(cv, g.f, fpx, cell.s, (x0 + x1 - tw) / 2, ym, 0, 1, fg, 0);
+              break;
+            }
             tb_fit(g.f, fpx, cell.s, aw, buf, sizeof buf);
             if (cell.right) gr_text(cv, g.f, fpx, buf, x1 - 5 * s, ym, 2, 1, fg, 0);
             else gr_text(cv, g.f, fpx, buf, x0 + 5 * s, ym, 0, 1, fg, 0);

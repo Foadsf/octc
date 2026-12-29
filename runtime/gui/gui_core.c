@@ -1093,7 +1093,7 @@ static void gui_paper_auto(gui_obj *fig, double *pp) {
 }
 
 static void gui_set(gui_obj *o, const char *name, OV *v) {
-  double rgb[3];
+  double rgb[3], old_px[4] = {0, 0, 0, 0};
   OV *nv = NULL;
   const char *canon = name;
   int idx = gui_find(o, name);
@@ -1152,6 +1152,11 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     return;
   }
 
+  if (o->type == GT_FIGURE && o->win && gui_ends_with(canon, "Position")) {
+    double p[4];
+    gui_vec(o, "Position", p, 4);
+    gui_pos_to_px(o, p, old_px);
+  }
   gui_put(o, canon, nv);
   gui_dirty(o);
 
@@ -1166,6 +1171,12 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     } else if (gui_ieq(canon, "Position") || gui_ieq(canon, "Name") || gui_ieq(canon, "NumberTitle") ||
                gui_ieq(canon, "Resize") || gui_ieq(canon, "OuterPosition") || gui_ieq(canon, "InnerPosition")) {
       if (gui_ieq(canon, "OuterPosition") || gui_ieq(canon, "InnerPosition")) gui_put(o, "Position", oc_ref(nv));
+      if (o->win && gui_ends_with(canon, "Position")) {
+        double p[4], px[4];
+        gui_vec(o, "Position", p, 4);
+        gui_pos_to_px(o, p, px);
+        if (lround(px[2]) != lround(old_px[2]) || lround(px[3]) != lround(old_px[3])) o->size_pending = 1;
+      }
       gui_fig_sync_window(o);
     } else if (gui_ieq(canon, "Pointer") && o->win) {
       gb_set_cursor(o->win, gui_is(o, "Pointer", "watch") ? GB_CURSOR_WAIT
@@ -1344,7 +1355,11 @@ static OV *gui_get_value(gui_obj *o, const char *name) {
       double l[2], t[64], st;
       int n;
       gui_axis_lim(o, k, l);
-      gui_nice_ticks(l[0], l[1], 5, t, &n, &st);
+      if (gui_is(o, k == 2 ? "ZScale" : k ? "YScale" : "XScale", "log") && l[0] > 0) { /* the decades */
+        double e;
+        for (n = 0, e = ceil(log10(l[0]) - 1e-9); e <= log10(l[1]) + 1e-9 && n < 64; e++) t[n++] = pow(10, e);
+      } else
+        gui_nice_ticks(l[0], l[1], 5, t, &n, &st);
       return gui_vecv(n, t);
     }
   }
@@ -1992,6 +2007,7 @@ static void gui_fig_close_request(gui_obj *fig) {
 
 static void gui_fire_resize(gui_obj *fig) {
   int k;
+  fig->size_pending = 0;
   gui_fire(fig, "SizeChangedFcn", NULL);
   if (fig->alive) gui_fire(fig, "ResizeFcn", NULL);
   /* panels with SizeChangedFcn */
@@ -2589,6 +2605,13 @@ static void gui_timers(void) {
     if (f->focus && f->focus->alive && gui_style(f->focus) == US_EDIT) f->dirty = 1; /* caret blink */
     if (f->tip && now - f->tip_at >= 0.7 && now - f->tip_at < 1.3) f->dirty = 1;
   }
+  for (i = 0; i < gui_nall; i++) {
+    gui_obj *f = gui_all[i];
+    if (f->alive && f->type == GT_FIGURE && f->win && f->size_pending) {
+      gui_fire_resize(f);
+      if (f->alive) f->dirty = 1;
+    }
+  }
   if (gui_autoclose_at > 0 && now >= gui_autoclose_at) {
     gui_autoclose_at = -1;
     for (i = gui_nall - 1; i >= 0; i--)
@@ -2665,6 +2688,9 @@ static void gui_hooks_install(void) {
   oc_hook_pause = gui_pause_hook;
 #endif
   oc_hook_delete_handles = gui_delete_hook;
+#ifdef _WIN32
+  oc_hook_serve = gb_serve;
+#endif
 }
 
 /* ================================================================== helpers for builtins */

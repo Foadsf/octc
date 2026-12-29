@@ -47,4 +47,20 @@ for k = 1:3
   delete(fn);
 end
 close(f);
+% a hidden axes shows its title but not its axis labels
+f = figure('Visible', 'off', 'Position', [100 100 400 300], 'Color', 'w');
+a = axes('Position', [0.3 0.3 0.4 0.4], 'Visible', 'off');
+line([0 1], [0 1], 'Parent', a);
+xlabel(a, 'xxxx'); ylabel(a, 'yyyy');
+print(f, fn, '-dpng', '-r100');
+A = min(imread(fn), [], 3);
+below = A(ceil(0.72 * rows(A)):end, :); beside = A(:, 1:floor(0.28 * columns(A)));
+assert(all(below(:) == 255) && all(beside(:) == 255) && any(A(:) < 255));
+title(a, 'tttt');
+print(f, fn, '-dpng', '-r100');
+A = min(imread(fn), [], 3);
+above = A(1:floor(0.28 * rows(A)), :);
+assert(any(above(:) < 128));
+delete(fn);
+close(f);
 disp('PASS: gui_print');

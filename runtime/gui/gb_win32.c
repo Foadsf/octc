@@ -381,7 +381,12 @@ static int gb_init(void) {
   wc.lpfnWndProc = gbw_proc;
   wc.hInstance = GetModuleHandleW(NULL);
   wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
-  wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+  /* the program's own icon (octc --icon), else the standard one */
+  wc.hIcon = LoadIconW(wc.hInstance, (LPCWSTR)(ULONG_PTR)1);
+  if (wc.hIcon)
+    wc.hIconSm = (HICON)LoadImageW(wc.hInstance, (LPCWSTR)(ULONG_PTR)1, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                   GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+  else wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
   wc.lpszClassName = gbw_class;
   if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return gbw_state = 0;
   if (!GetDesktopWindow()) return gbw_state = 0;
@@ -573,12 +578,26 @@ static int gb_poll(double timeout_s) {
   return gbw_nevents - before;
 }
 
-static int gb_file_dialog(int save, const char *title, const char *pattern, const char *initial, char *out, int outlen) {
+/* oc_hook_serve: the program is busy (it waits for a command it started). Without this its windows stay
+   blank when uncovered, and a program that sends them a message, a screen capture for one, waits too. */
+static void gb_serve(int ms) {
+  MSG m;
+  if (gbw_state != 1) {
+    Sleep((DWORD)ms);
+    return;
+  }
+  MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)ms, QS_SENDMESSAGE | QS_PAINT, 0);
+  while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE | PM_QS_SENDMESSAGE | PM_QS_PAINT)) DispatchMessageW(&m);
+}
+
+static int gb_file_dialog(int save, const char *title, const char *filters, const char *initial, int multi, char *out,
+                          int outlen, int *index) {
   typedef BOOL(WINAPI * ofnfn)(OPENFILENAMEW *);
   static HMODULE dll;
   ofnfn fn;
   OPENFILENAMEW ofn;
-  wchar_t file[1024], wtitle[256], filter[512], dir[1024];
+  static wchar_t file[32768], filter[8192]; /* many names fit with multi */
+  wchar_t wtitle[256], dir[1024];
   int k = 0;
   if (gbw_state != 1) return -1;
   if (!dll) dll = LoadLibraryW(L"comdlg32.dll");
@@ -597,24 +616,36 @@ static int gb_file_dialog(int save, const char *title, const char *pattern, cons
       *slash = 0;
       wcsncpy(dir, tmp, 1023);
       dir[1023] = 0;
-      wcsncpy(file, slash + 1, 1023);
+      wcscpy(file, slash + 1);
     } else
-      wcsncpy(file, tmp, 1023);
-    file[1023] = 0;
+      wcscpy(file, tmp);
   }
   gbw_utf8_to_w(title ? title : "", wtitle, 256);
-  /* "*.csv;*.txt" -> "*.csv;*.txt\0*.csv;*.txt\0All files (*.*)\0*.*\0\0" */
-  if (pattern && pattern[0] && strcmp(pattern, "*") && strcmp(pattern, "*.*")) {
-    wchar_t wp[200];
-    size_t l;
-    gbw_utf8_to_w(pattern, wp, 200);
-    l = wcslen(wp);
-    memcpy(filter + k, wp, l * sizeof(wchar_t));
-    k += (int)l;
-    filter[k++] = 0;
-    memcpy(filter + k, wp, l * sizeof(wchar_t));
-    k += (int)l;
-    filter[k++] = 0;
+  /* "*.csv<TAB>Tables" -> "Tables\0*.csv\0All files (*.*)\0*.*\0\0" */
+  ofn.lpstrDefExt = NULL;
+  while (filters && *filters) {
+    size_t n = strcspn(filters, "\n"), t = strcspn(filters, "\t\n");
+    char row[1024];
+    wchar_t wr[1024];
+    snprintf(row, sizeof row, "%.*s", (int)n, filters);
+    if (t < sizeof row) row[t] = 0;
+    if (k + 2100 < (int)(sizeof filter / sizeof *filter)) {
+      gbw_utf8_to_w(t + 1 < n && t + 1 < sizeof row ? row + t + 1 : row, wr, 1024);
+      wcscpy(filter + k, wr);
+      k += (int)wcslen(wr) + 1;
+      gbw_utf8_to_w(row, wr, 1024);
+      wcscpy(filter + k, wr);
+      k += (int)wcslen(wr) + 1;
+      if (save && !ofn.lpstrDefExt && row[0] == '*' && row[1] == '.') {
+        static wchar_t ext[32];
+        row[strcspn(row, ";")] = 0;
+        if (!strchr(row + 2, '*')) {
+          gbw_utf8_to_w(row + 2, ext, 32);
+          ofn.lpstrDefExt = ext;
+        }
+      }
+    }
+    filters += n + (filters[n] == '\n');
   }
   {
     static const wchar_t all[] = L"All files (*.*)";
@@ -630,20 +661,35 @@ static int gb_file_dialog(int save, const char *title, const char *pattern, cons
   ofn.lpstrFilter = filter;
   ofn.nFilterIndex = 1;
   ofn.lpstrFile = file;
-  ofn.nMaxFile = 1024;
+  ofn.nMaxFile = (DWORD)(sizeof file / sizeof *file);
   ofn.lpstrInitialDir = dir[0] ? dir : NULL;
   ofn.lpstrTitle = wtitle[0] ? wtitle : NULL;
   ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-  if (save && pattern && pattern[0] == '*' && pattern[1] == '.') {
-    static wchar_t ext[32];
-    gbw_utf8_to_w(pattern + 2, ext, 32);
-    {
-      wchar_t *semi = wcschr(ext, L';');
-      if (semi) *semi = 0;
-    }
-    ofn.lpstrDefExt = ext;
+  if (multi && !save) ofn.Flags |= OFN_ALLOWMULTISELECT;
+  if (!fn(&ofn)) {
+    typedef DWORD(WINAPI * errfn)(void);
+    errfn err = (errfn)(void (*)(void))GetProcAddress(dll, "CommDlgExtendedError");
+    DWORD e = err ? err() : 0;
+    if (e && getenv("OCTC_GUI_DEBUG")) fprintf(stderr, "[octc-gui] file dialog: error 0x%lx\n", (unsigned long)e);
+    return e ? -1 : 0; /* an error is not the user's "Cancel" */
   }
-  if (!fn(&ofn)) return 0;
+  if (index) *index = (int)ofn.nFilterIndex;
+  if (multi && !save && ofn.nFileOffset > 0 && file[ofn.nFileOffset - 1] == 0) { /* folder, then the names */
+    const wchar_t *p = file + ofn.nFileOffset;
+    size_t dl = wcslen(file);
+    out[0] = 0;
+    for (; *p; p += wcslen(p) + 1) {
+      wchar_t full[2048];
+      char u[4096];
+      size_t used = strlen(out);
+      if (dl + wcslen(p) + 2 > 2048) continue;
+      swprintf(full, 2048, L"%ls%ls%ls", file, dl && file[dl - 1] == L'\\' ? L"" : L"\\", p);
+      gbw_w_to_utf8(full, u, sizeof u);
+      if (used + strlen(u) + 2 > (size_t)outlen) break;
+      sprintf(out + used, "%s%s", used ? "\n" : "", u);
+    }
+    return 1;
+  }
   gbw_w_to_utf8(file, out, outlen);
   return 1;
 }
