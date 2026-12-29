@@ -3737,7 +3737,16 @@ std::string Gen::run() {
     o << "    for (k_ = 0; k_ < n_; k_++) oc_unref(a_[k_]);\n    free(a_);\n  }\n";
   }
   o << "}\n\n";
+  for (size_t i = 0; i < prog.dataFiles.size(); i++) {
+    const std::string &d = prog.dataFiles[i].second;
+    o << "static const unsigned char octc_file_" << i << "[] = {";
+    for (size_t k = 0; k < d.size(); k++) o << (k % 32 ? "" : "\n") << (int)(unsigned char)d[k] << ",";
+    o << "0};\n";
+  }
   o << "int main(int argc, char **argv) {\n  oc_init(argc, argv);\n";
+  for (size_t i = 0; i < prog.dataFiles.size(); i++)
+    o << "  oc_add_file(" << cstr(prog.dataFiles[i].first) << ", octc_file_" << i << ", " << prog.dataFiles[i].second.size()
+      << "u);\n";
   for (auto &d : std::set<std::string>(prog.compiledDirs.begin(), prog.compiledDirs.end()))
     o << "  oc_compiled_dir(" << cstr(d) << ");\n";
   o << "  oc_run_main(octc_entry);\n  return 0;\n}\n";

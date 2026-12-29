@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(octc VERSION 0.12.0 LANGUAGES CXX)
+project(octc VERSION 0.13.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,7 +49,7 @@ add_custom_command(
   DEPENDS ${SCISTD_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_stdlib.cmake
   COMMENT "Embedding the octc .sci library")
 
-add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/scilab.cpp src/codegen.cpp src/toolchain_bundle.cpp ${EMBED_INC} ${STD_INC} ${SCISTD_INC})
+add_executable(octc src/main.cpp src/lexer.cpp src/parser.cpp src/scilab.cpp src/codegen.cpp src/toolchain_bundle.cpp src/pe_resources.cpp ${EMBED_INC} ${STD_INC} ${SCISTD_INC})
 target_include_directories(octc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen src)
 if(WIN32)
   target_compile_definitions(octc PRIVATE _CRT_SECURE_NO_WARNINGS)

@@ -1,0 +1,19 @@
+cell 1x2: [a/b] [a/c]
+cell 2x1: [a/b] [a/c]
+cell 1x2: [a/b/d] [a/c/d]
+cell 1x2: [a/c/d] [b/c/e]
+cell 1x1: [a/b]
+cell 1x2: [a/b] [a/c]
+cell 1x2: [a/b] [a/c]
+cell 1x2: [a/b] [a/]
+cell 1x2: [a/b/c] [a/c]
+cell 1x2: [a] [b]
+cell 0x0:
+cell 2x2: [a/b] [a/d] [a/c] [a/e]
+char [x/y/]
+char [a/b/c]
+char [x]
+char []
+fullfile: cell string input must be scalar or of the same size
+fullfile: input must either be strings or cell strings
+fullfile: input must either be strings or cell strings

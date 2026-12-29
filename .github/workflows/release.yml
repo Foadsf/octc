@@ -104,7 +104,7 @@ jobs:
             -DTABLE_NAME=kOctcSciStdlib -DPREFIX=kSci_ -P "$PWD/cmake/embed_stdlib.cmake"
           ${{ matrix.cxx }} -std=c++17 -O2 -s -static \
             -I build-cross/gen -I src \
-            src/main.cpp src/lexer.cpp src/parser.cpp src/scilab.cpp src/codegen.cpp src/toolchain_bundle.cpp \
+            src/main.cpp src/lexer.cpp src/parser.cpp src/scilab.cpp src/codegen.cpp src/toolchain_bundle.cpp src/pe_resources.cpp \
             -o dist/octc-bare
           file dist/octc-bare | tee /dev/stderr | grep -q "statically linked"
       - name: Embed pruned C11 backend

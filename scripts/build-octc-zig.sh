@@ -39,6 +39,6 @@ fi
 # shellcheck disable=SC2086
 zig c++ -target "$TARGET" -mcpu=baseline -std=c++17 -O2 -s $EXTRA \
   -I "$GEN" -I "$ROOT/src" \
-  "$ROOT/src/main.cpp" "$ROOT/src/lexer.cpp" "$ROOT/src/parser.cpp" "$ROOT/src/scilab.cpp" "$ROOT/src/codegen.cpp" "$ROOT/src/toolchain_bundle.cpp" "$@" \
+  "$ROOT/src/main.cpp" "$ROOT/src/lexer.cpp" "$ROOT/src/parser.cpp" "$ROOT/src/scilab.cpp" "$ROOT/src/codegen.cpp" "$ROOT/src/toolchain_bundle.cpp" "$ROOT/src/pe_resources.cpp" "$@" \
   -o "$OUT"
 echo "built $OUT for $TARGET"
