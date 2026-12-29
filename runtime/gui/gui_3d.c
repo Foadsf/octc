@@ -22,6 +22,7 @@ typedef struct {
   double bx0, bx1, by0, by1; /* bounding box of the projected plot box (unit scale) */
   double uni;                /* >0: uniform scale (device px per box unit), 0: stretch to fill */
   double s;
+  double vz, vsx, vsy;       /* magnification about the middle of the target rectangle, shift in device px */
 } g3;
 
 #define G3_PI 3.14159265358979323846
@@ -75,6 +76,11 @@ static void g3_boxproj(const g3 *g, const double *b, double *px, double *py, dou
     *px = g->rx0 + (sx - g->bx0) / (g->bx1 - g->bx0) * (g->rx1 - g->rx0);
     *py = g->ry1 - (sy - g->by0) / (g->by1 - g->by0) * (g->ry1 - g->ry0);
   }
+  if (g->vz > 0) {
+    double cx = (g->rx0 + g->rx1) / 2, cy = (g->ry0 + g->ry1) / 2;
+    *px = cx + (*px - cx) * g->vz + g->vsx;
+    *py = cy + (*py - cy) * g->vz + g->vsy;
+  }
   *dp = -sz;
 }
 
@@ -123,6 +129,9 @@ static void g3_init(g3 *g, gui_obj *ax, int mode3d, double s, double rx0, double
   gui_view_get(ax, &g->az, &g->el);
   g3_basis(g->az, g->el, g->r, g->u, g->d);
   if (!mode3d) return;
+  g->vz = ax->vz;
+  g->vsx = ax->vpx * ax->lw * s;
+  g->vsy = ax->vpy * ax->lh * s;
   /* plot box proportions */
   if (gui_is(ax, "DataAspectRatioMode", "manual")) {
     double da[3] = {1, 1, 1}, m = 0;
@@ -1142,6 +1151,7 @@ static void gui_paint_axes3d(gui_obj *ax, gcv *cv) {
   g3 g;
   gui_obj *lbl;
   double inset = 0.02;
+  int vsave[4];
   double ix0, iy0, ix1, iy1;
   uint32_t cax, cay, caz, cgrid;
   double cen[3] = {0, 0, 0};
@@ -1171,6 +1181,7 @@ static void gui_paint_axes3d(gui_obj *ax, gcv *cv) {
     double bgc[3];
     if (gui_color(ax, "Color", bgc)) gr_fill_rect(cv, x0, y0, x1, y1, gr_rgb(bgc, 1));
   }
+  if (ax->vz > 0) gr_clip_push(cv, x0 - 24 * s, y0 - 24 * s, x1 + 24 * s, y1 + 24 * s, vsave);
   for (k = 0; k < 3; k++) {
     nt[k] = g3_ticks(ax, &g, k, tk[k], &step[k]);
     near_[k] = g.d[k] > 0 ? 1 : 0; /* box side nearest to the viewer */
@@ -1458,6 +1469,7 @@ static void gui_paint_axes3d(gui_obj *ax, gcv *cv) {
     }
   }
 labels3:
+  if (ax->vz > 0) gr_clip_pop(cv, vsave);
   g3_cur_valid = 0;
   {
     double tfpx = fpx * gui_num(ax, "TitleFontSizeMultiplier", 1.1);

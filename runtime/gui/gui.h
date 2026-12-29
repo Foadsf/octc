@@ -65,6 +65,11 @@ struct gui_obj {
   int closing;  /* CloseRequestFcn is running */
   int size_pending;  /* the program changed the size: SizeChangedFcn is due when events are next processed */
   gui_obj *focus, *hover, *press, *capture;
+  int tb_hot;         /* toolbar button under the pointer, from 1 */
+  gui_obj *td_ax;     /* axes a mouse tool is dragging in, the tool, where and with what it began */
+  int td_mode, td_band;
+  double td_x, td_y, td_st[9];
+  uint32_t *td_base;  /* the frame without the zoom rectangle */
   int press_part;     /* control-specific: which part was pressed */
   int focus_visible;  /* focus ring after keyboard navigation */
   gui_obj *popup;     /* open popupmenu dropdown */
@@ -101,6 +106,9 @@ struct gui_obj {
   int color_index;
   double cache_xl[2], cache_yl[2]; /* limits used by the last render (for CurrentPoint) */
   double cache_zl[2];
+  double vz, vpx, vpy;                     /* 3-D: magnification (0 = 1) and shift in parts of the axes, by zoom and pan */
+  double home_st[9], tool_st[9];           /* what "Reset view" restores; the state the tools left (gui_tool_state) */
+  int home_set, home_auto;
   double prx, pry, prw, prh;       /* last rendered plot box (logical px, figure top-left) */
 
   /* layout cache: last computed rect in logical px relative to the figure's top-left */

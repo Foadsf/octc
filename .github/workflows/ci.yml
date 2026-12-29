@@ -70,7 +70,7 @@ jobs:
             echo "::endgroup::"
           done
           # every self-checking GUI test (each prints "PASS: <name>")
-          for t in gui_3d gui_contour gui_log_axes gui_print gui_table gui_table_events scilab_plot scilab_controls; do
+          for t in gui_3d gui_contour gui_log_axes gui_print gui_table gui_table_events gui_tools scilab_plot scilab_controls; do
             echo "::group::$t"
             src="tests/gui/$t.m"; [ -f "$src" ] || src="tests/gui/$t.sce"
             "$OCTC" build "$src" -o "$t" --cc zig

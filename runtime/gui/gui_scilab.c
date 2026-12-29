@@ -1918,6 +1918,7 @@ static gui_obj *sci_new_figure(double id) {
   gui_put(f, "Color", gui_rgbv(1, 1, 1));
   gui_put(f, "NumberTitle", oc_str("off"));
   gui_put(f, "InvertHardcopy", oc_str("off"));
+  gui_put(f, "ToolBar", oc_str("none"));
   if (sci_deffig) { /* gdf() */
     static const char *const cp[] = {"__s_cmap", "__s_background", "__s_figure_name", "__s_layout", "Color", "Colormap", "Position", NULL};
     int k;

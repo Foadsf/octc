@@ -184,6 +184,9 @@ system and draws everything itself.
   `ButtonDownFcn`, `KeyPressFcn`, `WindowButton{Down,Motion,Up}Fcn`, `SizeChangedFcn`,
   `CloseRequestFcn`, `DeleteFcn`; `uiwait`/`uiresume`, `waitfor`, `drawnow`, `pause`. A
   program whose figures are still open when the script ends keeps serving them, as Octave does.
+* **Mouse tools:** the figure toolbar (`ToolBar`, `MenuBar` as in Octave) has pan, rotate, zoom in and out,
+  reset view, axes and grid; `zoom`, `pan` and `rotate3d` switch the same tools. Double-click resets, the
+  wheel zooms, and with a zoom tool the right button does the opposite.
 * **Dialogs:** `msgbox`, `errordlg`, `warndlg`, `helpdlg`, `questdlg`, `inputdlg`, `listdlg`;
   `uigetfile`/`uiputfile`/`uigetdir` use the native file dialog (Windows common dialog,
   `NSOpenPanel` on macOS, zenity or kdialog on Linux) and fall back to a built-in one;
