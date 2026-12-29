@@ -102,10 +102,14 @@ static int gb_poll(double timeout_s);                /* process pending input; w
                                                        seconds for the first event (0 = don't wait,
                                                        < 0 = wait indefinitely). Dispatches every
                                                        event via gui_on_event. Returns number handled. */
-static int gb_file_dialog(int save, const char *title, const char *pattern, const char *initial,
-                          char *out, int outlen);   /* native file chooser. pattern like "*.csv" (may be
-                                                       "" or ';'-separated). initial = suggested file
-                                                       name or path. Writes the chosen FULL path to out.
+static int gb_file_dialog(int save, const char *title, const char *filters, const char *initial, int multi,
+                          char *out, int outlen, int *index);
+                                                    /* native file chooser. filters: one line for each,
+                                                       "*.csv;*.txt<TAB>description" (may be ""); "all files"
+                                                       is added. initial = suggested file name or path.
+                                                       Writes the chosen FULL path to out, with multi (open
+                                                       only) one path per line. *index: the filter in use
+                                                       (from 1), where the platform tells.
                                                        1 = chosen, 0 = cancelled, -1 = no native dialog
                                                        available (core then shows its own). */
 static void gb_beep(void);

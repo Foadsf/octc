@@ -653,6 +653,7 @@ static gui_obj *sci_new_axes(gui_obj *f, int isdefault) {
   gui_put(a, "FontUnits", oc_str("pixels"));
   gui_put(a, "FontSize", oc_scalar(sci_fontpx(1.5)));
   gui_put(a, "TitleFontWeight", oc_str("normal"));
+  gui_put(a, "__labels__", oc_str("on"));
   for (i = 0; i < 4; i++) {
     static const char *const lb[] = {"Title", "XLabel", "YLabel", "ZLabel"};
     gui_obj *l = sci_hobj(gui_get(a, lb[i]), 0);
@@ -1917,6 +1918,7 @@ static gui_obj *sci_new_figure(double id) {
   gui_put(f, "Color", gui_rgbv(1, 1, 1));
   gui_put(f, "NumberTitle", oc_str("off"));
   gui_put(f, "InvertHardcopy", oc_str("off"));
+  gui_put(f, "ToolBar", oc_str("none"));
   if (sci_deffig) { /* gdf() */
     static const char *const cp[] = {"__s_cmap", "__s_background", "__s_figure_name", "__s_layout", "Color", "Colormap", "Position", NULL};
     int k;

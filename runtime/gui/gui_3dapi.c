@@ -565,19 +565,7 @@ OCB(pbaspect) {
   }
 }
 
-/* interactive-mode toggles have no effect on a static render: accepted and ignored */
-OCB(rotate3d) {
-  OC_BI_PROLOGUE;
-  if (nout > 0) out[0] = oc_empty();
-}
-OCB(zoom) {
-  OC_BI_PROLOGUE;
-  if (nout > 0) out[0] = oc_empty();
-}
-OCB(pan) {
-  OC_BI_PROLOGUE;
-  if (nout > 0) out[0] = oc_empty();
-}
+/* accepted and ignored (rotate3d, zoom and pan are in gui_tools.c) */
 OCB(datacursormode) {
   OC_BI_PROLOGUE;
   if (nout > 0) out[0] = oc_empty();

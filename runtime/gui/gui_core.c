@@ -29,6 +29,11 @@ static double gui_autoclose_at;    /* OCTC_GUI_AUTOCLOSE support */
 static void gui_defaults(gui_obj *o);
 static void gui_init(void);
 static void gui_paint_now(gui_obj *fig);
+static int gui_toolbar_wanted(gui_obj *fig); /* gui_tools.c */
+static int gui_toolbar_h(gui_obj *fig);
+static void gui_paint_toolbar(gui_obj *fig);
+static void gui_tool_band(gui_obj *fig);
+static int gui_tool_event(gui_obj *fig, const gb_event *e);
 
 /* set by the Scilab layer (gui_scilab.c): string callbacks */
 static void (*gui_cb_hook)(gui_obj *src, OV *cb, const char *prop);
@@ -205,6 +210,8 @@ static void gui_delete(gui_obj *o) {
   if (o->type == GT_FIGURE) {
     if (o->win) gb_destroy(o->win);
     o->win = NULL;
+    free(o->td_base);
+    o->td_base = NULL;
     free(o->fb);
     o->fb = NULL;
     /* new current figure: most recently created remaining one */
@@ -807,7 +814,7 @@ static const char *const gui_def_root[] = {
 
 static const char *const gui_def_figure[] = {
     "Name", "s:", "NumberTitle", "s:on", "Color", "v:0.94 0.94 0.94", "Units", "s:pixels", "Position",
-    "v:300 200 560 420", "Resize", "s:on", "MenuBar", "s:figure", "ToolBar", "s:auto", "WindowStyle", "s:normal",
+    "v:300 200 560 420", "Resize", "s:on", "MenuBar", "s:figure", "ToolBar", "s:auto", "__mouse_mode__", "s:none", "WindowStyle", "s:normal",
     "CloseRequestFcn", "s:closereq", "SizeChangedFcn", "e:", "ResizeFcn", "e:", "KeyPressFcn", "e:", "KeyReleaseFcn",
     "e:", "WindowButtonDownFcn", "e:", "WindowButtonUpFcn", "e:", "WindowButtonMotionFcn", "e:",
     "WindowScrollWheelFcn", "e:", "WindowKeyPressFcn", "e:", "WindowKeyReleaseFcn", "e:", "CurrentAxes", "e:",
@@ -1007,7 +1014,8 @@ static void gui_fig_sync_window(gui_obj *fig) {
   if (!fig->win) return;
   gui_vec(fig, "Position", p, 4);
   gui_pos_to_px(fig, p, px);
-  gb_set_geometry(fig->win, (int)lround(px[0]), (int)lround(px[1]), (int)lround(px[2]), (int)lround(px[3]));
+  gb_set_geometry(fig->win, (int)lround(px[0]), (int)lround(px[1]), (int)lround(px[2]),
+                  (int)lround(px[3]) + gui_toolbar_h(fig));
   gui_fig_title(fig, t, sizeof t);
   gb_set_title(fig->win, t);
   gb_set_resizable(fig->win, gui_on(fig, "Resize"), 120, 80);
@@ -1021,8 +1029,8 @@ static void gui_fig_ensure_window(gui_obj *fig) {
   gui_vec(fig, "Position", p, 4);
   gui_pos_to_px(fig, p, px);
   gui_fig_title(fig, t, sizeof t);
-  fig->win = gb_create(fig, t, (int)lround(px[0]), (int)lround(px[1]), (int)lround(px[2]), (int)lround(px[3]),
-                       gui_on(fig, "Resize"), 120, 80);
+  fig->win = gb_create(fig, t, (int)lround(px[0]), (int)lround(px[1]), (int)lround(px[2]),
+                       (int)lround(px[3]) + gui_toolbar_wanted(fig), gui_on(fig, "Resize"), 120, 80);
   if (getenv("OCTC_GUI_DEBUG"))
     fprintf(stderr, "[octc-gui] native window for figure %g: %s\n", fig->h, fig->win ? "created" : "FAILED");
   if (fig->win) {
@@ -1093,7 +1101,7 @@ static void gui_paper_auto(gui_obj *fig, double *pp) {
 }
 
 static void gui_set(gui_obj *o, const char *name, OV *v) {
-  double rgb[3];
+  double rgb[3], old_px[4] = {0, 0, 0, 0};
   OV *nv = NULL;
   const char *canon = name;
   int idx = gui_find(o, name);
@@ -1152,6 +1160,11 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     return;
   }
 
+  if (o->type == GT_FIGURE && o->win && gui_ends_with(canon, "Position")) {
+    double p[4];
+    gui_vec(o, "Position", p, 4);
+    gui_pos_to_px(o, p, old_px);
+  }
   gui_put(o, canon, nv);
   gui_dirty(o);
 
@@ -1166,6 +1179,14 @@ static void gui_set(gui_obj *o, const char *name, OV *v) {
     } else if (gui_ieq(canon, "Position") || gui_ieq(canon, "Name") || gui_ieq(canon, "NumberTitle") ||
                gui_ieq(canon, "Resize") || gui_ieq(canon, "OuterPosition") || gui_ieq(canon, "InnerPosition")) {
       if (gui_ieq(canon, "OuterPosition") || gui_ieq(canon, "InnerPosition")) gui_put(o, "Position", oc_ref(nv));
+      if (o->win && gui_ends_with(canon, "Position")) {
+        double p[4], px[4];
+        gui_vec(o, "Position", p, 4);
+        gui_pos_to_px(o, p, px);
+        if (lround(px[2]) != lround(old_px[2]) || lround(px[3]) != lround(old_px[3])) o->size_pending = 1;
+      }
+      gui_fig_sync_window(o);
+    } else if (gui_ieq(canon, "ToolBar") || gui_ieq(canon, "MenuBar")) {
       gui_fig_sync_window(o);
     } else if (gui_ieq(canon, "Pointer") && o->win) {
       gb_set_cursor(o->win, gui_is(o, "Pointer", "watch") ? GB_CURSOR_WAIT
@@ -1344,7 +1365,11 @@ static OV *gui_get_value(gui_obj *o, const char *name) {
       double l[2], t[64], st;
       int n;
       gui_axis_lim(o, k, l);
-      gui_nice_ticks(l[0], l[1], 5, t, &n, &st);
+      if (gui_is(o, k == 2 ? "ZScale" : k ? "YScale" : "XScale", "log") && l[0] > 0) { /* the decades */
+        double e;
+        for (n = 0, e = ceil(log10(l[0]) - 1e-9); e <= log10(l[1]) + 1e-9 && n < 64; e++) t[n++] = pow(10, e);
+      } else
+        gui_nice_ticks(l[0], l[1], 5, t, &n, &st);
       return gui_vecv(n, t);
     }
   }
@@ -1542,7 +1567,7 @@ static void gui_run_queue(void) {}
 
 static void gui_paint_now(gui_obj *fig) {
   double w, h, s;
-  int pw, ph;
+  int pw, ph, top;
   gcv cv;
   if (!fig->win) return;
   s = gb_scale(fig->win);
@@ -1550,25 +1575,30 @@ static void gui_paint_now(gui_obj *fig) {
   fig->scale = s;
   gui_fig_size(fig, &w, &h);
   pw = (int)lround(w * s);
-  ph = (int)lround(h * s);
+  top = (int)lround(gui_toolbar_h(fig) * s);
+  ph = (int)lround((h + gui_toolbar_h(fig)) * s);
   if (pw < 1) pw = 1;
-  if (ph < 1) ph = 1;
+  if (ph <= top) ph = top + 1;
   if (pw != fig->fbw || ph != fig->fbh || !fig->fb) {
     free(fig->fb);
     fig->fb = (uint32_t *)oc_malloc(sizeof(uint32_t) * (size_t)pw * (size_t)ph);
     fig->fbw = pw;
     fig->fbh = ph;
   }
-  cv.p = fig->fb;
+  cv.p = fig->fb + (size_t)top * (size_t)pw;
   cv.w = pw;
-  cv.h = ph;
+  cv.h = ph - top;
   cv.cx0 = 0;
   cv.cy0 = 0;
   cv.cx1 = pw;
-  cv.cy1 = ph;
+  cv.cy1 = ph - top;
   cv.s = s;
   gui_render_figure(fig, &cv);
-  gb_present(fig->win, fig->fb, pw, ph);
+  gui_paint_toolbar(fig);
+  free(fig->td_base); /* a zoom rectangle goes over the new frame */
+  fig->td_base = NULL;
+  if (fig->td_band) gui_tool_band(fig);
+  else gb_present(fig->win, fig->fb, pw, ph);
   fig->dirty = 0;
 }
 
@@ -1992,6 +2022,7 @@ static void gui_fig_close_request(gui_obj *fig) {
 
 static void gui_fire_resize(gui_obj *fig) {
   int k;
+  fig->size_pending = 0;
   gui_fire(fig, "SizeChangedFcn", NULL);
   if (fig->alive) gui_fire(fig, "ResizeFcn", NULL);
   /* panels with SizeChangedFcn */
@@ -2070,9 +2101,15 @@ static void gui_list_click(gui_obj *o, const gb_event *e) {
   gui_dirty(o);
 }
 
-static void gui_on_event(void *user, const gb_event *e) {
+static void gui_on_event(void *user, const gb_event *e0) {
   gui_obj *fig = (gui_obj *)user;
+  gb_event ev = *e0, *e = &ev;
   if (!fig || !fig->alive) return;
+  /* the core works in figure coordinates; the toolbar is above them */
+  if (e->type == GB_EV_RESIZE) e->h -= gui_toolbar_h(fig);
+  else if (e->type == GB_EV_MOUSE_DOWN || e->type == GB_EV_MOUSE_UP || e->type == GB_EV_MOUSE_MOVE || e->type == GB_EV_WHEEL)
+    e->y -= gui_toolbar_h(fig);
+  if (gui_tool_event(fig, e)) return;
   switch (e->type) {
   case GB_EV_EXPOSE:
     if (fig->fb && !fig->dirty) gb_present(fig->win, fig->fb, fig->fbw, fig->fbh);
@@ -2589,6 +2626,13 @@ static void gui_timers(void) {
     if (f->focus && f->focus->alive && gui_style(f->focus) == US_EDIT) f->dirty = 1; /* caret blink */
     if (f->tip && now - f->tip_at >= 0.7 && now - f->tip_at < 1.3) f->dirty = 1;
   }
+  for (i = 0; i < gui_nall; i++) {
+    gui_obj *f = gui_all[i];
+    if (f->alive && f->type == GT_FIGURE && f->win && f->size_pending) {
+      gui_fire_resize(f);
+      if (f->alive) f->dirty = 1;
+    }
+  }
   if (gui_autoclose_at > 0 && now >= gui_autoclose_at) {
     gui_autoclose_at = -1;
     for (i = gui_nall - 1; i >= 0; i--)
@@ -2665,6 +2709,9 @@ static void gui_hooks_install(void) {
   oc_hook_pause = gui_pause_hook;
 #endif
   oc_hook_delete_handles = gui_delete_hook;
+#ifdef _WIN32
+  oc_hook_serve = gb_serve;
+#endif
 }
 
 /* ================================================================== helpers for builtins */

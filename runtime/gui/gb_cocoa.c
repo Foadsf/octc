@@ -1038,12 +1038,13 @@ static void gbc_add_types(void *arr, const char *pattern) {
   }
 }
 
-static int gb_file_dialog(int save, const char *title, const char *pattern, const char *initial,
-                          char *out, int outlen) {
+static int gb_file_dialog(int save, const char *title, const char *filters, const char *initial, int multi,
+                          char *out, int outlen, int *index) {
   void *pool, *panel, *types, *res;
   long rc;
   const char *path;
   int ok = 0;
+  (void)index;
   if (!gb_init()) return -1;
   if (!out || outlen < 2) return 0;
   pool = gbc_pool();
@@ -1056,7 +1057,7 @@ static int gb_file_dialog(int save, const char *title, const char *pattern, cons
   if (!save) {
     gbc_vb(panel, "setCanChooseFiles:", 1);
     gbc_vb(panel, "setCanChooseDirectories:", 0);
-    gbc_vb(panel, "setAllowsMultipleSelection:", 0);
+    gbc_vb(panel, "setAllowsMultipleSelection:", multi != 0);
   }
   if (initial && initial[0]) {
     const char *slash = strrchr(initial, '/');
@@ -1078,17 +1079,29 @@ static int gb_file_dialog(int save, const char *title, const char *pattern, cons
   }
   types = gbc_s0(gbc_cls("NSMutableArray"), "array");
   if (types) {
-    gbc_add_types(types, pattern);
+    while (filters && *filters) { /* the panel has one list of types: those of all filters */
+      size_t n = strcspn(filters, "\n"), t = strcspn(filters, "\t\n");
+      char pat[512];
+      snprintf(pat, sizeof pat, "%.*s", (int)t, filters);
+      gbc_add_types(types, pat);
+      filters += n + (filters[n] == '\n');
+    }
     if (gbc_u0(types, "count") > 0) gbc_v1(panel, "setAllowedFileTypes:", types);
   }
   gbc_vb(gbc_g.app, "activateIgnoringOtherApps:", 1);
   rc = GBC_F0(long)(panel, gbc_sel("runModal"));
   if (rc == 1 /* NSModalResponseOK */) {
-    res = gbc_s0(panel, "URL");
-    path = res ? gbc_utf8(gbc_s0(res, "path")) : NULL;
-    if (path && path[0] && strlen(path) < (size_t)outlen) {
-      strcpy(out, path);
-      ok = 1;
+    void *urls = multi && !save ? gbc_s0(panel, "URLs") : NULL;
+    unsigned long k, n = urls ? gbc_u0(urls, "count") : 1;
+    out[0] = 0;
+    for (k = 0; k < n; k++) {
+      size_t used = strlen(out);
+      res = urls ? GBC_F(void *, unsigned long)(urls, gbc_sel("objectAtIndex:"), k) : gbc_s0(panel, "URL");
+      path = res ? gbc_utf8(gbc_s0(res, "path")) : NULL;
+      if (path && path[0] && used + strlen(path) + 2 < (size_t)outlen) {
+        sprintf(out + used, "%s%s", used ? "\n" : "", path);
+        ok = 1;
+      }
     }
   }
   gbc_unpool(pool);

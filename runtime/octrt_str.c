@@ -22,9 +22,10 @@
 #include <sys/stat.h>
 
 #ifdef _WIN32
-__declspec(dllimport) void __stdcall Sleep(unsigned long ms);
-#define SX_POPEN _popen
-#define SX_PCLOSE _pclose
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #define SX_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
 #else
 #include <unistd.h>
@@ -2819,6 +2820,89 @@ OCB(setenv) {
   free(val);
 }
 
+#ifdef _WIN32
+/* COMMAND through the command interpreter, as system() and _popen() of the C library run it, except that
+   a program without a console (--windowed) does not make Windows open one for the interpreter. Output goes
+   to B unless that is NULL. Returns 0 if the interpreter does not start. */
+static int sx_shell(const char *cmd, sx_sb *b, int *status) {
+  const char *sh = getenv("COMSPEC");
+  STARTUPINFOA si;
+  PROCESS_INFORMATION pi;
+  SECURITY_ATTRIBUTES sa;
+  HANDLE rd = NULL, wr = NULL, nul;
+  char *line;
+  DWORD code = (DWORD)-1;
+  BOOL ok;
+  if (!sh || !*sh) sh = "cmd.exe";
+  line = (char *)oc_malloc(strlen(sh) + strlen(cmd) + 8);
+  sprintf(line, "%s /c %s", sh, cmd);
+  memset(&si, 0, sizeof si);
+  memset(&sa, 0, sizeof sa);
+  si.cb = sizeof si;
+  sa.nLength = sizeof sa;
+  sa.bInheritHandle = TRUE;
+  nul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  if (b) {
+    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+      if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+      free(line);
+      return 0;
+    }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    si.hStdOutput = wr;
+  }
+  if (!si.hStdInput || si.hStdInput == INVALID_HANDLE_VALUE) si.hStdInput = nul;
+  if (!si.hStdOutput || si.hStdOutput == INVALID_HANDLE_VALUE) si.hStdOutput = nul;
+  if (!si.hStdError || si.hStdError == INVALID_HANDLE_VALUE) si.hStdError = nul;
+  ok = CreateProcessA(NULL, line, NULL, NULL, TRUE, GetConsoleCP() ? 0 : CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+  if (wr) CloseHandle(wr);
+  if (ok && b) {
+    char buf[4096];
+    DWORD got, i, w;
+    int nap = 1;
+    for (;;) {
+      if (oc_hook_serve) {
+        DWORD there = 0;
+        if (PeekNamedPipe(rd, NULL, 0, NULL, &there, NULL) && there == 0) {
+          oc_hook_serve(nap);
+          if (nap < 20) nap++;
+          continue;
+        }
+        nap = 1;
+      }
+      if (!ReadFile(rd, buf, sizeof buf, &got, NULL) || got == 0) break;
+      for (i = w = 0; i < got; i++) { /* text mode, as _popen: CR LF is LF */
+        if (buf[i] == '\n' && w == 0 && b->n && b->p[b->n - 1] == '\r') b->n--;
+        else if (buf[i] == '\n' && w > 0 && buf[w - 1] == '\r') w--;
+        buf[w++] = buf[i];
+      }
+      sx_sb_putn(b, buf, w);
+    }
+  }
+  if (rd) CloseHandle(rd);
+  if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+  free(line);
+  if (!ok) return 0;
+  if (oc_hook_serve) {
+    int nap = 1;
+    while (WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT) {
+      oc_hook_serve(nap);
+      if (nap < 20) nap++;
+    }
+  }
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  *status = (int)code;
+  return 1;
+}
+#endif
+
 OCB(system) {
   char *cmd;
   int capture, status;
@@ -2830,13 +2914,15 @@ OCB(system) {
   fflush(stdout);
   if (capture) {
     sx_sb b = {0};
+#ifdef _WIN32
+    if (!sx_shell(cmd, &b, &status)) { free(cmd); oc_error("system: unable to start subprocess for '%s'", "command"); }
+#else
     FILE *p = SX_POPEN(cmd, "r");
     char buf[4096];
     size_t k;
     if (!p) { free(cmd); oc_error("system: unable to start subprocess for '%s'", "command"); }
     while ((k = fread(buf, 1, sizeof buf, p)) > 0) sx_sb_putn(&b, buf, k);
     status = SX_PCLOSE(p);
-#ifndef _WIN32
     if (status != -1) status = (status >> 8) & 0xff;
 #endif
     out[0] = oc_scalar(status);
@@ -2847,8 +2933,10 @@ OCB(system) {
     }
     free(b.p);
   } else {
+#ifdef _WIN32
+    if (!sx_shell(cmd, NULL, &status)) status = -1;
+#else
     status = system(cmd);
-#ifndef _WIN32
     if (status != -1) status = (status >> 8) & 0xff;
 #endif
     out[0] = oc_scalar(status);
@@ -2872,9 +2960,11 @@ OCB(exist) {
 #ifdef _WIN32
       struct _stat st;
       if (_stat(nm, &st) == 0) r = SX_ISDIR(st.st_mode) ? 7 : 2;
+      else if (oc_added_file(nm, NULL, NULL)) r = 2;
 #else
       struct stat st;
       if (stat(nm, &st) == 0) r = SX_ISDIR(st.st_mode) ? 7 : 2;
+      else if (oc_added_file(nm, NULL, NULL)) r = 2;
 #endif
     }
   } else if (!strcmp(ty, "var")) {
@@ -2893,7 +2983,7 @@ OCB(exist) {
       int dir = SX_ISDIR(st.st_mode);
       if (!strcmp(ty, "dir")) r = dir ? 7 : 0;
       else r = dir ? 7 : 2;
-    } else if (!strcmp(ty, "file") && !isb && oc_lookup_fn(nm)) {
+    } else if (!strcmp(ty, "file") && (oc_added_file(nm, NULL, NULL) || (!isb && oc_lookup_fn(nm)))) {
       r = 2;
     }
   } else if (!strcmp(ty, "class")) {

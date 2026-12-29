@@ -1541,38 +1541,48 @@ static int gbx_which(const char *name, char *out, size_t outlen) {
   return 0;
 }
 
-static int gb_file_dialog(int save, const char *title, const char *pattern, const char *initial, char *out,
-                          int outlen) {
-  char exe[1024], a_title[600], a_file[1200], a_filter[600], a_start[1200];
-  const char *argv[16];
+static int gb_file_dialog(int save, const char *title, const char *filters, const char *initial, int multi, char *out,
+                          int outlen, int *index) {
+  char exe[1024], a_title[600], a_file[1200], a_filter[16][1100], a_start[1200], a_list[17000] = "";
+  const char *argv[40], *f;
+  int nf = 0;
   int n = 0, pfd[2], status = 0, got = 0, is_zen;
   pid_t pid;
   size_t i;
   if (!out || outlen < 2) return -1;
   out[0] = 0;
   if (!title) title = "";
-  if (!pattern) pattern = "";
+  if (!filters) filters = "";
+  (void)index;
   if (!initial) initial = "";
   if (gbx_which("zenity", exe, sizeof exe)) is_zen = 1;
   else if (gbx_which("kdialog", exe, sizeof exe)) is_zen = 0;
   else return -1;
-  a_filter[0] = 0;
+  for (f = filters; *f && nf < 16; nf++) { /* "Tables | *.csv *.txt" for zenity, "*.csv *.txt|Tables" for kdialog */
+    size_t l = strcspn(f, "\n"), t = strcspn(f, "\t\n");
+    char pats[500], desc[500];
+    snprintf(pats, sizeof pats, "%.*s", (int)t, f);
+    snprintf(desc, sizeof desc, "%.*s", t + 1 < l ? (int)(l - t - 1) : (int)t, t + 1 < l ? f + t + 1 : f);
+    for (i = 0; pats[i]; i++) if (pats[i] == ';' || pats[i] == ',') pats[i] = ' ';
+    for (i = 0; desc[i]; i++) if (desc[i] == '|') desc[i] = '/';
+    if (is_zen) snprintf(a_filter[nf], sizeof a_filter[nf], "--file-filter=%s | %s", desc, pats);
+    else snprintf(a_list + strlen(a_list), sizeof a_list - strlen(a_list), "%s%s|%s", nf ? "\n" : "", pats, desc);
+    f += l + (f[l] == '\n');
+  }
   if (is_zen) {
     argv[n++] = "zenity";
     argv[n++] = "--file-selection";
     if (save) { argv[n++] = "--save"; argv[n++] = "--confirm-overwrite"; }
+    else if (multi) { argv[n++] = "--multiple"; argv[n++] = "--separator=\n"; }
     snprintf(a_title, sizeof a_title, "--title=%s", title);
     argv[n++] = a_title;
     if (initial[0]) {
       snprintf(a_file, sizeof a_file, "--filename=%s", initial);
       argv[n++] = a_file;
     }
-    if (pattern[0]) {
-      char pats[512];
-      snprintf(pats, sizeof pats, "%s", pattern);
-      for (i = 0; pats[i]; i++) if (pats[i] == ';' || pats[i] == ',') pats[i] = ' ';
-      snprintf(a_filter, sizeof a_filter, "--file-filter=Files | %s", pats);
-      argv[n++] = a_filter;
+    if (nf) {
+      int k;
+      for (k = 0; k < nf; k++) argv[n++] = a_filter[k];
       argv[n++] = "--file-filter=All files | *";
     }
   } else {
@@ -1580,11 +1590,11 @@ static int gb_file_dialog(int save, const char *title, const char *pattern, cons
     argv[n++] = save ? "--getsavefilename" : "--getopenfilename";
     snprintf(a_start, sizeof a_start, "%s", initial[0] && initial[0] != '-' ? initial : ".");
     argv[n++] = a_start;
-    if (pattern[0]) {
-      snprintf(a_filter, sizeof a_filter, "%s", pattern);
-      for (i = 0; a_filter[i]; i++) if (a_filter[i] == ';' || a_filter[i] == ',') a_filter[i] = ' ';
-      argv[n++] = a_filter;
+    if (nf) {
+      snprintf(a_list + strlen(a_list), sizeof a_list - strlen(a_list), "\n*|All files");
+      argv[n++] = a_list;
     }
+    if (!save && multi) { argv[n++] = "--multiple"; argv[n++] = "--separate-output"; }
     argv[n++] = "--title";
     snprintf(a_title, sizeof a_title, "%s", title);
     argv[n++] = a_title;
@@ -1617,7 +1627,10 @@ static int gb_file_dialog(int save, const char *title, const char *pattern, cons
   close(pfd[0]);
   while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
   out[got] = 0;
-  for (i = 0; out[i]; i++) if (out[i] == '\n') { out[i] = 0; break; }
+  if (multi && !save) { /* one path per line; only the last line end goes */
+    while (got > 0 && out[got - 1] == '\n') out[--got] = 0;
+  } else
+    for (i = 0; out[i]; i++) if (out[i] == '\n') { out[i] = 0; break; }
   if (WIFEXITED(status) && WEXITSTATUS(status) == 127) { out[0] = 0; return -1; }
   if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && out[0]) return 1;
   out[0] = 0;

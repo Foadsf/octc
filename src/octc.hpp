@@ -11,7 +11,7 @@
 
 namespace octc {
 
-#define OCTC_VERSION "0.12.0"
+#define OCTC_VERSION "0.13.0"
 
 // ---------------------------------------------------------------- diagnostics
 struct CompileError : std::runtime_error {
@@ -198,6 +198,7 @@ struct Program {
   int entryFile = 0;
   bool usesGui = false;  // set by codegen: the program references graphics builtins
   bool scilab = false;   // the program is written in Scilab
+  std::vector<std::pair<std::string, std::string>> dataFiles;  // --add-file: name next to the program, contents
 };
 
 struct CodegenOptions {

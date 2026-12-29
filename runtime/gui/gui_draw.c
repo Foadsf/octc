@@ -1332,7 +1332,9 @@ static void gui_axis_lim(gui_obj *ax, int ylim, double *out) {
     lo -= d;
     hi += d;
   }
-  if (logscale) {
+  if (logscale && tight && lo > 0) {
+    /* the data's own limits */
+  } else if (logscale) {
     lo = pow(10, floor(log10(lo)));
     hi = pow(10, ceil(log10(hi)));
     if (lo == hi) hi = lo * 10;
@@ -1788,9 +1790,9 @@ static void gui_paint_text_obj(gui_obj *ax, gui_obj *t, gcv *cv) {
 
 static void gui_paint_legend(gui_obj *ax, gui_obj *lg, gcv *cv);
 
-/* text of a title or axis label for gr_tex: with Interpreter "none" its special characters are escaped */
-static char *gui_label_text(gui_obj *l) {
-  char *t = gui_string_all(l), *r, *w;
+/* T (freed or returned) as gr_tex shall get it: with Interpreter "none" of L its special characters are escaped */
+static char *gui_tex_literal(gui_obj *l, char *t) {
+  char *r, *w;
   const char *p;
   if (!gui_is(l, "Interpreter", "none") || !strpbrk(t, "\\{}_^")) return t;
   w = r = (char *)oc_malloc(2 * strlen(t) + 1);
@@ -1802,6 +1804,8 @@ static char *gui_label_text(gui_obj *l) {
   free(t);
   return r;
 }
+
+static char *gui_label_text(gui_obj *l) { return gui_tex_literal(l, gui_string_all(l)); }
 
 static gui_obj *gui_label_obj(gui_obj *ax, const char *prop) {
   OV *v = gui_get(ax, prop);
@@ -1849,6 +1853,30 @@ static void gui_paint_children2d(gui_obj *ax, gui_obj *par, gcv *cv, double x0, 
     else if (c->type == GT_TEXT) gui_paint_text_obj(ax, c, cv);
     if (c->type == GT_TEXT && gui_is(c, "Clipping", "off")) gr_clip_pop(cv, sv2), gr_clip_push(cv, x0, y0, x1, y1, save);
   }
+}
+
+/* Minor ticks between and around the N major ones of T: 2..9 of every decade on a log axis, else four
+   between two major ticks, as in Octave. Returns their number, at most 640 (the size of OUT). */
+static int gui_minor_ticks(int logscale, const double *lim, const double *t, int n, double *out) {
+  int m = 0, k, i;
+  if (logscale) {
+    double d;
+    if (!(lim[0] > 0) || log10(lim[1] / lim[0]) > 60) return 0;
+    for (d = floor(log10(lim[0])); d <= ceil(log10(lim[1])); d++)
+      for (i = 2; i <= 9; i++) {
+        double v = i * pow(10, d);
+        if (v > lim[0] && v < lim[1] && m < 640) out[m++] = v;
+      }
+    return m;
+  }
+  for (k = -1; k < n && n > 1; k++) {
+    double a = k < 0 ? 2 * t[0] - t[1] : t[k], step = k < 0 ? t[1] - t[0] : k + 1 < n ? t[k + 1] - t[k] : t[k] - t[k - 1];
+    for (i = 1; i <= 4; i++) {
+      double v = a + step * i / 5;
+      if (v > lim[0] && v < lim[1] && m < 640) out[m++] = v;
+    }
+  }
+  return m;
 }
 
 static void gui_paint_axes(gui_obj *ax, gcv *cv) {  static const double def_axc[3] = {0.15, 0.15, 0.15}, def_grid[3] = {0.15, 0.15, 0.15};
@@ -1946,6 +1974,25 @@ static void gui_paint_axes(gui_obj *ax, gcv *cv) {  static const double def_axc[
       gui_nice_ticks(yl[0], yl[1], (int)fmax(2, fmin(10, (y1 - y0) / (fpx * 2.6))), yt, &nyt, &ystep);
   }
   /* grid */
+  if (visible) {
+    double mt[640], ma = gui_num(ax, "MinorGridAlpha", 0.25) * 0.6;
+    int mx = gui_on(ax, "XMinorGrid"), my = gui_on(ax, "YMinorGrid"), nm;
+    uint32_t mc = gr_rgb(gc, ma);
+    nm = mx ? gui_minor_ticks(xlog, xl, xt, nxt, mt) : 0;
+    for (k = 0; k < nm; k++) {
+      double px[2], py[2] = {y0, y1}, y_;
+      gui_data_to_px(ax, mt[k], yl[0], &px[0], &y_);
+      px[0] = px[1] = floor(px[0] * s) + 0.5;
+      gr_polyline(cv, px, py, 2, fmax(0.8 * s, 1), 2, mc, 0);
+    }
+    nm = my ? gui_minor_ticks(ylog, yl, yt, nyt, mt) : 0;
+    for (k = 0; k < nm; k++) {
+      double px[2] = {x0, x1}, py[2], x_;
+      gui_data_to_px(ax, xl[0], mt[k], &x_, &py[0]);
+      py[0] = py[1] = floor(py[0] * s) + 0.5;
+      gr_polyline(cv, px, py, 2, fmax(0.8 * s, 1), 2, mc, 0);
+    }
+  }
   if (visible && gui_on(ax, "XGrid"))
     for (k = 0; k < nxt; k++) {
       double px, py;
@@ -1978,6 +2025,23 @@ static void gui_paint_axes(gui_obj *ax, gcv *cv) {  static const double def_axc[
     if (box) {
       gr_hline(cv, x0 - lw / 2, x1 + lw / 2, xtop ? y1 : y0, lw, cx);
       gr_vline(cv, yright ? x0 : x1, y0 - lw / 2, y1 + lw / 2, lw, cy);
+    }
+    {
+      double mt[640], ml = tl / 2, p, q;
+      int nm = gui_on(ax, "XMinorTick") ? gui_minor_ticks(xlog, xl, xt, nxt, mt) : 0;
+      for (k = 0; k < nm; k++) {
+        gui_data_to_px(ax, mt[k], yl[0], &p, &q);
+        p *= s;
+        gr_vline(cv, p, tin == xtop ? ax_y : ax_y - ml, tin == xtop ? ax_y + ml : ax_y, lw, cx);
+        if (box) gr_vline(cv, p, xtop ? y1 - ml : y0, xtop ? y1 : y0 + ml, lw, cx);
+      }
+      nm = gui_on(ax, "YMinorTick") ? gui_minor_ticks(ylog, yl, yt, nyt, mt) : 0;
+      for (k = 0; k < nm; k++) {
+        gui_data_to_px(ax, xl[0], mt[k], &p, &q);
+        q *= s;
+        gr_hline(cv, tin == yright ? ay_x - ml : ay_x, tin == yright ? ay_x : ay_x + ml, q, lw, cy);
+        if (box) gr_hline(cv, yright ? x0 : x1 - ml, yright ? x0 + ml : x1, q, lw, cy);
+      }
     }
     for (k = 0; k < nxt; k++) {
       double px, py;
@@ -2051,7 +2115,9 @@ labels:
     double lfpx = fpx * gui_num(ax, "LabelFontSizeMultiplier", 1.1);
     double tfpx = fpx * gui_num(ax, "TitleFontSizeMultiplier", 1.1);
     double tick_h = gf_ascent(f, fpx) + gf_descent(f, fpx);
-    if ((lbl = gui_label_obj(ax, "XLabel")) && lbl->alive && !gui_is(lbl, "Visible", "off")) {
+    /* a hidden axes shows its title but not its axis labels; Scilab shows them too */
+    int labels = visible || gui_is(ax, "__labels__", "on");
+    if (labels && (lbl = gui_label_obj(ax, "XLabel")) && lbl->alive && !gui_is(lbl, "Visible", "off")) {
       char *t = gui_label_text(lbl);
       double c[3];
       gf_face *lf = gf_get(gui_strp(lbl, "FontName", (char[64]){0}, 64), gui_is(lbl, "FontWeight", "bold"));
@@ -2060,7 +2126,7 @@ labels:
       if (t[0]) gr_tex(cv, lf, lfpx, t, (x0 + x1) / 2, y1 + (visible ? tl * 0 + 6 * s + tick_h : 4 * s), 1, 0, gr_rgb(c, 1), 0, 0);
       free(t);
     }
-    if ((lbl = gui_label_obj(ax, "YLabel")) && lbl->alive && !gui_is(lbl, "Visible", "off")) {
+    if (labels && (lbl = gui_label_obj(ax, "YLabel")) && lbl->alive && !gui_is(lbl, "Visible", "off")) {
       char *t = gui_label_text(lbl);
       double c[3];
       gf_face *lf = gf_get(gui_strp(lbl, "FontName", (char[64]){0}, 64), gui_is(lbl, "FontWeight", "bold"));
@@ -2109,6 +2175,7 @@ static void gui_paint_legend(gui_obj *ax, gui_obj *lg, gcv *cv) {
     if (labels && labels->cls == OC_CELL && k < oc_numel(labels)) t = oc_to_cstr(labels->cell[k]);
     else if (labels && labels->cls == OC_CHAR && k < labels->r) t = oc_row_cstr(labels, k);
     else t = gui_get(o, "DisplayName") ? oc_to_cstr(gui_get(o, "DisplayName")) : oc_strdup("");
+    t = gui_tex_literal(lg, t);
     objs[n] = o;
     texts[n] = t;
     {

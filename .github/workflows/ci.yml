@@ -70,7 +70,7 @@ jobs:
             echo "::endgroup::"
           done
           # every self-checking GUI test (each prints "PASS: <name>")
-          for t in gui_3d gui_contour gui_print gui_table gui_table_events scilab_plot scilab_controls; do
+          for t in gui_3d gui_contour gui_log_axes gui_print gui_table gui_table_events gui_tools scilab_plot scilab_controls; do
             echo "::group::$t"
             src="tests/gui/$t.m"; [ -f "$src" ] || src="tests/gui/$t.sce"
             "$OCTC" build "$src" -o "$t" --cc zig
@@ -95,6 +95,16 @@ jobs:
           grep -q "native window for figure 1: created" win.txt
           run ./gui_smoke_win | tee smoke.txt
           grep -q "PASS: gui_smoke" smoke.txt
+          if [ "$RUNNER_OS" = "Linux" ]; then # native file choosers, with a stand-in for zenity
+            "$OCTC" build tests/gui/gui_file_dialog.m -o gui_file_dialog --cc zig
+            run sh tests/gui/run_file_dialog.sh ./gui_file_dialog | tee dialog.txt
+            grep -q "PASS: gui_file_dialog" dialog.txt
+          fi
+      - name: Windows executables (subsystem, relocations, manifest, icon, compiled-in files)
+        shell: bash
+        run: |
+          python tests/windows/run.py --octc "$OCTC" --cc zig
+          if [ "$RUNNER_OS" = "Windows" ]; then python tests/windows/run.py --octc "$OCTC" --cc cl; fi
       - name: emit-c is self-contained
         shell: bash
         run: |

@@ -413,6 +413,17 @@ OV *oc_anon(oc_fn f, const char *text, int ncap, OV **caps); /* caps borrowed (r
 oc_fn oc_lookup_fn(const char *name);                  /* user functions then builtins; NULL if none */
 extern int (*oc_pkg_load_hook)(const char *name); /* set by programs that pkg load Forge packages */
 void oc_register_fn(const char *name, oc_fn f);
+/* Files compiled in with --add-file. Reading <directory of the executable>/<name> gives the compiled-in
+   contents when no such file is there; every fopen of the runtime goes through oc_fopen. */
+void oc_add_file(const char *name, const unsigned char *data, size_t n);
+int oc_added_file(const char *path, const unsigned char **data, size_t *n);
+FILE *oc_fopen(const char *path, const char *mode);
+#define fopen(p, m) oc_fopen(p, m)
+#ifdef _WIN32
+/* With open windows: wait up to MS milliseconds and meanwhile answer Windows and repaint, but leave mouse
+   and keyboard input (and so all callbacks) for later. NULL while there is no window. */
+extern void (*oc_hook_serve)(int ms);
+#endif
 void oc_compiled_dir(const char *d); /* addpath argument whose functions were compiled in */
 void oc_register_arity(const char *name, int nin, int nout); /* declared counts, negative = varargin/varargout */
 OV *oc_nargin_of(const OV *fcn, int out);              /* nargin (FCN) / nargout (FCN) */        /* user function registry (feval, str2func) */

@@ -22,6 +22,7 @@
 #include <sstream>
 
 #include "octc.hpp"
+#include "pe_resources.hpp"
 #include "toolchain_bundle.hpp"
 
 #ifdef _WIN32
@@ -248,6 +249,22 @@ static std::string tripleFor(const std::string &t) {
     if (t == x.name) return x.triple;
   return t;  // assume a raw zig/clang triple
 }
+// IMAGE_FILE_MACHINE_* of a Windows triple; of this octc itself for the host
+static uint16_t windowsMachine(const std::string &tr) {
+  if (tr.empty()) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return 0xAA64;
+#elif defined(__i386__) || defined(_M_IX86)
+    return 0x14C;
+#else
+    return 0x8664;
+#endif
+  }
+  if (tr.rfind("aarch64", 0) == 0) return 0xAA64;
+  if (tr.rfind("arm", 0) == 0 || tr.rfind("thumb", 0) == 0) return 0x1C4;
+  if (tr.rfind("x86_64", 0) == 0) return 0x8664;
+  return 0x14C;
+}
 static bool tripleIsWindows(const std::string &tr) { return tr.find("windows") != std::string::npos; }
 
 // ---------------------------------------------------------------- options
@@ -267,6 +284,9 @@ struct Options {
   bool singleTu = false;   // --single-tu: compile runtime and program as one translation unit
   int gui = -1;            // --gui / --no-gui (default: automatic)
   bool windowed = false;   // --windowed: GUI-subsystem executable on Windows (no console window)
+  std::string icon, manifest;  // --icon, --manifest: Windows resources
+  std::vector<std::pair<std::string, std::string>> versionInfo;  // --version-info Key=Value
+  std::vector<std::string> dataFiles;                            // --add-file <file>[=<name>]
   bool usesGui = false;    // set after code generation
   int sciMode = -1;        // --mode: initial mode() of a Scilab program
 };
@@ -294,6 +314,12 @@ static void usage(std::ostream &o) {
        "  --gui | --no-gui     force the native GUI runtime in or out (default: included when the\n"
        "                       program calls graphics functions such as figure, uicontrol, plot)\n"
        "  --windowed           Windows: build a GUI-subsystem executable (no console window)\n"
+       "  --icon <file.ico>    Windows: icon of the executable and of its windows\n"
+       "  --version-info <k=v> Windows: a version string such as ProductName=App or FileVersion=1.2\n"
+       "                       (repeatable)\n"
+       "  --manifest <file>    Windows: use this application manifest instead of octc's own\n"
+       "  --add-file <f>[=<n>] compile a data file in; the program reads it as file <n> in its own folder\n"
+       "                       (default <n>: the path relative to the main program; repeatable)\n"
        "  --mode <n>           Scilab: initial mode(); 0 echoes results as in the console, -1 is silent\n"
        "                       (default: -1, as `scilab-cli -f main.sce`)\n"
        "  -g                   include debug info (implies --no-strip)\n"
@@ -306,6 +332,21 @@ static void usage(std::ostream &o) {
        "  -X <flag>            pass an extra flag to the C compiler\n"
        "  -q                   suppress compiler warnings\n"
        "  -v                   print the commands being run\n";
+}
+
+// Command-line text that ends up inside the program: UTF-8 also where the system code page is another one
+static std::string utf8Arg(const std::string &s) {
+#ifdef _WIN32
+  int n = MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), nullptr, 0);
+  std::wstring w((size_t)n, L'\0');
+  MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), w.data(), n);
+  int m = WideCharToMultiByte(CP_UTF8, 0, w.data(), n, nullptr, 0, nullptr, nullptr);
+  std::string r((size_t)m, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), n, r.data(), m, nullptr, nullptr);
+  return r;
+#else
+  return s;
+#endif
 }
 
 static Options parseArgs(int argc, char **argv) {
@@ -346,6 +387,14 @@ static Options parseArgs(int argc, char **argv) {
     else if (a == "--gui") o.gui = 1;
     else if (a == "--no-gui") o.gui = 0;
     else if (a == "--windowed") o.windowed = true;
+    else if (a == "--icon") o.icon = need("--icon");
+    else if (a == "--manifest") o.manifest = need("--manifest");
+    else if (a == "--version-info") {
+      std::string kv = utf8Arg(need("--version-info"));
+      size_t eq = kv.find('=');
+      if (eq == std::string::npos || eq == 0) throw std::runtime_error("--version-info needs Key=Value, not '" + kv + "'");
+      o.versionInfo.push_back({kv.substr(0, eq), kv.substr(eq + 1)});
+    } else if (a == "--add-file") o.dataFiles.push_back(need("--add-file"));
     else if (a == "--mode") o.sciMode = std::atoi(need("--mode").c_str());
     else if (a == "-g") {
       o.debug = true;
@@ -548,6 +597,7 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   }
   if (win && o.windowed) {
     if (tc.kind == "clang" && triple.empty()) c.push_back("-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup");
+    else if (tc.kind == "zig") c.push_back("-Wl,--subsystem,windows");  // zig cc accepts -mwindows and ignores it
     else c.push_back("-mwindows");
   }
   return c;
@@ -609,6 +659,32 @@ static Program loadProgram(const Options &o) {
     }
   }
   return prog;
+}
+
+// --add-file FILE[=NAME]: contents of FILE under NAME, by default its path relative to the main program's folder
+// (just the file name when it lies outside)
+static void loadDataFiles(const Options &o, Program &prog) {
+  for (auto &spec : o.dataFiles) {
+    std::error_code ec;
+    std::string file = spec, name;
+    size_t eq = spec.rfind('=');
+    if (eq != std::string::npos && !fs::exists(spec, ec)) {
+      file = spec.substr(0, eq);
+      name = fs::path(spec.substr(eq + 1)).lexically_normal().generic_string();
+    }
+    if (!fs::is_regular_file(file, ec)) throw std::runtime_error("--add-file: no file '" + file + "'");
+    if (name.empty()) {
+      fs::path base = fs::absolute(fs::path(o.inputs[0])).parent_path().lexically_normal();
+      name = fs::absolute(file).lexically_normal().lexically_relative(base).generic_string();
+      if (name.empty() || name.rfind("..", 0) == 0) name = fs::path(file).filename().string();
+    }
+    if (fs::path(name).is_absolute() || name.rfind("..", 0) == 0)
+      throw std::runtime_error("--add-file: '" + name + "' is not a name inside the program's folder");
+    std::ifstream in(file, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    prog.dataFiles.push_back({utf8Arg(name), ss.str()});
+  }
 }
 
 static fs::path makeTempDir() {
@@ -738,6 +814,11 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
   if (o.inputs.empty()) throw std::runtime_error("no input files (see octc help)");
   gDiag.quiet = o.quiet;
   Program prog = loadProgram(o);
+  loadDataFiles(o, prog);
+  PeResources res;
+  if (!o.icon.empty()) res.icon = readFile(o.icon);
+  if (!o.manifest.empty()) res.manifest = readFile(o.manifest);
+  res.version = o.versionInfo;
   CodegenOptions co;
   co.lineDirectives = o.lineDirectives;
   co.gui = o.gui;
@@ -808,6 +889,13 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
     if (!progsrc.empty()) {
       fs::path rto = runtimeObject(tc, o, triple, rtsrc, tmp);
       if (!rto.empty()) inputs = {pfile, rto};  // else: fall back to the single translation unit
+    }
+    if (win) {
+      uint16_t machine = inputs.size() > 1 ? coffMachine(readFile(inputs[1])) : 0;  // what this compiler builds for
+      if (!machine) machine = windowsMachine(triple);
+      fs::path rs = tmp / (tc.kind == "msvc" ? "resources.obj" : "resources.o");
+      writeFile(rs, resourceObject(machine, res));
+      inputs.push_back(rs);
     }
     std::vector<std::string> cmd = compileCommand(tc, o, triple, inputs, out);
     int r = runCommand(cmd);

@@ -51,6 +51,10 @@ installed C compiler (or `emit-c` and compile the generated C11 file elsewhere).
 | `-g`, `--no-strip`, `--line` | debug info, keep symbols, `#line` mapping back to `.m` |
 | `--gui` / `--no-gui` | force the graphics runtime in or out (default: included when the program calls a graphics function) |
 | `--windowed` | Windows: build a GUI-subsystem executable (no console window; output still reaches a parent console) |
+| `--icon <file.ico>` | Windows: icon of the program and of its windows |
+| `--manifest <file>` | Windows: application manifest to embed instead of the default one (UTF-8 code page, long paths, runs as the invoker) |
+| `--version-info <K=V>` | Windows: version resource entry, e.g. `ProductName=My App`, `FileVersion=1.2.3` (repeatable) |
+| `--add-file <file[=name]>` | compile a data file in: the program reads it by that name when there is no such file on disk (repeatable) |
 | `--keep`, `-X <flag>`, `-v`, `-q` | keep generated C, extra C flag, verbose, quiet |
 | `--no-cache`, `--single-tu` | recompile the runtime instead of reusing its cached object; build runtime and program as one translation unit (a few percent faster in call-heavy loops, much slower to build) |
 
@@ -180,9 +184,13 @@ system and draws everything itself.
   `ButtonDownFcn`, `KeyPressFcn`, `WindowButton{Down,Motion,Up}Fcn`, `SizeChangedFcn`,
   `CloseRequestFcn`, `DeleteFcn`; `uiwait`/`uiresume`, `waitfor`, `drawnow`, `pause`. A
   program whose figures are still open when the script ends keeps serving them, as Octave does.
+* **Mouse tools:** the figure toolbar (`ToolBar`, `MenuBar` as in Octave) has pan, rotate, zoom in and out,
+  reset view, axes and grid; `zoom`, `pan` and `rotate3d` switch the same tools. Double-click resets, the
+  wheel zooms, and with a zoom tool the right button does the opposite.
 * **Dialogs:** `msgbox`, `errordlg`, `warndlg`, `helpdlg`, `questdlg`, `inputdlg`, `listdlg`;
   `uigetfile`/`uiputfile`/`uigetdir` use the native file dialog (Windows common dialog,
-  `NSOpenPanel` on macOS, zenity or kdialog on Linux) and fall back to a built-in one.
+  `NSOpenPanel` on macOS, zenity or kdialog on Linux) and fall back to a built-in one;
+  `uigetfile` takes several filters and `"MultiSelect", "on"`.
 * **Export:** `print -dpng` / `saveas` render the figure, widgets included, to PNG, sized
   from `PaperPosition` and the screen's `ScreenPixelsPerInch` as in Octave.
 
@@ -196,6 +204,7 @@ Cocoa loaded at run time through the Objective-C runtime (no frameworks linked).
 
 ```sh
 octc build app.m --windowed -o App.exe        # Windows GUI application
+octc build app.m --windowed --icon app.ico --version-info "ProductName=My App" --add-file defaults.csv -o App.exe
 octc build app.m --target linux-x64           # static ELF that opens X11 windows
 OCTC_GUI=headless ./app                       # run the same GUI program without a display
 ```
@@ -249,7 +258,8 @@ python tests/run_tests.py --regen --octave octave-cli           # refresh expect
 `tests/scilab/cases/*.sce` and `tests/scilab/expected` do the same for Scilab, with the output of **Scilab 2026.1**. `--lang octave` or `--lang scilab` limits a run to one language, and expectations are refreshed with `--regen --lang scilab --scilab scilab-cli`.
 
 `tests/gui/*` exercise the graphics runtime; `gui_smoke.m` passes unchanged in GNU Octave
-11.3 (Qt toolkit) and in octc, headless and on a real display.
+11.3 (Qt toolkit) and in octc, headless and on a real display. `tests/windows/run.py` checks the
+Windows program file itself: subsystem, relocations, manifest, icon and compiled-in files.
 
 Verified locally: all cases pass with clang (Windows), MSVC `cl` (Windows), MinGW-w64 gcc
 (Windows) and gcc (Linux, static); the GUI tests pass on Win32 and on X11 (Xvfb, local socket
@@ -276,7 +286,7 @@ and `macos-x64`. The Linux and Windows files are verified under an empty `PATH` 
 ## Layout
 
 ```text
-src/        lexer.cpp parser.cpp scilab.cpp codegen.cpp main.cpp octc.hpp   (compiler)
+src/        lexer.cpp parser.cpp scilab.cpp codegen.cpp main.cpp pe_resources.cpp octc.hpp   (compiler)
 runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.c octrt_sys.c
             octrt_gemm.c gemm_kernel.inc (matrix multiplication)  octrt_svd.c (svd)
             octrt_num.c (sparse, interpolation, geometry, ODEs)  octrt_io.c io_*.c (files,
@@ -284,7 +294,7 @@ runtime/    octrt.h builtins.def octrt_core.c octrt_ops.c octrt_lib.c octrt_str.
             octrt_sci.c sci_*.c (Scilab values, display, library)
 runtime/gui graphics: object system, renderer, fonts, PNG, Win32/X11/Cocoa backends, gui_scilab.c
 stdlib/     library functions written in Octave; stdlib/scilab: the same in Scilab
-tests/      cases/*.m  expected/*.out  scilab/  run_tests.py  gui/
+tests/      cases/*.m  expected/*.out  scilab/  run_tests.py  gui/  windows/
 examples/   hello.m bench_loops.m
 .github/    workflows/ci.yml  workflows/release.yml  workflows/mac-check.yml
 ```

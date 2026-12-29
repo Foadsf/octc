@@ -36,6 +36,9 @@
 void (*oc_hook_main_end)(void);
 void (*oc_hook_pause)(double);
 void (*oc_hook_delete_handles)(OV *);
+#ifdef _WIN32
+void (*oc_hook_serve)(int ms);
+#endif
 
 static char *sy_str(OV *v, const char *fname) {
   if (!v || (v->cls != OC_CHAR && !oc_isempty(v))) oc_error("%s: argument must be a string", fname);
@@ -50,14 +53,141 @@ static int sy_issep(char c) {
 #endif
 }
 
+/* ---- files compiled into the executable (--add-file) ---- */
+typedef struct {
+  char *key;
+  const unsigned char *data;
+  size_t n;
+} sy_added;
+static sy_added *sy_files;
+static int sy_nfiles;
+
+/* PATH made absolute, without "." and ".." parts, with '/' as separator (and in lower case on Windows,
+   where names differing only in case are the same file) */
+static char *sy_key(const char *path) {
+  char cwd[4096] = "", *s, *r, *w;
+  int abs_path = sy_issep(path[0]);
+#ifdef _WIN32
+  abs_path = abs_path || (path[0] && path[1] == ':');
+  if (!abs_path && !_getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+#else
+  if (!abs_path && !getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+#endif
+  s = (char *)oc_malloc(strlen(cwd) + strlen(path) + 2);
+  sprintf(s, "%s%s%s", cwd, abs_path ? "" : "/", path);
+  r = w = (char *)oc_malloc(strlen(s) + 2);
+  {
+    const char *p = s;
+    while (*p) {
+      size_t k = 0;
+      while (p[k] && !sy_issep(p[k])) k++;
+      if (k == 2 && p[0] == '.' && p[1] == '.') {
+        while (w > r && *--w != '/') {
+        }
+      } else if (k && !(k == 1 && p[0] == '.')) {
+        size_t i;
+        if (w > r || sy_issep(s[0])) *w++ = '/';
+        for (i = 0; i < k; i++) {
+          char c = p[i];
+#ifdef _WIN32
+          if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+#endif
+          *w++ = c;
+        }
+      }
+      p += k;
+      while (*p && sy_issep(*p)) p++;
+    }
+  }
+  *w = 0;
+  free(s);
+  return r;
+}
+
+void oc_add_file(const char *name, const unsigned char *data, size_t n) {
+  OV *v = oc_mfilename_full(name, 0);
+  char *full = oc_to_cstr(v);
+  sy_files = (sy_added *)oc_realloc(sy_files, (size_t)(sy_nfiles + 1) * sizeof *sy_files);
+  sy_files[sy_nfiles].key = sy_key(full);
+  sy_files[sy_nfiles].data = data;
+  sy_files[sy_nfiles++].n = n;
+  free(full);
+  oc_unref(v);
+}
+
+int oc_added_file(const char *path, const unsigned char **data, size_t *n) {
+  char *k;
+  int i, r = 0;
+  if (!sy_nfiles || !path || !*path) return 0;
+  k = sy_key(path);
+  for (i = 0; i < sy_nfiles && !r; i++)
+    if (!strcmp(sy_files[i].key, k)) {
+      if (data) *data = sy_files[i].data;
+      if (n) *n = sy_files[i].n;
+      r = 1;
+    }
+  free(k);
+  return r;
+}
+
+/* An unnamed temporary file, gone when it is closed */
+static FILE *sy_scratch(void) {
+#ifdef _WIN32
+  char dir[MAX_PATH + 2], name[MAX_PATH + 2];
+  HANDLE h;
+  int fd;
+  if (!GetTempPathA((DWORD)sizeof dir, dir) || !GetTempFileNameA(dir, "oct", 0, name)) return NULL;
+  h = CreateFileA(name, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
+                  FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+  if (h == INVALID_HANDLE_VALUE) return NULL;
+  fd = _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY);
+  if (fd < 0) {
+    CloseHandle(h);
+    return NULL;
+  }
+  return _fdopen(fd, "w+b");
+#else
+  return tmpfile();
+#endif
+}
+
+FILE *oc_fopen(const char *path, const char *mode) {
+  FILE *f = (fopen)(path, mode);
+  const unsigned char *data;
+  size_t n;
+  int e = errno;
+  if (f || mode[0] != 'r' || strchr(mode, '+') || !oc_added_file(path, &data, &n)) return f;
+  f = sy_scratch();
+  if (!f) {
+    errno = e;
+    return NULL;
+  }
+  if (fwrite(data, 1, n, f) != n) {
+    fclose(f);
+    errno = e;
+    return NULL;
+  }
+  rewind(f);
+  return f;
+}
+
+static int sy_added_stat(const char *p, int *isdir, double *size, double *mtime) {
+  size_t n;
+  if (!oc_added_file(p, NULL, &n)) return 0;
+  if (isdir) *isdir = 0;
+  if (size) *size = (double)n;
+  if (mtime) *mtime = 0;
+  return 1;
+}
+
 static int sy_stat(const char *p, int *isdir, double *size, double *mtime) {
 #ifdef _WIN32
   struct _stat64 st;
-  if (_stat64(p, &st) != 0) return 0;
+  if (_stat64(p, &st) != 0) return sy_added_stat(p, isdir, size, mtime);
   if (isdir) *isdir = (st.st_mode & _S_IFDIR) != 0;
 #else
   struct stat st;
-  if (stat(p, &st) != 0) return 0;
+  if (stat(p, &st) != 0) return sy_added_stat(p, isdir, size, mtime);
   if (isdir) *isdir = S_ISDIR(st.st_mode);
 #endif
   if (size) *size = (double)st.st_size;
@@ -86,46 +216,93 @@ OCB(fileparts) {
   free(s);
 }
 
-OCB(fullfile) {
-  size_t len = 0, cap = 64;
+/* one file name for fullfile: the parts joined with one separator between them */
+static OV *sy_join(OV **part, int n, oc_idx which) {
+  size_t len = 0, cap = 64, i, o = 0;
   char *r = (char *)oc_malloc(cap);
-  int k;
-  OC_BI_PROLOGUE;
+  int k, unc = 0;
+  OV *v;
   r[0] = 0;
-  for (k = 0; k < nin; k++) {
+  for (k = 0; k < n; k++) {
+    OV *x = part[k];
     char *s;
     size_t l;
-    if (in[k]->cls == OC_CELL) oc_error("fullfile: cell array arguments are not supported by octc");
-    s = oc_to_cstr(in[k]);
+    if (x->cls == OC_CELL) x = x->cell[oc_numel(x) == 1 ? 0 : which];
+    s = oc_to_cstr(x);
     l = strlen(s);
-    if (l == 0) {
-      free(s);
-      continue;
-    }
     if (len + l + 2 >= cap) {
       cap = (len + l) * 2 + 16;
       r = (char *)oc_realloc(r, cap);
     }
-    if (len > 0 && !sy_issep(r[len - 1])) r[len++] = SY_SEP;
-    {
-      char *p = s;
-      if (len > 0)
-        while (sy_issep(*p)) p++;
-      l = strlen(p);
-      memcpy(r + len, p, l + 1);
-      len += l;
-    }
+    if (k > 0) r[len++] = SY_SEP;
+    memcpy(r + len, s, l + 1);
+    len += l;
     free(s);
-  }
 #ifdef _WIN32
-  {
-    size_t i;
-    for (i = 0; i < len; i++)
-      if (r[i] == '/') r[i] = '\\';
-  }
+    if (k == 0) { /* "/C:/x" is "C:\x"; two separators in front are a network path */
+      size_t lead = 0;
+      while (sy_issep(r[lead])) lead++;
+      if (lead && isalpha((unsigned char)r[lead]) && r[lead + 1] == ':') {
+        memmove(r, r + lead, len - lead + 1);
+        len -= lead;
+      } else
+        unc = lead >= 2;
+    }
 #endif
-  out[0] = oc_str(r);
+  }
+  if (unc) o = 1; /* keeps the first of the two */
+  for (i = o; i < len; i++) {
+    if (sy_issep(r[i])) {
+      if (o > (size_t)unc && r[o - 1] == SY_SEP) continue;
+      r[o++] = SY_SEP;
+    } else
+      r[o++] = r[i];
+  }
+  if (unc) r[0] = SY_SEP;
+  v = oc_strn(r, o);
   free(r);
+  return v;
+}
+
+OCB(fullfile) {
+  OV **part = (OV **)oc_malloc(sizeof(OV *) * (size_t)(nin + 1)), *size = NULL;
+  int k, n = 0, cells = 0;
+  oc_idx i;
+  OC_BI_PROLOGUE;
+  for (k = 0; k < nin; k++) {
+    OV *x = in[k];
+    if (x->cls == OC_CELL) {
+      for (i = 0; i < oc_numel(x); i++)
+        if (x->cell[i]->cls != OC_CHAR) break;
+      if (i < oc_numel(x)) {
+        free(part);
+        oc_error("fullfile: input must either be strings or cell strings");
+      }
+      cells = 1;
+      if (oc_numel(x) != 1) {
+        if (size && !(size->r == x->r && size->c == x->c && oc_numel(size) == oc_numel(x))) {
+          free(part);
+          oc_error("fullfile: cell string input must be scalar or of the same size");
+        }
+        size = x;
+      }
+    } else if (oc_isempty(x))
+      continue;
+    else if (x->cls != OC_CHAR) {
+      free(part);
+      oc_error("fullfile: input must either be strings or cell strings");
+    }
+    part[n++] = x;
+  }
+  if (!cells) out[0] = n ? sy_join(part, n, 0) : oc_str("");
+  else {
+    out[0] = oc_alloc(OC_CELL, size ? size->r : 1, size ? size->c : 1);
+    for (i = 0; i < oc_numel(out[0]); i++) {
+      oc_unref(out[0]->cell[i]);
+      out[0]->cell[i] = sy_join(part, n, i);
+    }
+  }
+  free(part);
 }
 
 OCB(filesep) {
