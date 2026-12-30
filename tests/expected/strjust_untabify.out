@@ -1,0 +1,93 @@
+strjust <1> char, double-quoted 0 [4  3]: 97 98 99 32 32 98 32 32 32 32 99 32 |abc  b    c |
+strjust <1> char, double-quoted 0 [4  3]: 32 32 99 32 32 98 32 32 97 98 99 32 |  c  b  abc |
+strjust <1> char, double-quoted 0 [4  3]: 32 98 99 32 97 98 32 32 32 32 99 32 | bc ab    c |
+strjust <1> char, double-quoted 0 [4  3]: 32 32 99 32 32 98 32 32 97 98 99 32 |  c  b  abc |
+strjust <1> char, double-quoted 0 [4  3]: 32 98 99 32 97 98 32 32 32 32 99 32 | bc ab    c |
+strjust <1> char, double-quoted 0 [4  3]: 32 98 99 32 97 98 32 32 32 32 99 32 | bc ab    c |
+strjust default <1> char, double-quoted 0 [4  3]: 32 32 99 32 32 98 32 32 97 98 99 32 |  c  b  abc |
+strjust [] <1> char, double-quoted 1 [0  0]:  ||
+strjust 0x3 <1> char, double-quoted 0 [0  3]:  ||
+strjust row <1> char, double-quoted 0 [1  5]: 32 97 98 32 32 | ab  |
+strjust row2 <1> char, double-quoted 0 [1  6]: 32 97 98 99 32 32 | abc  |
+strjust nul <1> char, double-quoted 0 [2  3]: 32 98 32 99 97 100 | b cad|
+strjust tab <1> char, double-quoted 0 [2  3]: 32 98 97 99 9 100 | bac	d|
+strjust num error <>: strjust: S must be a string or 2-D character matrix
+strjust cell error <>: strjust: S must be a string or 2-D character matrix
+strjust none error <Octave:invalid-fun-call>: Invalid call to strjust
+strjust 3 error <Octave:invalid-fun-call>: strjust: function called with too many inputs
+strjust nulleft <1> char, double-quoted 0 [2  3]: 97 98 32 99 32 100 |ab c d|
+strjust nulc <1> char, double-quoted 0 [2  4]: 32 98 97 99 32 100 32 101 | bac d e|
+strjust 3d error <>: strjust: S must be a string or 2-D character matrix
+strjust sq <1> char, double-quoted 0 [1  2]: 32 97 | a|
+strjust c5 <1> char, double-quoted 0 [5  5]: 32 32 32 97 32 32 97 97 98 32 97 98 98 99 97 32 32 99 100 32 32 32 32 32 32 |   a  aab abbca  cd      |
+strjust c6 <1> char, double-quoted 0 [5  6]: 32 32 32 32 32 32 32 97 97 32 97 97 98 98 97 32 98 99 99 98 32 32 32 32 32 32 32 32 32 32 |       aa aabba bccb          |
+strjust nl <1> char, double-quoted 0 [2  3]: 32 98 97 99 10 100 | bac
+d|
+strjust nonchar error <>: strjust: S must be a string or 2-D character matrix
+strjust empty mode <1> char, double-quoted 0 [1  2]: 97 32 |a |
+strjust char(0x0) error <>: strjust: S must be a string or 2-D character matrix
+unt1 <1> char, double-quoted 0 [1  25]: 32 32 32 32 32 32 32 32 97 32 32 32 32 32 32 32 98 99 32 32 32 32 32 32 100 |        a       bc      d|
+unt4 <1> char, double-quoted 0 [1  13]: 32 32 32 32 97 32 32 32 98 99 32 32 100 |    a   bc  d|
+unt cell <1> cell [1  2]
+unt cell <1>{1} char, double-quoted 0 [1  5]: 32 32 32 32 97 |    a|
+unt cell <1>{2} char, double-quoted 0 [1  5]: 98 32 32 32 99 |b   c|
+unt mat <1> char, double-quoted 0 [2  9]: 32 98 32 32 32 32 32 32 32 32 32 32 32 32 32 32 97 32 | b              a |
+unt deb <1> char, double-quoted 0 [1  9]: 32 32 32 32 32 32 32 32 97 |        a|
+unt deb0 <1> char, double-quoted 0 [1  16]: 32 32 32 32 32 32 32 32 97 32 32 32 32 32 32 32 |        a       |
+unt num error <>: untabify: T must be a string or cellstring
+unt none error <Octave:invalid-fun-call>: Invalid call to untabify
+unt empty <1> char, double-quoted 1 [0  0]:  ||
+unt notab <1> char, double-quoted 0 [1  4]: 97 98 99 32 |abc |
+unt notab sq <1> char, double-quoted 0 [1  4]: 97 98 99 32 |abc |
+unt 0 error <>: blanks: N must be a non-negative integer
+unt 1 <1> char, double-quoted 0 [1  3]: 97 32 98 |a b|
+unt cell num error <>: untabify: T must be a string or cellstring
+unt lead <1> char, double-quoted 0 [1  9]: 32 32 32 32 32 32 32 32 97 |        a|
+unt long <1> char, double-quoted 0 [1  17]: 97 98 99 100 101 102 103 104 32 32 32 32 32 32 32 32 120 |abcdefgh        x|
+unt cellcol <1> cell [2  1]
+unt cellcol <1>{1} char, double-quoted 0 [1  9]: 32 32 32 32 32 32 32 32 97 |        a|
+unt cellcol <1>{2} char, double-quoted 0 [1  9]: 97 98 99 32 32 32 32 32 100 |abc     d|
+unt mat2 <1> char, double-quoted 0 [2  6]: 32 97 32 98 32 99 32 32 97 32 98 32 | a b c  a b |
+unt notab deb <1> char, double-quoted 0 [1  3]: 97 98 99 |abc|
+unt 4args error <Octave:invalid-fun-call>: untabify: function called with too many inputs
+unt cell mat <1> cell [1  2]
+unt cell mat <1>{1} char, double-quoted 0 [2  9]: 32 98 32 98 32 32 32 32 32 32 32 32 32 32 32 32 97 32 | b b            a |
+unt cell mat <1>{2} char, double-quoted 1 [0  0]:  ||
+unt 2.5 error <>: blanks: N must be a non-negative integer
+unt nl <1> char, double-quoted 0 [1  9]: 97 98 10 32 32 32 32 32 99 |ab
+     c|
+unt cell deb <1> cell [1  2]
+unt cell deb <1>{1} char, double-quoted 0 [1  9]: 32 32 32 32 32 32 32 32 97 |        a|
+unt cell deb <1>{2} char, double-quoted 0 [1  1]: 98 |b|
+unt notab cell <1> cell [1  2]
+unt notab cell <1>{1} char, double-quoted 0 [1  1]: 97 |a|
+unt notab cell <1>{2} char, double-quoted 0 [1  2]: 98 99 |bc|
+unt str tw <1> char, double-quoted 0 [1  57]: 97 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 98 |a                                                       b|
+unt 0x0cell <1> cell [0  0]
+unt lead sq <1> char, double-quoted 0 [1  9]: 97 32 32 32 32 32 32 32 98 |a       b|
+sj r <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj2 r <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj l <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj2 l <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj leftx <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj2 leftx <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj LEFT <1> char, double-quoted 0 [1  4]: 97 32 32 32 |a   |
+sj2 LEFT <1> char, double-quoted 0 [1  4]: 97 32 32 32 |a   |
+sj rx <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj2 rx <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj c <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj2 c <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj CENTER <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj2 CENTER <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj lx <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj2 lx <1> char, double-quoted 0 [1  4]: 32 97 32 32 | a  |
+sj cell <1> char, double-quoted 0 [1  2]: 97 32 |a |
+nz <1> char, double-quoted 0 [1  4]: 97 32 32 98 |a  b|
+nz2 error <>: blanks: N must be a non-negative integer
+nz3 error <>: untabify: T must be a string or cellstring
+nz4 <1> char, double-quoted 0 [1  9]: 120 32 32 32 32 32 32 32 121 |x       y|
+nz5 <1> char, double-quoted 0 [2  4]: 97 98 32 99 32 32 32 32 |ab c    |
+nz6 <1> char, double-quoted 0 [1  3]: 32 32 97 |  a|
+nz7 <1> char, double-quoted 0 [2  2]: 97 99 98 32 |acb |
+nz8 <1> char, double-quoted 0 [0  3]:  ||
+nz10 <1> cell [0  0]

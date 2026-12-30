@@ -1,0 +1,93 @@
+d2b <1> char, double-quoted 0 [1  5]: 49 49 49 50 48 |11120|
+d2b 0 <1> char, double-quoted 0 [1  1]: 48 |0|
+d2b vec <1> char, double-quoted 0 [4  2]: 48 49 48 50 49 69 50 56 |01021E28|
+d2b len <1> char, double-quoted 0 [1  8]: 48 48 48 48 48 49 48 49 |00000101|
+d2b len short <1> char, double-quoted 0 [1  7]: 49 49 49 49 48 49 49 |1111011|
+d2b sym <1> char, double-quoted 0 [1  5]: 101 101 101 105 97 |eeeia|
+d2b sym len <1> char, double-quoted 0 [1  6]: 97 97 97 98 97 98 |aaabab|
+d2b symdup error <>: dec2base: symbols representing digits must be unique
+d2b symsp error <>: dec2base: whitespace characters are not valid symbols
+d2b base1 error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+d2b base37 error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+d2b base36 <1> char, double-quoted 0 [3  2]: 48 49 90 90 48 90 |01ZZ0Z|
+d2b base2.5 error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+d2b cell <1> char, double-quoted 0 [4  3]: 48 48 48 49 48 49 48 49 49 48 50 50 |000101011022|
+d2b str error <>: dec2base: input must be real numbers
+d2b empty error <Octave:index-out-of-bounds>: str(_,1): out of bound 0 (dimensions are 0x0)
+d2b none error <Octave:invalid-fun-call>: Invalid call to dec2base
+d2b 1 error <Octave:invalid-fun-call>: Invalid call to dec2base
+d2b int8 <1> char, double-quoted 0 [1  5]: 49 48 50 48 49 |10201|
+d2b uint64 <1> char, double-quoted 0 [1  3]: 49 48 48 |100|
+d2b single <1> char, double-quoted 0 [1  5]: 49 48 50 48 49 |10201|
+d2b true <1> char, double-quoted 0 [1  1]: 49 |1|
+d2b big <1> char, double-quoted 0 [1  16]: 52 53 48 51 53 57 57 54 50 55 51 55 48 52 57 54 |4503599627370496|
+d2b 2^53 <1> char, double-quoted 0 [1  16]: 57 48 48 55 49 57 57 50 53 52 55 52 48 57 57 50 |9007199254740992|
+d2b flint <1> char, double-quoted 0 [1  14]: 49 70 70 70 70 70 70 70 70 70 70 70 70 70 |1FFFFFFFFFFFFF|
+d2b 2^60 <1> char, double-quoted 0 [1  19]: 49 49 53 50 57 50 49 53 48 52 54 48 54 56 52 55 48 48 48 |1152921504606847000|
+d2b frac <1> char, double-quoted 0 [1  1]: 48 |0|
+d2b frac2 <1> char, double-quoted 0 [1  3]: 49 48 49 |101|
+d2b frac3 <1> char, double-quoted 0 [1  1]: 48 |0|
+d2b frac len <1> char, double-quoted 0 [1  6]: 48 48 48 49 48 49 |000101|
+d2b frac decimals <1> char, double-quoted 0 [1  12]: 48 48 48 49 48 49 46 48 49 48 48 48 |000101.01000|
+d2b frac dec1 <1> char, double-quoted 0 [1  8]: 48 48 48 49 48 49 46 48 |000101.0|
+d2b fracvec <1> char, double-quoted 0 [2  3]: 48 49 48 49 49 48 |010110|
+d2b mix <1> char, double-quoted 0 [2  3]: 48 49 48 49 49 48 |010110|
+d2b int dec <1> char, double-quoted 0 [1  10]: 48 48 48 49 48 49 46 48 48 48 |000101.000|
+d2b len -1 error <>: dec2base: LEN must be a non-negative integer
+d2b len 1.5 error <>: dec2base: LEN must be a non-negative integer
+d2b len 0 <1> char, double-quoted 0 [1  3]: 49 48 49 |101|
+d2b len [] error <>: dec2base: LEN must be a non-negative integer
+d2b len vec error <>: dec2base: LEN must be a non-negative integer
+d2b dec bad <1> char, double-quoted 0 [1  3]: 49 48 49 |101|
+d2b sym frac <1> char, double-quoted 0 [1  3]: 98 97 98 |bab|
+d2b 5args error <Octave:invalid-fun-call>: dec2base: function called with too many inputs
+d2b base [] error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+d2b base vec error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+d2b cplx error <>: dec2base: input must be real numbers
+d2b struct error <>: dec2base: input must be real numbers
+d2b 3d <1> char, double-quoted 0 [4  2]: 48 48 49 49 49 50 48 49 |00111201|
+d2b col0 error <Octave:index-out-of-bounds>: str(_,1): out of bound 0 (dimensions are 0x0)
+d2b sym col <1> char, double-quoted 0 [1  3]: 98 97 98 |bab|
+d2b sym sq <1> char, double-quoted 0 [1  3]: 121 120 121 |yxy|
+d2b 0.1 10 <1> char, double-quoted 0 [1  1]: 48 |0|
+d2b pi <1> char, double-quoted 0 [1  1]: 51 |3|
+d2b 1/3 <1> char, double-quoted 0 [1  1]: 48 |0|
+d2b small <1> char, double-quoted 0 [1  1]: 48 |0|
+d2b pow <1> char, double-quoted 0 [8  6]: 48 48 48 48 48 48 48 49 48 48 48 48 48 49 50 48 48 48 48 49 50 48 50 48 48 49 50 48 50 48 50 48 50 48 50 48 50 48 50 48 50 48 50 48 50 48 50 48 |000000010000012000012020012020202020202020202020|
+d2b pow10 <1> char, double-quoted 0 [8  7]: 48 48 48 48 48 48 48 49 48 48 48 48 48 48 57 48 48 48 48 48 48 48 57 48 48 48 48 48 48 49 57 48 48 48 48 49 57 48 57 48 48 49 57 48 57 48 57 48 57 48 57 48 57 48 57 48 |00000001000000900000009000000190000190900190909090909090|
+d2b pow5 <1> char, double-quoted 0 [2  4]: 48 49 52 48 52 48 52 48 |01404040|
+d2b cellempty error <Octave:index-out-of-bounds>: str(_,1): out of bound 0 (dimensions are 0x0)
+d2b sgl frac <1> char, double-quoted 0 [1  1]: 48 |0|
+d2b sym dig <1> char, double-quoted 0 [1  2]: 49 48 |10|
+d2b symnul error <>: dec2base: whitespace characters are not valid symbols
+d2b base neg error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+d2b base cell error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+d2b base true error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+dd1 <1> char, double-quoted 0 [1  6]: 46 48 48 50 50 48 |.00220|
+dd2 <1> char, double-quoted 0 [2  7]: 48 49 48 49 48 48 46 46 50 49 48 48 48 48 |010100..210000|
+dd3 <1> char, double-quoted 0 [1  8]: 98 97 98 46 98 97 97 97 |bab.baaa|
+dd4 <1> char, double-quoted 0 [1  3]: 49 48 49 |101|
+dd6 <1> char, double-quoted 0 [1  12]: 48 48 51 46 49 52 49 53 57 50 54 53 |003.14159265|
+dd7 <1> char, double-quoted 0 [1  3]: 46 57 57 |.99|
+dd9 <1> char, double-quoted 0 [1  3]: 49 48 49 |101|
+dd10 <1> char, double-quoted 0 [1  4]: 50 46 67 48 |2.C0|
+dd11 <1> char, double-quoted 0 [1  13]: 46 49 48 48 48 48 48 48 48 48 48 48 48 |.100000000000|
+dd12 error <>: dec2base: LEN must be a non-negative integer
+dd13 <1> char, double-quoted 0 [1  21]: 46 51 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 |.30000000000000000000|
+dd14 <1> char, double-quoted 0 [1  4]: 46 55 48 48 |.700|
+dd15 <1> char, double-quoted 0 [1  8]: 48 46 49 48 48 48 48 48 |0.100000|
+dd17 <1> char, double-quoted 0 [1  3]: 46 50 57 |.29|
+dd18 error <>: dec2base: whitespace characters are not valid symbols
+dd19 error <>: dec2base: symbols representing digits must be unique
+dd20 <1> char, double-quoted 0 [1  8]: 49 54 55 55 55 50 49 54 |16777216|
+dd21 <1> char, double-quoted 0 [1  1]: 49 |1|
+dd22 <1> char, double-quoted 0 [1  7]: 48 48 70 70 46 48 48 |00FF.00|
+dd23 error <>: dec2base: BASE must be an integer between 2 and 36, or a string of symbols
+dd24 error <>: dec2base: input must be real numbers
+dd25 error <>: dec2base: LEN must be a non-negative integer
+dd26 <1> char, double-quoted 0 [1  3]: 49 48 49 |101|
+dd27 <1> char, double-quoted 0 [1  3]: 49 48 49 |101|
+dd28 error <>: dec2base: LEN must be a non-negative integer
+dd30 <1> char, double-quoted 0 [1  4]: 48 49 48 49 |0101|
+dd31 <1> char, double-quoted 0 [1  3]: 169 195 169
+dd32 <1> char, double-quoted 0 [1  5]: 48 48 49 48 49 |00101|
