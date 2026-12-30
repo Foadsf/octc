@@ -15,4 +15,5 @@ end
 rand("state",5); randn("state",5);
 A=round(randn(23,17)*3); B=randn(40,33); N=B; N([3 77 200 1000])=NaN; N(5)=Inf; N(9)=-Inf; N(:,4)=NaN; Q=reshape(randn(1,60),3,4,5); 
 all8("int",A); all8("real",B); all8("nan",N); all8("nd",Q); all8("row",B(1,:)); all8("col",B(:,1)); all8("scalar",2.5); all8("neg",-2.5); all8("empty",zeros(0,3)); all8("e",[]); all8("z",[0 -0 1 0 -0]);
-for n=1:9, M=B(1:4,1:4); h(sprintf("M^%d",n),M^n); end, h("sort big",sort(randn(5000,1))); [q,i]=sort(round(randn(5000,1)*50)); h("sort big i",i); h("0C",complex([0 0 0],[0 0 0]).^[2 -1 0]);
+M=max(-4,min(4,round(B(1:4,1:4)*2)))/2;  % products of these are exact, with or without fused multiply-add
+for n=1:9, h(sprintf("M^%d",n),M^n); end, h("sort big",sort(randn(5000,1))); [q,i]=sort(round(randn(5000,1)*50)); h("sort big i",i); h("0C",complex([0 0 0],[0 0 0]).^[2 -1 0]);
