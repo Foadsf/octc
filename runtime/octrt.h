@@ -41,6 +41,17 @@
 #include <math.h>   /* generated code uses NAN, INFINITY, floor, ... */
 #include <stdlib.h> /* ... free, malloc */
 #include <string.h> /* ... memcpy, strcmp */
+#if defined(_MSC_VER) && !defined(__clang__)
+/* The sign of Microsoft's NAN depends on the processor; Octave's NaN is positive, which typecast and num2hex show. */
+static __inline double oc_plain_nan(void) {
+  uint64_t b = 0x7FF8000000000000ULL;
+  double d;
+  memcpy(&d, &b, sizeof d);
+  return d;
+}
+#undef NAN
+#define NAN (oc_plain_nan())
+#endif
 
 /* Octave for Windows takes its inexact libm functions from the UCRT (ucrtbase.dll); other Windows
    toolchains link their own libm (or a static UCRT of another version), whose last bits differ.
