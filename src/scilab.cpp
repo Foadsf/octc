@@ -361,7 +361,21 @@ struct SciParser {
   }
 
   // ---------------------------------------------------------------- expressions
-  ExprP parseExpr() { return parseLogic(0); }
+  // Every recursive rule holds one of these, so that absurd nesting is an error and not a stack overflow.
+  int exprDepth = 0, blockDepth = 0;
+  struct Nested {
+    int &d;
+    Nested(SciParser &p, int &depth, int most, const char *what) : d(depth) {
+      if (d >= most) p.fail(std::string(what) + " nested more than " + std::to_string(most) + " deep");
+      d++;
+    }
+    ~Nested() { d--; }
+  };
+
+  ExprP parseExpr() {
+    Nested nest(*this, exprDepth, kMaxExprDepth, "expressions");
+    return parseLogic(0);
+  }
   ExprP parseLogic(int lvl) {
     static const char *ops[] = {"||", "&&", "|", "&"};
     if (lvl == 4) return parseCmp();
@@ -452,6 +466,7 @@ struct SciParser {
   }
   ExprP parseUnary() {
     if (isOp("-") || isOp("+") || isOp("~")) {
+      Nested nest(*this, exprDepth, kMaxExprDepth, "operators");
       Token t = next();
       ExprP x = parseUnary();
       if (t.text == "-" && x->k == EK::Num && !x->paren && x->num != 0) {
@@ -1132,6 +1147,7 @@ struct SciParser {
   }
 
   void parseStatement(Block &out) {
+    Nested nest(*this, blockDepth, kMaxBlockDepth, "statements");
     Block *save = stmts;
     stmts = &out;
     parseStatement1(out);

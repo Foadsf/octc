@@ -255,6 +255,12 @@ struct FnGen {
     S().strs.push_back(t);
     return t;
   }
+  // Release the temporaries of this scope now, except keep. A temporary that still refers to a variable makes the
+  // runtime copy that variable when it is changed.
+  void dropTemps(const std::vector<std::string> &keep) {
+    for (auto &t : S().temps)
+      if (std::find(keep.begin(), keep.end(), t) == keep.end()) sc("oc_unref(" + t + "); " + t + " = NULL;");
+  }
   std::string uniq(const char *p) { return std::string(p) + std::to_string(++tmpN); }
   void beginScope() { scopes.push_back(new Scope()); }
   // close scope and emit it as a C block into the function body
@@ -324,6 +330,7 @@ struct FnGen {
   void tbAt(int l, int c);
   void tbAtExpr(const ExprP &e);
   std::string undef(const std::string &name, int l, int c);
+  bool genAppend(const std::string &root, const ExprP &rhs);
   void genAssign(const StmtP &s);
   void genMultiAssign(const StmtP &s);
   void genExprStmt(const StmtP &s);
@@ -1538,7 +1545,7 @@ void FnGen::addLoadedNames(const Block &b) {
   std::vector<std::string> ids;
   collectFreeIds(b, ids);
   for (auto &n : ids)
-    if (!isVar(n) && !G.findFn(n, fileId) && !isBuiltin(n) && n != "load") addVar(n);
+    if (!isVar(n) && !G.findFn(n, fileId) && !isBuiltin(n) && !kCompilerSpecial.count(n) && n != "load") addVar(n);
 }
 // ---------------------------------------------------------------- expressions
 bool FnGen::isCsList(const ExprP &e) const {
@@ -2037,6 +2044,11 @@ std::string FnGen::gx(const ExprP &e) {
       return t;
     }
     case EK::Bin: {
+      if (!sci && e->op == B_MUL && e->a->k == EK::Postfix && (e->a->op == U_CTRANSPOSE || e->a->op == U_TRANSPOSE)) {
+        std::string a = gx(e->a->a), b = gx(e->b), t = tmp();
+        sc(t + " = oc_tmul(" + (e->a->op == U_CTRANSPOSE ? "OC_OP_CTRANSPOSE" : "OC_OP_TRANSPOSE") + ", " + a + ", " + b + ");");
+        return t;
+      }
       std::string a = gx(e->a);
       std::string b = gx(e->b);
       std::string t = tmp();
@@ -2305,7 +2317,7 @@ void FnGen::assignTo(const ExprP &lhs, const std::string &val, bool print) {
     for (ExprP r = lhs; r->k != EK::Id; r = r->a) chain.push_back(r);
     std::reverse(chain.begin(), chain.end());
     std::string subs = uniq("sub");
-    std::vector<std::string> lists;
+    std::vector<std::string> lists, peeks;
     sc("oc_sub " + subs + "[" + std::to_string(chain.size()) + "];");
     for (size_t k = 0; k < chain.size(); k++) {
       ExprP c = chain[k];
@@ -2342,6 +2354,7 @@ void FnGen::assignTo(const ExprP &lhs, const std::string &val, bool print) {
         std::string base = "NULL";
         if (usesEnd) {
           base = tmp();
+          peeks.push_back(base);
           sc(base + " = oc_peek(" + v.lv + ", " + std::to_string(k) + ", " + subs + ");");
         }
         std::string arr, cnt, ln;
@@ -2353,10 +2366,37 @@ void FnGen::assignTo(const ExprP &lhs, const std::string &val, bool print) {
         if (!ln.empty()) lists.push_back(ln);  // must stay alive until oc_assign
       }
     }
+    for (auto &b : peeks) sc("oc_unref(" + b + "); " + b + " = NULL;");  // or the assignment would copy the array
     sc("oc_assign(&" + v.lv + ", " + std::to_string(chain.size()) + ", " + subs + ", " + val + ");");
     for (auto &ln : lists) sc("oc_list_free(&" + ln + ");");
   }
   if (print) display(v.lv, root);
+}
+
+// x = [x, a, ...] and x = [x; a; ...] add to x in place when nothing else refers to it
+bool FnGen::genAppend(const std::string &root, const ExprP &rhs) {
+  if (rhs->k != EK::Matrix || rhs->rows.empty() || rhs->rows[0].empty()) return false;
+  const ExprP &x = rhs->rows[0][0];
+  if (x->k != EK::Id || x->name != root || !isVar(root)) return false;
+  bool vert = rhs->rows.size() > 1;
+  std::vector<ExprP> parts;
+  for (auto &row : rhs->rows) {
+    if (vert && row.size() != 1) return false;
+    for (auto &e : row) {
+      if (isCsList(e)) return false;
+      parts.push_back(e);
+    }
+  }
+  if (parts.size() < 2) return false;
+  std::vector<std::string> ts;
+  for (auto &e : parts) ts.push_back(gx(e));
+  dropTemps(ts);
+  std::string arr = uniq("a"), decl = "OV *" + arr + "[" + std::to_string(ts.size()) + "] = {";
+  for (size_t i = 0; i < ts.size(); i++) decl += (i ? ", " : "") + ts[i];
+  sc(decl + "};");
+  for (auto &t : ts) sc(t + " = NULL;");
+  sc("oc_append(&" + vars[root].lv + ", " + std::to_string(ts.size()) + ", " + arr + ", " + (vert ? "1" : "0") + ");");
+  return true;
 }
 
 void FnGen::genAssign(const StmtP &s) {
@@ -2373,13 +2413,22 @@ void FnGen::genAssign(const StmtP &s) {
   }
   beginScope();
   std::string root = rootName(lhs);
-  if (lhs->k == EK::Id) {
+  if (lhs->k == EK::Id && !sci && genAppend(root, rhs)) {
+    if (s->print) display(vars[root].lv, root);
+  } else if (lhs->k == EK::Id) {
     std::string t = gx(rhs);
     if (sci && root[0] == '%' && sciPredef(root)) sc("oc_error(\"Redefining permanent variable.\\n\");");
     sc("oc_set(&" + vars[root].lv + ", " + t + "); " + t + " = NULL;");
     if (s->print) display(vars[root].lv, root);
   } else {
-    std::string t = gx(rhs);
+    std::string t;
+    bool blank = (rhs->k == EK::Matrix && rhs->rows.empty()) || (rhs->k == EK::Str && rhs->str.empty());
+    if (!sci && blank && lhs->k == EK::Index && lhs->brk == '(') {
+      t = tmp();
+      sc(t + " = oc_null(" + (rhs->k == EK::Str ? "OC_CHAR" : "OC_DOUBLE") + ");");
+    } else
+      t = gx(rhs);
+    dropTemps({t});
     assignTo(lhs, t, s->print);
   }
   endScope();

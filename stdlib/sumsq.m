@@ -3,6 +3,21 @@ function y = sumsq (x, dim)
   if (nargin < 1)
     print_usage ();
   end
+  cls = "";
+  if (nargin > 1 && ischar (dim))
+    if (strcmp (dim, "native") && ! islogical (x))
+      cls = class (x);
+    end
+    t = double (x);
+    y = sum (real (t) .^ 2 + imag (t) .^ 2);
+    if (! isempty (cls))
+      y = cast (y, cls);
+    end
+    return;
+  end
+  if (isinteger (x))
+    x = double (x);
+  end
   if (isreal (x))
     t = x .* x;
   else

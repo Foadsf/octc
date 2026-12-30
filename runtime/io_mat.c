@@ -18,7 +18,7 @@ static int io_mat_is(const unsigned char *d, size_t n) { return n >= 128 && !mem
 typedef struct {
   const unsigned char *d;
   size_t n, p;
-  int swap;
+  int swap, depth;
 } io_mr;
 
 static uint32_t io_mr_u32(const io_mr *r, const unsigned char *p) {
@@ -35,20 +35,21 @@ static uint16_t io_mr_u16(const io_mr *r, const unsigned char *p) {
 /* read the next data element tag: returns type/len/data pointer; advances r->p */
 static int io_mr_tag(io_mr *r, uint32_t *type, size_t *len, const unsigned char **data) {
   uint32_t t;
-  if (r->p + 8 > r->n) return 0;
+  if (r->n < 8 || r->p > r->n - 8) return 0;
   t = io_mr_u32(r, r->d + r->p);
   if ((t >> 16) != 0) {
     /* small data element */
     *type = t & 0xffff;
     *len = t >> 16;
     *data = r->d + r->p + 4;
+    if (*len > r->n - r->p - 4) return 0;
     r->p += 8;
     return 1;
   }
   *type = t;
   *len = io_mr_u32(r, r->d + r->p + 4);
   *data = r->d + r->p + 8;
-  if (r->p + 8 + *len > r->n) {
+  if (*len > r->n - r->p - 8) {
     /* Octave can declare more bytes than it wrote for the last element */
     if (*type == IO_miMATRIX && r->p + 8 < r->n) *len = r->n - (r->p + 8);
     else return 0;
@@ -117,6 +118,11 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
   OV *res = NULL;
   size_t fl;
   const unsigned char *fd;
+  if (name) name[0] = 0;
+  if (r->depth > 200) {
+    *err = "arrays nested too deeply in MAT-file";
+    return NULL;
+  }
   if (!io_mr_tag(r, &type, &len, &data)) {
     *err = "truncated MAT-file";
     return NULL;
@@ -134,6 +140,7 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
     r2.n = inf.n;
     r2.p = 0;
     r2.swap = r->swap;
+    r2.depth = r->depth + 1;
     v = io_mat_read_matrix(&r2, name, ncap, err);
     io_buf_free(&inf);
     return v;
@@ -142,10 +149,12 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
     *err = "unsupported data element in MAT-file";
     return NULL;
   }
+  if (len == 0) return oc_alloc(OC_DOUBLE, 0, 0); /* how MATLAB writes an empty element */
   sub.d = data;
   sub.n = len;
   sub.p = 0;
   sub.swap = r->swap;
+  sub.depth = r->depth + 1;
   /* array flags */
   if (!io_mr_tag(&sub, &ft, &fl, &fd) || fl < 8) {
     *err = "corrupt MAT-file";
@@ -160,13 +169,17 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
     *err = "corrupt MAT-file";
     return NULL;
   }
-  nd = (int)(fl / 4);
-  if (nd < 2 || nd > OC_MAXDIMS) {
+  if (fl / 4 < 2 || fl / 4 > OC_MAXDIMS) {
     *err = "unsupported dimensions in MAT-file";
     return NULL;
   }
+  nd = (int)(fl / 4);
   for (i = 0; i < nd; i++) {
     dims[i] = (oc_idx)(int32_t)io_mr_u32(&sub, fd + 4 * i);
+    if (dims[i] < 0 || (dims[i] && n > INT64_MAX / 64 / dims[i])) {
+      *err = "corrupt MAT-file";
+      return NULL;
+    }
     n *= dims[i];
   }
   /* name */
@@ -179,7 +192,12 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
     memcpy(name, fd, k);
     name[k] = 0;
   }
+  /* every element of a cell or struct array takes at least a tag: ask for no memory the file cannot fill */
   if (cls == IO_mxCELL) {
+    if ((uint64_t)n > (sub.n - sub.p) / 8) {
+      *err = "corrupt MAT-file";
+      return NULL;
+    }
     res = oc_alloc_nd(OC_CELL, nd, dims);
     for (i = 0; i < n; i++) {
       OV *e = io_mat_read_matrix(&sub, NULL, 0, err);
@@ -210,7 +228,7 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
         return NULL;
       }
     }
-    if (!io_mr_tag(&sub, &nlt, &nll, &nld) || !io_mr_tag(&sub, &ftype, &fnl, &fnd)) {
+    if (!io_mr_tag(&sub, &nlt, &nll, &nld) || nll < 4 || !io_mr_tag(&sub, &ftype, &fnl, &fnd)) {
       *err = "corrupt MAT-file";
       return NULL;
     }
@@ -220,6 +238,10 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
       return NULL;
     }
     nf = (int)(fnl / (size_t)namelen);
+    if (nf && (uint64_t)n > (sub.n - sub.p) / 8 / (uint64_t)nf) {
+      *err = "corrupt MAT-file";
+      return NULL;
+    }
     s = oc_struct_new(dims[0], 1);
     {
       oc_idx c = 1;
@@ -233,7 +255,11 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
       size_t k = (size_t)namelen < sizeof fname - 1 ? (size_t)namelen : sizeof fname - 1;
       memcpy(fname, fnd + (size_t)f * (size_t)namelen, k);
       fname[k] = 0;
-      oc_struct_addfield(s, fname);
+      if (oc_struct_addfield(s, fname) != f) { /* the name occurs twice */
+        oc_unref(s);
+        *err = "corrupt MAT-file";
+        return NULL;
+      }
     }
     for (e = 0; e < n; e++)
       for (f = 0; f < nf; f++) {
@@ -270,20 +296,18 @@ static OV *io_mat_read_matrix(io_mr *r, char *name, size_t ncap, const char **er
         return NULL;
     }
     if (logical && oc != OC_LOGICAL) oc = OC_LOGICAL;
-    res = oc_alloc_nd(oc, nd, dims);
     if (!io_mr_tag(&sub, &ft, &fl, &fd)) {
-      if (n == 0) return res;
-      oc_unref(res);
+      if (n == 0) return oc_alloc_nd(oc, nd, dims);
       *err = "corrupt MAT-file";
       return NULL;
     }
     {
       int sz = io_mi_size(ft);
       if (!sz || (oc_idx)(fl / (size_t)sz) < n) {
-        oc_unref(res);
         *err = "corrupt MAT-file";
         return NULL;
       }
+      res = oc_alloc_nd(oc, nd, dims);
       for (i = 0; i < n; i++) res->re[i] = io_mi_get(r, ft, fd + (size_t)i * (size_t)sz);
       if (oc == OC_CHAR && ft == IO_miUTF8) {
         /* multibyte sequences are kept as bytes, like Octave's char arrays */
@@ -319,6 +343,7 @@ static void io_mat_load_all(const unsigned char *d, size_t n, io_vars *out) {
   r.d = d;
   r.n = n;
   r.p = 128;
+  r.depth = 0;
   r.swap = io_u16(d + 126) != 0x4d49; /* 'IM' little endian */
   if (r.swap && io_u16(d + 126) != 0x494d) oc_error("load: unable to determine file format");
   while (r.p + 8 <= r.n) {

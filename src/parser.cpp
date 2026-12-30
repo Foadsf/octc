@@ -55,8 +55,22 @@ struct Parser {
     return e;
   }
 
+  // Every recursive rule holds one of these, so that absurd nesting is an error and not a stack overflow.
+  int exprDepth = 0, blockDepth = 0;
+  struct Nested {
+    int &d;
+    Nested(Parser &p, int &depth, int most, const char *what) : d(depth) {
+      if (d >= most) p.fail(std::string("parse error: ") + what + " nested more than " + std::to_string(most) + " deep");
+      d++;
+    }
+    ~Nested() { d--; }
+  };
+
   // ---------------------------------------------------------------- expressions
-  ExprP parseExpr() { return parseOrOr(); }
+  ExprP parseExpr() {
+    Nested nest(*this, exprDepth, kMaxExprDepth, "expressions");
+    return parseOrOr();
+  }
 
   ExprP parseOrOr() {
     ExprP l = parseAndAnd();
@@ -186,6 +200,7 @@ struct Parser {
   }
   ExprP parseUnary() {
     if (isOp("-") || isOp("+") || isOp("!") || isOp("~") || isOp("++") || isOp("--")) {
+      Nested nest(*this, exprDepth, kMaxExprDepth, "operators");
       Token t = next();
       ExprP x = parseUnary();
       if (t.text == "++" || t.text == "--") {
@@ -203,7 +218,7 @@ struct Parser {
       }
       if (t.text == "-") {
         // fold negative numeric literals
-        if (x->k == EK::Num && !x->paren) {
+        if (x->k == EK::Num && !x->paren && !x->imag) {  // -1i is -0-1i
           x->num = -x->num;
           x->str = "-" + x->str;
           return x;
@@ -222,6 +237,7 @@ struct Parser {
   }
   ExprP parsePowerOperand() {
     if (isOp("-") || isOp("+") || isOp("!") || isOp("~")) {
+      Nested nest(*this, exprDepth, kMaxExprDepth, "operators");
       Token t = next();
       ExprP x = parsePowerOperand();
       ExprP e = mk(EK::Un, t);
@@ -687,6 +703,7 @@ struct Parser {
   }
 
   StmtP parseStatement() {
+    Nested nest(*this, blockDepth, kMaxBlockDepth, "statements");
     const Token t = cur();
     if (t.kind == T::Kw) {
       const std::string &w = t.text;

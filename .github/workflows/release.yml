@@ -44,7 +44,7 @@ jobs:
             chmod 755 dist/octc-bare
             rm -rf build-alpine
           '
-          file dist/octc-bare | tee /dev/stderr | grep -q "statically linked"
+          file dist/octc-bare | tee /dev/stderr | grep -Eq "statically linked|static-pie linked"
       - name: Embed pruned C11 backend
         run: |
           URL="https://ziglang.org/download/${ZIG_VERSION}/zig-${{ matrix.zig_arch }}-linux-${ZIG_VERSION}.tar.xz"
@@ -87,8 +87,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-armv7,   pkg: g++-arm-linux-gnueabihf, cxx: arm-linux-gnueabihf-g++, qemu: qemu-arm,     zig_arch: arm }
-          - { target: linux-riscv64, pkg: g++-riscv64-linux-gnu,   cxx: riscv64-linux-gnu-g++,   qemu: qemu-riscv64, zig_arch: riscv64 }
+          - { target: linux-armv7,   pkg: g++-arm-linux-gnueabihf, cxx: arm-linux-gnueabihf-g++, qemu: qemu-arm,     zig_arch: arm,     link: -static }  # its glibc has no rcrt1.o
+          - { target: linux-riscv64, pkg: g++-riscv64-linux-gnu,   cxx: riscv64-linux-gnu-g++,   qemu: qemu-riscv64, zig_arch: riscv64, link: -static-pie -fPIE }
     steps:
       - uses: actions/checkout@v6
       - name: Install cross-compiler and QEMU
@@ -102,11 +102,11 @@ jobs:
           cmake -DSTD_DIR="$PWD/stdlib" -DOUT="$PWD/build-cross/gen/stdlib_embed.inc" -P "$PWD/cmake/embed_stdlib.cmake"
           cmake -DSTD_DIR="$PWD/stdlib/scilab" -DOUT="$PWD/build-cross/gen/stdlib_sci_embed.inc" "-DPATTERN=*.sci" \
             -DTABLE_NAME=kOctcSciStdlib -DPREFIX=kSci_ -P "$PWD/cmake/embed_stdlib.cmake"
-          ${{ matrix.cxx }} -std=c++17 -O2 -s -static \
+          ${{ matrix.cxx }} -std=c++17 -O2 -s -fstack-protector-strong ${{ matrix.link }} \
             -I build-cross/gen -I src \
             src/main.cpp src/lexer.cpp src/parser.cpp src/scilab.cpp src/codegen.cpp src/toolchain_bundle.cpp src/pe_resources.cpp \
             -o dist/octc-bare
-          file dist/octc-bare | tee /dev/stderr | grep -q "statically linked"
+          file dist/octc-bare | tee /dev/stderr | grep -Eq "statically linked|static-pie linked"
       - name: Embed pruned C11 backend
         run: |
           URL="https://ziglang.org/download/${ZIG_VERSION}/zig-${{ matrix.zig_arch }}-linux-${ZIG_VERSION}.tar.xz"

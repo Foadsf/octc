@@ -154,7 +154,7 @@ static void io_jrestart(io_jdec *s) {
 static void io_jdecode_block_base(io_jdec *s, io_jcomp *c, int16_t *blk) {
   int t = io_jdecode(s, &s->dc[c->dc_tbl]), k;
   int diff = t ? io_jextend(io_jgetbits(s, t), t) : 0;
-  c->dcpred += diff;
+  c->dcpred = (int16_t)(c->dcpred + diff); /* 16 bits hold every valid value */
   blk[0] = (int16_t)c->dcpred;
   for (k = 1; k < 64;) {
     int rs = io_jdecode(s, &s->ac[c->ac_tbl]), r = rs >> 4, sz = rs & 15;
@@ -175,7 +175,7 @@ static void io_jdecode_block_prog(io_jdec *s, io_jcomp *c, int16_t *blk, int ss,
     if (ah == 0) {
       int t = io_jdecode(s, &s->dc[c->dc_tbl]);
       int diff = t ? io_jextend(io_jgetbits(s, t), t) : 0;
-      c->dcpred += diff;
+      c->dcpred = (int16_t)(c->dcpred + diff);
       blk[0] = (int16_t)(c->dcpred * (1 << al));
     } else if (io_jgetbits(s, 1)) {
       blk[0] = (int16_t)(blk[0] | (1 << al));
@@ -406,7 +406,8 @@ static void io_jidct(const int16_t *in, const uint16_t *q, unsigned char *out, i
 
 /* libjpeg "fancy" triangle-filter upsampling to full resolution (stride = output width). */
 static unsigned char *io_jupsample(const io_jdec *s, const io_jcomp *c) {
-  int hx = s->hmax / c->h, vx = s->vmax / c->v;
+  int exact = s->hmax % c->h == 0 && s->vmax % c->v == 0; /* otherwise (3 to 2, 4 to 3) take the nearest sample */
+  int hx = exact ? s->hmax / c->h : 0, vx = exact ? s->vmax / c->v : 0;
   int ow = s->w, oh = s->h, x, y;
   unsigned char *o = (unsigned char *)oc_malloc((size_t)ow * (size_t)oh);
   const unsigned char *p = c->plane;
@@ -486,10 +487,10 @@ static unsigned char *io_jupsample(const io_jdec *s, const io_jcomp *c) {
   }
   /* replicate */
   for (y = 0; y < oh; y++) {
-    int iy = y / vx;
+    int iy = y * c->v / s->vmax;
     if (iy > c->ph - 1) iy = c->ph - 1;
     for (x = 0; x < ow; x++) {
-      int ix = x / hx;
+      int ix = x * c->h / s->hmax;
       if (ix > pw - 1) ix = pw - 1;
       o[(size_t)y * (size_t)ow + (size_t)x] = p[(size_t)iy * (size_t)pw + (size_t)ix];
     }
@@ -552,7 +553,7 @@ static int io_jpeg_decode(const unsigned char *d, size_t n, io_img *im, const ch
           if (tq > 3) goto badseg;
           for (k = 0; k < 64; k++) {
             if (pq) {
-              if (p + 1 >= slen + 1) goto badseg;
+              if (p + 1 >= slen) goto badseg;
               s->qt[tq][io_zigzag[k]] = (uint16_t)((seg[p] << 8) | seg[p + 1]);
               p += 2;
             } else {
@@ -575,6 +576,8 @@ static int io_jpeg_decode(const unsigned char *d, size_t n, io_img *im, const ch
           }
           if (total > 256 || p + 17 + total > slen) goto badseg;
           memcpy(t->vals, seg + p + 17, (size_t)total);
+          for (k = 0; k < total && !tc; k++)
+            if (t->vals[k] > 15) goto badseg; /* number of bits of a DC difference */
           t->present = 1;
           io_jhuff_build(t);
           p += 17 + total;
@@ -595,6 +598,10 @@ static int io_jpeg_decode(const unsigned char *d, size_t n, io_img *im, const ch
         s->w = (seg[3] << 8) | seg[4];
         s->ncomp = seg[5];
         if (s->w <= 0 || s->h <= 0 || s->ncomp < 1 || s->ncomp > 4 || slen < 6 + 3 * s->ncomp) goto badseg;
+        if (io_img_absurd(s->w, s->h, n)) {
+          s->err = "the file is too short for its image size";
+          goto fail;
+        }
         s->hmax = s->vmax = 1;
         for (i = 0; i < s->ncomp; i++) {
           io_jcomp *c = &s->comp[i];
@@ -624,7 +631,7 @@ static int io_jpeg_decode(const unsigned char *d, size_t n, io_img *im, const ch
         goto fail;
       } else if (marker == 0xDA) {
         int ns, sc[4], ss, se, ah, al, k;
-        if (!have_sof) goto badseg;
+        if (!have_sof || slen < 1) goto badseg;
         ns = seg[0];
         if (ns < 1 || ns > 4 || slen < 4 + 2 * ns) goto badseg;
         for (k = 0; k < ns; k++) {
@@ -645,6 +652,8 @@ static int io_jpeg_decode(const unsigned char *d, size_t n, io_img *im, const ch
           ss = 0;
           se = 63;
           ah = al = 0;
+        } else if (al > 13 || se > 63 || (ss == 0 ? se != 0 : (ss > se || ns != 1))) {
+          goto badseg;
         }
         s->pos = pos + 2 + (size_t)len;
         io_jscan(s, sc, ns, ss, se, ah, al);

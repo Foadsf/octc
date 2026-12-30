@@ -116,6 +116,37 @@ GM_ATTR static void GM_FN(gemvt)(oc_idx m, oc_idx n, double al, const double *A,
   }
 }
 
+/* The dot product of x and y in the order that OpenBLAS adds on AVX-512 machines, so that the last digits are Octave's
+   there: 32 interleaved sums folded into 16, one more step of 16, then groups of four with two roundings per term and
+   up to three single terms. The vector length does not matter. */
+#define GM_DV (32 / GM_VL)
+GM_ATTR static double GM_FN(dot)(oc_idx n, const double *x, const double *y) {
+  oc_idx i = 0;
+  double r[32], v[4], t;
+  int q, j;
+  memset(r, 0, sizeof r);
+  if (n >= 32) {
+    GM_V s[GM_DV];
+    for (q = 0; q < GM_DV; q++) s[q] = GM_SPL(0.0);
+    for (; i + 32 <= n; i += 32)
+      for (q = 0; q < GM_DV; q++) s[q] = GM_FMA(GM_LD(x + i + q * GM_VL), GM_LD(y + i + q * GM_VL), s[q]);
+    for (q = 0; q < GM_DV; q++) GM_ST(r + q * GM_VL, s[q]);
+    for (q = 0; q < 4; q++)
+      for (j = 0; j < 4; j++) r[4 * q + j] = r[8 * q + j] + r[8 * q + j + 4];
+  }
+  if (i + 16 <= n) {
+    for (q = 0; q < 16; q++) r[q] = GM_SFMA(x[i + q], y[i + q], r[q]);
+    i += 16;
+  }
+  for (j = 0; j < 4; j++) v[j] = ((r[j] + r[4 + j]) + r[8 + j]) + r[12 + j];
+  t = (v[0] + v[2]) + (v[1] + v[3]);
+  for (; i + 4 <= n; i += 4)
+    for (q = 0; q < 4; q++) t += x[i + q] * y[i + q];
+  for (; i < n; i++) t = GM_SFMA(x[i], y[i], t);
+  return t;
+}
+#undef GM_DV
+
 /* cnt plane rotations on adjacent columns: columns j and j+1 of the m-row A become c x + s y and c y - s x,
    for j = 0 .. cnt-1, or from cnt-1 down to 0 when back is set */
 GM_ATTR static void GM_FN(rots)(oc_idx m, oc_idx cnt, const double *c, const double *s, double *A, oc_idx lda, int back) {
@@ -243,7 +274,7 @@ GM_ATTR static void GM_FN(direct)(oc_idx m, oc_idx n, oc_idx k, double al, const
 }
 
 static const gm_ops GM_FN(ops) = {GM_MR, GM_NR, GM_MC, GM_FUSED, GM_FN(ker), GM_FN(packa), GM_FN(packb), GM_FN(axpy), GM_FN(direct),
-                                  GM_FN(gemvt), GM_FN(rots)};
+                                  GM_FN(gemvt), GM_FN(rots), GM_FN(dot)};
 
 #undef GM_MR
 #undef GM_LV

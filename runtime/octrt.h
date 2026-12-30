@@ -41,6 +41,17 @@
 #include <math.h>   /* generated code uses NAN, INFINITY, floor, ... */
 #include <stdlib.h> /* ... free, malloc */
 #include <string.h> /* ... memcpy, strcmp */
+#if defined(_MSC_VER) && !defined(__clang__)
+/* The sign of Microsoft's NAN depends on the processor; Octave's NaN is positive, which typecast and num2hex show. */
+static __inline double oc_plain_nan(void) {
+  uint64_t b = 0x7FF8000000000000ULL;
+  double d;
+  memcpy(&d, &b, sizeof d);
+  return d;
+}
+#undef NAN
+#define NAN (oc_plain_nan())
+#endif
 
 /* Octave for Windows takes its inexact libm functions from the UCRT (ucrtbase.dll); other Windows
    toolchains link their own libm (or a static UCRT of another version), whose last bits differ.
@@ -220,6 +231,8 @@ OV *oc_scalar(double x);
 OV *oc_complex(double re, double im);
 OV *oc_logical(int b);
 OV *oc_typed_scalar(oc_class cls, double x);          /* saturates for int classes */
+#define OC_NULL_MAGIC 5
+OV *oc_null(int cls);                                 /* the literal [] or '' assigned to x(...): deletes */
 OV *oc_empty(void);                                   /* 0x0 double */
 OV *oc_str(const char *s);                            /* 1xN char (0x0 for "") */
 OV *oc_strn(const char *s, size_t n);
@@ -255,6 +268,14 @@ OC_INLINE int oc_ischar(const OV *v) { return v->cls == OC_CHAR; }
 OC_INLINE int oc_isstr(const OV *v) { return v->cls == OC_CHAR && (v->r == 1 || oc_numel(v) == 0); }
 const char *oc_class_name(int cls);
 int oc_class_from_name(const char *name); /* -1 if unknown */
+/* the nearest whole number, halves away from zero, never -0; floor(x + 0.5) would be wrong just below 0.5 and above 2^52 */
+static inline double oc_round(double x) {
+  double t, d;
+  if (!(x > -4503599627370496.0 && x < 4503599627370496.0)) return x;
+  t = (double)(int64_t)x;
+  d = x - t;
+  return d >= 0.5 ? t + 1 : d <= -0.5 ? t - 1 : t;
+}
 double oc_saturate(int cls, double x);   /* round+saturate for int classes, float rounding for single */
 double oc_intmin(int cls);
 double oc_intmax(int cls);
@@ -264,6 +285,19 @@ oc_idx oc_to_index(const OV *v, const char *ctx);        /* positive integer */
 int oc_to_int(const OV *v, const char *ctx);
 char *oc_to_cstr(const OV *v);                           /* malloc'd; char rows concatenated row-major; numbers -> chars */
 char *oc_row_cstr(const OV *v, oc_idx row);              /* malloc'd one row of a char matrix */
+/* NA, a NaN with a payload of its own, which arithmetic keeps (but not on RISC-V, whose results are always the plain NaN) */
+static inline double oc_na(void) {
+  uint64_t b = 0x7FF840F440000000ULL;
+  double d;
+  memcpy(&d, &b, sizeof d);
+  return d;
+}
+static inline int oc_isna(double x) {
+  uint64_t b;
+  memcpy(&b, &x, sizeof b);
+  return b == 0x7FF840F440000000ULL; /* -NA is NaN */
+}
+static inline const char *oc_nan_name(double x) { return oc_isna(x) ? "NA" : "NaN"; }
 int oc_istrue(const OV *v);                              /* if/while semantics */
 int oc_istrue_sc(const OV *v, const char *op);           /* || && operands */
 OV *oc_convert(const OV *v, int cls);                    /* class conversion (double(), int32(), char()...) */
@@ -341,6 +375,7 @@ void oc_index_args(const OV *x, int n, OV **idx);      /* store such ranges in f
 oc_idx oc_range_count(double base, double inc, double limit);
 OV *oc_horzcat(int n, OV **v);
 OV *oc_vertcat(int n, OV **v);
+void oc_append(OV **slot, int n, OV **v, int vert);     /* *slot = [v[0], ...], v[0] being *slot; takes the refs in v */
 const char *oc_op_name(int op);
 
 /* Linear algebra kernels used by operators (implemented in octrt_lib.c). */
@@ -351,6 +386,9 @@ void oc_lu_getrs(const double *lu, oc_idx n, const oc_idx *piv, double *b);
 /* octrt_gemm.c: C += al * A * B on doubles, al = 1 or -1 (m x n result, k inner dimension) */
 void oc_dgemm(oc_idx m, oc_idx n, oc_idx k, double al, const double *A, oc_idx lda, const double *B, oc_idx ldb, double *C, oc_idx ldc);
 void oc_daxpy(oc_idx n, double al, const double *x, double *y); /* y += al * x, rounded as oc_dgemm rounds */
+OV *oc_tmul(int op, OV *a, OV *b);                    /* a' * b; op tells which transpose */
+double oc_dsumsq(oc_idx n, const double *x);          /* one running sum, rounded as oc_dgemm rounds */
+double oc_ddot(oc_idx n, const double *x, const double *y); /* as row * column in oc_dgemm */
 void oc_dgemv_t(oc_idx m, oc_idx n, double al, const double *A, oc_idx lda, const double *x, double *y); /* y += al * A' * x */
 /* cnt plane rotations on adjacent columns of the m-row A, first to last or (back) last to first */
 void oc_drots(oc_idx m, oc_idx cnt, const double *c, const double *s, double *A, oc_idx lda, int back);
@@ -475,6 +513,37 @@ void oc_sp_call(const char *name, oc_fn impl, OV *const *caps, int nin, OV **in,
     else oc_bid_##name(caps, nin, in, nout, out); \
   } \
   static void oc_bid_##name(OV *const *caps, int nin, OV **in, int nout, OV **out)
+/* Octave remembers whether a string came from "..." or '...' (is_dq_string, save, regexp patterns). OCBQ defines a
+ * builtin whose text results carry a fixed mark: OC_Q_SQ '...', OC_Q_SQ_ALL the same inside cells too, OC_Q_DQ "...",
+ * OC_Q_ARG the mark of the first argument. */
+enum { OC_Q_SQ, OC_Q_SQ_ALL, OC_Q_DQ, OC_Q_ARG };
+void oc_quote_results(int mode, int nin, OV *const *in, int nout, OV **out);
+#define OCBQ(name, mode) \
+  static void oc_biq_##name(OV *const *caps, int nin, OV **in, int nout, OV **out); \
+  OCB(name) { \
+    oc_biq_##name(caps, nin, in, nout, out); \
+    oc_quote_results(mode, nin, in, nout, out); \
+  } \
+  static void oc_biq_##name(OV *const *caps, int nin, OV **in, int nout, OV **out)
+/* Functions that compute in double but whose result has the class of their input. OCBC defines a builtin whose double
+ * results are converted: OC_C_SINGLE to single if any argument is single, OC_C_SINGLE1 if the first one is, OC_C_ANY
+ * to single or else to the integer class of any argument, OC_C_FIRST1 the first result to the class of the first
+ * argument. */
+enum { OC_C_SINGLE, OC_C_SINGLE1, OC_C_ANY, OC_C_FIRST1 };
+void oc_class_results(int mode, int nin, OV *const *in, int nout, OV **out);
+/* Octave computes and compares a double with a single in single precision: single (0.1) == 0.1. A new reference to V,
+ * converted to single if it is double and OTHER is single. */
+OV *oc_like_single(OV *v, const OV *other);
+static inline int oc_mixed_floats(const OV *a, const OV *b) {
+  return (a->cls == OC_SINGLE && b->cls == OC_DOUBLE) || (a->cls == OC_DOUBLE && b->cls == OC_SINGLE);
+}
+#define OCBC(name, mode) \
+  static void oc_bic_##name(OV *const *caps, int nin, OV **in, int nout, OV **out); \
+  OCB(name) { \
+    oc_bic_##name(caps, nin, in, nout, out); \
+    oc_class_results(mode, nin, in, nout, out); \
+  } \
+  static void oc_bic_##name(OV *const *caps, int nin, OV **in, int nout, OV **out)
 #define OC_UNUSED(x) (void)(x)
 #define OC_BI_PROLOGUE (void)caps; (void)nout; (void)nin; (void)in; (void)out
 
@@ -495,6 +564,7 @@ void *oc_calloc(size_t n, size_t sz);
 void *oc_realloc(void *p, size_t n);
 extern const char *const *oc_cur_argnames;
 extern int oc_cur_nargnames;
+extern int oc_rx_all; /* regexp reports every group, as Scilab does */
 char *oc_strdup(const char *s);
 int oc_dims_match(const OV *a, const OV *b);
 const char *oc_dims_str(const OV *v);          /* "2x3" (static rotating buffer) */

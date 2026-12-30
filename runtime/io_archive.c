@@ -34,6 +34,8 @@ static int io_read_file(const char *path, io_buf *b) {
   if (!f) return -1;
   while ((got = fread(tmp, 1, sizeof tmp, f)) > 0) io_buf_put(b, tmp, got);
   fclose(f);
+  io_buf_put(b, "", 1); /* a NUL behind the data, for the readers that search it as text */
+  b->n--;
   return 0;
 }
 static int io_write_file(const char *path, const void *d, size_t n) {
@@ -1302,7 +1304,8 @@ static void io_untar_file(const char *tarfile, const char *dir, io_slist *names)
       else snprintf(name, sizeof name, "%.100s", (const char *)h);
     }
     pos += 512;
-    if (pos + size > n && type != '5') {
+    if (type == '5') size = 0; /* a folder has no data, whatever its header says */
+    if (size > n - pos) {
       io_buf_free(&data);
       oc_error("unpack: unarchiving program exited with status: 2\ntar: Unexpected EOF in archive");
     }
@@ -1320,9 +1323,9 @@ static void io_untar_file(const char *tarfile, const char *dir, io_slist *names)
       while (p < size) {
         size_t len = 0, q = p;
         while (q < size && x[q] >= '0' && x[q] <= '9') len = len * 10 + (size_t)(x[q++] - '0');
-        if (len == 0 || p + len > size) break;
+        if (len == 0 || len > size - p) break;
         q++; /* space */
-        if (type == 'x' && q + 5 <= p + len && memcmp(x + q, "path=", 5) == 0) {
+        if (type == 'x' && q + 5 < p + len && memcmp(x + q, "path=", 5) == 0) {
           size_t ln = p + len - 1 - (q + 5);
           free(longname);
           longname = (char *)oc_malloc(ln + 1);

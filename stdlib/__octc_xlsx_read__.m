@@ -15,7 +15,7 @@ function [C, sheets] = __octc_xlsx_read__ (filename, sheet_sel)
   wb_xml = fileread (fullfile (td, 'xl', 'workbook.xml'));
   sheets = {};
   rids = {};
-  tok = regexp (wb_xml, '<sheet\b([^>]*)/?>', 'tokens');
+  tok = regexp (wb_xml, '<sheet\>([^>]*)/?>', 'tokens');
   for k = 1:numel (tok)
     attrs = tok{k}{1};
     nm = regexp (attrs, 'name="([^"]*)"', 'tokens', 'once');
@@ -58,7 +58,7 @@ function [C, sheets] = __octc_xlsx_read__ (filename, sheet_sel)
   rels_path = fullfile (td, 'xl', '_rels', 'workbook.xml.rels');
   if (isfile (rels_path) && ~isempty (rids{sidx}))
     rels_xml = fileread (rels_path);
-    rtok = regexp (rels_xml, '<Relationship\b([^>]*)/?>', 'tokens');
+    rtok = regexp (rels_xml, '<Relationship\>([^>]*)/?>', 'tokens');
     for k = 1:numel (rtok)
       a = rtok{k}{1};
       idv = regexp (a, 'Id="([^"]*)"', 'tokens', 'once');
@@ -78,10 +78,10 @@ function [C, sheets] = __octc_xlsx_read__ (filename, sheet_sel)
   sst_path = fullfile (td, 'xl', 'sharedStrings.xml');
   if (isfile (sst_path))
     sst_xml = fileread (sst_path);
-    sitok = regexp (sst_xml, '<si\b[^>]*>(.*?)</si>', 'tokens');
+    sitok = regexp (sst_xml, '<si\>[^>]*>(.*?)</si>', 'tokens');
     sst = cell (1, numel (sitok));
     for k = 1:numel (sitok)
-      parts = regexp (sitok{k}{1}, '<t\b[^>]*>(.*?)</t>', 'tokens');
+      parts = regexp (sitok{k}{1}, '<t\>[^>]*>(.*?)</t>', 'tokens');
       s = '';
       for j = 1:numel (parts)
         s = [s, __xlsx_unescape(parts{j}{1})];
@@ -96,7 +96,7 @@ function [C, sheets] = __octc_xlsx_read__ (filename, sheet_sel)
     error ('__octc_xlsx_read__: worksheet file not found: %s', sh_path);
   end
   sh_xml = fileread (sh_path);
-  cells = regexp (sh_xml, '<c\b([^>]*)>(.*?)</c>', 'tokens');
+  cells = regexp (sh_xml, '<c\>([^>]*)>(.*?)</c>', 'tokens');
   nc = numel (cells);
   if (nc == 0)
     C = {};
@@ -132,7 +132,7 @@ function [C, sheets] = __octc_xlsx_read__ (filename, sheet_sel)
         has_val = true;
       end
     elseif (strcmp (ctype, 'inlineStr'))
-      parts = regexp (body, '<t\b[^>]*>(.*?)</t>', 'tokens');
+      parts = regexp (body, '<t\>[^>]*>(.*?)</t>', 'tokens');
       s = '';
       for j = 1:numel (parts)
         s = [s, __xlsx_unescape(parts{j}{1})];

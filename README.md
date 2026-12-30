@@ -56,6 +56,7 @@ installed C compiler (or `emit-c` and compile the generated C11 file elsewhere).
 | `--version-info <K=V>` | Windows: version resource entry, e.g. `ProductName=My App`, `FileVersion=1.2.3` (repeatable) |
 | `--add-file <file[=name]>` | compile a data file in: the program reads it by that name when there is no such file on disk (repeatable) |
 | `--keep`, `-X <flag>`, `-v`, `-q` | keep generated C, extra C flag, verbose, quiet |
+| `--no-harden` | leave out the protections against memory errors: stack protector, random load address on Linux, Control Flow Guard with `cl` |
 | `--no-cache`, `--single-tu` | recompile the runtime instead of reusing its cached object; build runtime and program as one translation unit (a few percent faster in call-heavy loops, much slower to build) |
 
 The runtime is compiled once per compiler, target and flag set and cached as an object file (in the user cache folder, or `OCTC_CACHE_DIR`; `OCTC_CACHE_DIR=off` disables it), so later builds compile only the program's own code.
@@ -69,6 +70,10 @@ The runtime is compiled once per compiler, target and flag set and cached as an 
 Executables are **hardware- and vendor-agnostic**: each architecture is compiled for its
 baseline ISA (x86-64 v1 + SSE2, ARMv8-A + NEON, RV64GC …), no vendor libraries are linked,
 and Linux builds are static, so a binary runs on any machine of that OS/architecture.
+
+### Protections in the compiled programs
+
+octc and the programs it builds are compiled with a stack protector, so an overflowing buffer on the stack ends the program instead of running foreign code, and they load at a random address on every system. Static Linux programs are position-independent for this (`static-pie`); where a system compiler cannot link such a program, octc falls back to a plain static one. With MSVC, Control Flow Guard is on as well. Together this costs about 1% in run time and makes a Linux program 70 to 110 KB larger. `--no-harden` leaves it out.
 
 ## Language coverage
 
@@ -132,6 +137,7 @@ Programs are script files (with local functions) or function files; functions in
 * classdef limits: no object arrays, events, enumerations or `matlab.mixin.*` (beyond handle); access attributes are parsed but not enforced; `subsref`/`subsasgn` overloads; destructors are not run automatically.
 * `eval`/`evalin`/`assignin` of strings only known at run time, `str2func` of anonymous
   function text at run time — there is no interpreter inside the executable.
+* An error caught by `try` loses the temporary values of the failed statement, some hundred bytes for small ones, until the program ends. `chol(A)` in a loop is safe, `chol(A + d*eye(n))` leaks the sum each time it fails.
 * `getframe`, `uitree`, timers; `print` writes PNG only.
 * `int64` values beyond 2^53 lose precision; eigen/singular vector signs may differ from
   LAPACK; FFT results agree with FFTW to rounding (≈1e-16 relative), not bit for bit.
@@ -241,6 +247,15 @@ By default Octave uses all cores and is faster still for large matrices. The ker
 | octc before | 3400 ms | 3746 ms | 4392 ms |
 | octc | 56 ms | 206 ms | 212 ms |
 | Octave, one thread | 57 ms | 1118 ms | 1131 ms |
+
+Arrays that grow in a loop are extended in place instead of being copied at each step. Times for 40,000 steps, against GNU Octave 11.3:
+
+| | octc | Octave |
+|---|---|---|
+| `v(end+1) = x` | 9 ms | 489 ms |
+| `M(:,end+1) = c` | 33 ms | 3555 ms |
+| `v = [v x]` | 3 ms | 1323 ms |
+| `c{end+1} = x` | 16 ms | 719 ms |
 
 ## Verification
 

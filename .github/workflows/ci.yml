@@ -145,7 +145,7 @@ jobs:
       - name: Static-linkage check
         run: |
           build/octc build examples/hello.m --target linux-arm64 -o hello-arm64
-          file hello-arm64 | tee /dev/stderr | grep -q "statically linked"
+          file hello-arm64 | tee /dev/stderr | grep -Eq "statically linked|static-pie linked"
       - name: Cross-compile a GUI program for every target
         run: |
           set -euo pipefail
@@ -153,7 +153,7 @@ jobs:
             build/octc build tests/gui/gui_smoke.m --target "$t" -o "gui-$t"
             file "gui-$t" | cut -c1-160
           done
-          file gui-linux-arm64 | grep -q "statically linked"
+          file gui-linux-arm64 | grep -Eq "statically linked|static-pie linked"
           OCTC_GUI=headless ./gui-linux-x64 | grep -q "PASS: gui_smoke"
           OCTC_GUI=headless qemu-aarch64 ./gui-linux-arm64 | grep -q "PASS: gui_smoke"
 

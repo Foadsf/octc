@@ -31,6 +31,14 @@ static OV *cr_freelist = NULL;
  * products are computed in signed oc_idx arithmetic, so an unchecked
  * product can wrap to a small/negative value and allocate a too-small
  * buffer. All sizes feeding an allocation go through these helpers. */
+static OC_NORETURN void cr_nomem(size_t n) {
+  /* a program can go on after a refused large request, but not without memory for the error itself */
+  if (n && n < 65536) {
+    fputs("error: out of memory\n", stderr);
+    exit(1);
+  }
+  oc_error_id("Octave:bad-alloc", "out of memory or dimension too large for Octave's index type");
+}
 static int cr_mul_ok(oc_idx a, oc_idx b, oc_idx *out) {
   if (a < 0 || b < 0) return 0;
   if (a != 0 && b > INT64_MAX / a) return 0;
@@ -39,7 +47,8 @@ static int cr_mul_ok(oc_idx a, oc_idx b, oc_idx *out) {
 }
 static oc_idx cr_mul_or_err(oc_idx a, oc_idx b, const char *what) {
   oc_idx r;
-  if (!cr_mul_ok(a, b, &r)) oc_error("%s: size overflow", what);
+  (void)what;
+  if (!cr_mul_ok(a, b, &r)) cr_nomem(0);
   return r;
 }
 /* Checked double -> oc_idx cast: out-of-range, NaN and infinite values are
@@ -52,17 +61,17 @@ static int cr_dbl_to_idx(double d, oc_idx *out) {
 
 void *oc_malloc(size_t n) {
   void *p = malloc(n ? n : 1);
-  if (!p) { fputs("error: out of memory\n", stderr); exit(1); }
+  if (!p) cr_nomem(n ? n : 1);
   return p;
 }
 void *oc_calloc(size_t n, size_t sz) {
   void *p = calloc(n ? n : 1, sz ? sz : 1);
-  if (!p) { fputs("error: out of memory\n", stderr); exit(1); }
+  if (!p) cr_nomem(n > SIZE_MAX / (sz ? sz : 1) ? SIZE_MAX : n * sz + 1);
   return p;
 }
 void *oc_realloc(void *p, size_t n) {
   void *q = realloc(p, n ? n : 1);
-  if (!q) { fputs("error: out of memory\n", stderr); exit(1); }
+  if (!q) cr_nomem(n ? n : 1);
   return q;
 }
 char *oc_strdup(const char *s) {
@@ -312,6 +321,11 @@ OV *oc_typed_scalar(oc_class cls, double x) {
   return v;
 }
 OV *oc_empty(void) { return oc_alloc(OC_DOUBLE, 0, 0); }
+OV *oc_null(int cls) {
+  OV *v = oc_alloc((oc_class)cls, 0, 0);
+  v->magic = OC_NULL_MAGIC;
+  return v;
+}
 
 OV *oc_strn(const char *s, size_t n) {
   OV *v;
@@ -326,6 +340,54 @@ OV *oc_str_dq(const char *s, size_t n) {
   OV *v = oc_strn(s, n);
   v->dq = 1;
   return v;
+}
+static void cr_quote(OV **slot, int dq, int cells) {
+  OV *v = *slot;
+  oc_idx i;
+  if (!v) return;
+  if (v->cls == OC_CHAR && v->dq != dq) {
+    if (v->refc > 1) {
+      *slot = oc_copy(v);
+      oc_unref(v);
+    }
+    (*slot)->dq = (uint8_t)dq;
+  } else if (v->cls == OC_CELL && cells) {
+    for (i = 0; i < oc_numel(v); i++) {
+      OV *e = v->cell[i];
+      if (e->cls != OC_CELL && (e->cls != OC_CHAR || e->dq == dq)) continue;
+      if (v->refc > 1) {
+        *slot = oc_copy(v);
+        oc_unref(v);
+        v = *slot;
+      }
+      cr_quote(&v->cell[i], dq, 1);
+    }
+  }
+}
+void oc_quote_results(int mode, int nin, OV *const *in, int nout, OV **out) {
+  int k, dq = mode == OC_Q_DQ;
+  if (mode == OC_Q_ARG) {
+    if (nin < 1 || in[0]->cls != OC_CHAR) return;
+    dq = in[0]->dq;
+  }
+  for (k = 0; k < (nout > 1 ? nout : 1); k++) cr_quote(&out[k], dq, mode == OC_Q_SQ_ALL);
+}
+void oc_class_results(int mode, int nin, OV *const *in, int nout, OV **out) {
+  int k, cls = OC_DOUBLE, first = mode == OC_C_SINGLE1 || mode == OC_C_FIRST1;
+  for (k = 0; k < nin && !(first && k); k++) {
+    if (in[k]->cls == OC_SINGLE) cls = OC_SINGLE;
+    else if (cls == OC_DOUBLE && (mode == OC_C_ANY || mode == OC_C_FIRST1) && oc_isint_cls(in[k]->cls)) cls = in[k]->cls;
+  }
+  if (cls == OC_DOUBLE) return;
+  for (k = 0; k < (nout > 1 && mode != OC_C_FIRST1 ? nout : 1); k++) {
+    OV *v = out[k];
+    if (!v || v->cls != OC_DOUBLE || v->sp) continue;
+    out[k] = oc_convert(v, cls);
+    oc_unref(v);
+  }
+}
+OV *oc_like_single(OV *v, const OV *other) {
+  return v->cls == OC_DOUBLE && other->cls == OC_SINGLE ? oc_convert(v, OC_SINGLE) : oc_ref(v);
 }
 OV *oc_charmat(int nrows, const char **rows) {
   size_t w = 0;
@@ -504,12 +566,12 @@ double oc_saturate(int cls, double x) {
   if (oc_isint_cls(cls)) {
     double lo = oc_intmin(cls), hi = oc_intmax(cls);
     if (x != x) return 0.0;
-    x = x < 0 ? -floor(-x + 0.5) : floor(x + 0.5);
+    x = oc_round(x);
     if (x < lo) return lo;
     if (x > hi) return hi;
     return x;
   }
-  if (cls == OC_SINGLE) return (double)(float)x;
+  if (cls == OC_SINGLE) return x != x ? x : (double)(float)x;
   if (cls == OC_LOGICAL) return x != 0 ? 1.0 : 0.0;
   return x;
 }
@@ -563,6 +625,9 @@ int oc_istrue(const OV *v) {
     oc_error("wrong type argument '%s'", oc_class_name(v->cls));
   }
   if (n == 0) return 0;
+  if (v->cls == OC_DOUBLE || v->cls == OC_SINGLE)
+    for (i = 0; i < n; i++)
+      if (v->re[i] != v->re[i] || (v->im && v->im[i] != v->im[i])) oc_error("invalid conversion from NaN to logical");
   for (i = 0; i < n; i++) {
     if (v->re[i] == 0 && (!v->im || v->im[i] == 0)) return 0;
   }
@@ -642,7 +707,7 @@ OV *oc_convert(const OV *v, int cls) {
     for (i = 0; i < n; i++) {
       if (v->re[i] != v->re[i]) {
         oc_unref(w);
-        oc_error("logical: NaN can't be converted to logical value");
+        oc_error("invalid conversion from NaN to logical");
       }
       w->re[i] = v->re[i] != 0 ? 1.0 : 0.0;
     }
@@ -692,6 +757,13 @@ int oc_isequal(const OV *a, const OV *b) {
   if (a->sp || b->sp) return oc_sp_isequal(a, b);
   if (a->r != b->r || a->c != b->c) return 0;
   n = oc_numel(a);
+  if (oc_mixed_floats(a, b)) {
+    for (i = 0; i < n; i++) {
+      if ((float)a->re[i] != (float)b->re[i]) return 0;
+      if ((float)(a->im ? a->im[i] : 0.0) != (float)(b->im ? b->im[i] : 0.0)) return 0;
+    }
+    return 1;
+  }
   if (a->cls <= OC_UINT64 && b->cls <= OC_UINT64) {
     for (i = 0; i < n; i++) {
       if (a->re[i] != b->re[i]) return 0;
@@ -893,7 +965,8 @@ int oc_switch_match(OV *v, OV *c) {
   if (oc_numel(c) == 0) return oc_numel(v) == 0;
   if (oc_numel(v) == 0) return 0;
   /* numeric: case value must equal the switch value (scalar comparison) */
-  if (oc_numel(v) == 1) return v->re[0] == c->re[0] && (v->im ? v->im[0] : 0.0) == (c->im ? c->im[0] : 0.0);
+  if (oc_numel(v) == 1 && !oc_mixed_floats(v, c)) return v->re[0] == c->re[0] && (v->im ? v->im[0] : 0.0) == (c->im ? c->im[0] : 0.0);
+  if (oc_numel(v) == 1) return (float)v->re[0] == (float)c->re[0] && (float)(v->im ? v->im[0] : 0.0) == (float)(c->im ? c->im[0] : 0.0);
   return oc_isequal(v, c);
 }
 
@@ -1574,7 +1647,7 @@ static void cr_calc_fmt(const OV *v, int scalar, cr_rfmt *f) {
 }
 
 static void cr_fmt_num(char *buf, size_t bs, double x, const cr_rfmt *f, int width) {
-  if (x != x) snprintf(buf, bs, "%*s", width, "NaN");
+  if (x != x) snprintf(buf, bs, "%*s", oc_isna(x) && width < 3 ? 3 : width, oc_nan_name(x));
   else if (isinf(x)) snprintf(buf, bs, "%*s", width, x < 0 ? "-Inf" : "Inf");
   else if (f->kind == 0) snprintf(buf, bs, "%*.0f", width, x == 0 ? 0.0 : x);
   else if (x == 0) snprintf(buf, bs, "%*s", width, "0");
@@ -2058,7 +2131,8 @@ static void cr_pf_emit_num(cr_buf *b, const char *flags, int width, int prec, ch
   char spec[64];
   int isint = (x == floor(x)) && fabs(x) < 9.2e18;
   if (x != x || isinf(x)) {
-    const char *t = x != x ? "NaN" : (x < 0 ? "-Inf" : "Inf");
+    int plus = strchr(flags, '+') != NULL;
+    const char *t = oc_isna(x) ? "NA" : x != x ? (plus ? "+NaN" : "NaN") : x < 0 ? "-Inf" : plus ? "+Inf" : "Inf";
     snprintf(spec, sizeof(spec), "%%%s%s*s", strchr(flags, '-') ? "-" : "", "");
     cr_pf_emit_fmt(b, spec, width, t);
     return;
@@ -2132,7 +2206,6 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
   char *fmt;
   size_t flen;
   cr_pfdata d;
-  int any_args = 0, i;
   if (fmtv->cls != OC_CHAR) {
     if (fmtv->cls <= OC_UINT64 && oc_numel(fmtv) == 0) fmtv = NULL;
     else oc_error("printf: format TEMPLATE must be a string");
@@ -2153,8 +2226,6 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
   d.ai = 0;
   d.ei = 0;
   d.total = 0;
-  for (i = 0; i < nargs; i++)
-    if (oc_numel(args[i]) > 0) any_args = 1;
   cr_bputs(&b, "");
   for (;;) {
     size_t p = 0;
@@ -2222,17 +2293,8 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
           continue;
         }
         if (!cr_pf_has(&d)) {
-          if (any_args) {
-            stop = 1;
-            break;
-          }
-          /* no data at all: empty conversion */
-          if (conv == 's' || conv == 'c') {
-            char spec[32];
-            snprintf(spec, sizeof(spec), "%%%s*s", flags);
-            cr_pf_emit_fmt(&b, spec, width, "");
-          }
-          continue;
+          stop = 1; /* the output ends at the first conversion without a value, also when there were none at all */
+          break;
         }
         {
           double val = 0;
@@ -2245,10 +2307,8 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
             if (kind == 2) { cr_bputs(&b, str); free(str); }
             continue;
           }
-          if (kind == 4) {
-            char spec[32];
-            snprintf(spec, sizeof(spec), "%%%s*s", strchr(flags, '-') ? "-" : "");
-            cr_pf_emit_fmt(&b, spec, width, "");
+          if (kind == 4) { /* an empty value: only the string conversions fill the field */
+            if (conv == 's' || conv == 'c') cr_pf_emit_fmt(&b, "%*s", width, "");
           } else if (kind == 2) {
             char spec[32];
             char *out;
@@ -2260,6 +2320,8 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
             cr_bputs(&b, out);
             free(out);
             free(str);
+          } else if ((conv == 's' || conv == 'c') && !isfinite(val)) {
+            cr_pf_emit_num(&b, flags, width, -1, conv, val);
           } else if (conv == 's' || conv == 'c') {
             if (val == floor(val) && val >= 0 && val < 256) {
               char spec[32], cs[2];
@@ -2284,7 +2346,7 @@ char *oc_format(OV *fmtv, int nargs, OV **args, size_t *len) {
       }
     }
     if (stop) break;
-    if (!any_args || !cr_pf_has(&d) || !consumed || nconv == 0) break;
+    if (!cr_pf_has(&d) || !consumed || nconv == 0) break;
   }
   free(fmt);
   if (len) *len = b.n;
@@ -2501,13 +2563,13 @@ OCB(fprintf) {
   free(s);
   if (nout > 0) out[0] = oc_scalar((double)n);
 }
-OCB(sprintf) {
+OCBQ(sprintf, OC_Q_ARG) {
   size_t n;
   char *s;
   OC_BI_PROLOGUE;
   if (nin < 1) oc_error("Invalid call to sprintf");
   s = oc_format(in[0], nin - 1, in + 1, &n);
-  out[0] = oc_strn(s, n);
+  out[0] = n ? oc_strn(s, n) : oc_alloc(OC_CHAR, 1, 0);
   free(s);
 }
 OCB(puts) {
@@ -2846,6 +2908,7 @@ static OV *cr_elem_of(OV *a, oc_idx k, int cellmode) {
   {
     OV *v = a->im ? oc_alloc_cplx((oc_class)a->cls, 1, 1) : oc_alloc((oc_class)a->cls, 1, 1);
     v->re[0] = a->re[k];
+    v->dq = a->dq;
     if (a->im) {
       v->im[0] = a->im[k];
       oc_narrow(v);
@@ -3202,16 +3265,34 @@ static OV *cr_rows_to_charmat(char *joined) {
   return v;
 }
 
+/* one number in a field of width w: right-aligned, or as an imaginary part with its sign and an i, then blanks */
+static void cr_num2str_one(cr_buf *b, double v, int w, int p, int whole, int imag) {
+  char t[512], u[520];
+  if (v != v || isinf(v)) snprintf(t, sizeof t, "%s", v != v ? oc_nan_name(v) : v < 0 ? "-Inf" : "Inf");
+  else {
+    snprintf(t, sizeof t, whole ? "%.*f" : "%.*g", p > 400 ? 400 : p, v);
+    cr_fix_exp(t);
+  }
+  if (!imag) {
+    int pad = w - (int)strlen(t);
+    while (pad-- > 0) cr_bputc(b, ' ');
+    cr_bputs(b, t);
+  } else {
+    int len = snprintf(u, sizeof u, "%s%s", t[0] == '-' ? "" : "+", t);
+    cr_bputs(b, u);
+    cr_bputc(b, 'i');
+    while (len++ < w) cr_bputc(b, ' ');
+  }
+}
 static OV *cr_num2str_impl(OV *x, OV *arg) {
   oc_idx n = oc_numel(x), R = x->r, C = x->c, i, j;
   char **rows;
   char *joined;
   OV *res;
-  char fmt[64];
   if (x->cls == OC_CHAR) return oc_ref(x);
   if (x->cls > OC_UINT64) oc_error("num2str: X must be a numeric, logical, or character array");
   if (n == 0) return oc_alloc(OC_CHAR, 0, 0);
-  if (arg && arg->cls == OC_CHAR) {
+  if (arg && arg->cls == OC_CHAR && !x->im) {
     rows = (char **)oc_malloc(sizeof(char *) * (size_t)R);
     for (i = 0; i < R; i++) {
       OV *rowv = oc_alloc(OC_DOUBLE, 1, C);
@@ -3229,72 +3310,41 @@ static OV *cr_num2str_impl(OV *x, OV *arg) {
     free(joined);
     return res;
   }
-  if (x->im) {
-    /* complex: real+imag i */
-    cr_buf b = {NULL, 0, 0};
-    for (i = 0; i < R; i++) {
-      if (i) cr_bputc(&b, '\n');
-      for (j = 0; j < C; j++) {
-        double re = x->re[i + j * R], im = x->im[i + j * R];
-        char t[128];
-        snprintf(t, sizeof(t), "%s%.5g%c%.5gi", j ? "  " : "", re, im < 0 ? '-' : '+', fabs(im));
-        cr_fix_exp(t);
-        cr_bputs(&b, t);
-      }
-    }
-    res = cr_rows_to_charmat(b.s ? b.s : oc_strdup(""));
-    free(b.s);
-    return res;
-  }
   {
-    int all_int = 1, anyneg = 0;
+    /* Columns are as wide as the largest finite magnitude needs, not counting signs; what all rows share at the
+       start is removed afterwards. Rules observed in Octave 11. */
+    int whole = 1, bad = 0, dig, w, p;
+    int kind = x->cls == OC_LOGICAL || oc_isint_cls(x->cls);
     double mx = 0;
-    for (i = 0; i < n; i++) {
-      double v = x->re[i];
-      if (v != v || isinf(v)) {
-        if (isinf(v) && v < 0) anyneg = 1;
-        continue;
-      }
-      if (v != floor(v)) all_int = 0;
-      if (v < 0) anyneg = 1;
+    for (i = 0; i < n * (x->im ? 2 : 1); i++) {
+      double v = i < n ? x->re[i] : x->im[i - n];
+      if (!isfinite(v)) { bad = 1; continue; }
+      if (v != floor(v)) whole = 0;
       if (fabs(v) > mx) mx = fabs(v);
     }
-    if (arg) {
-      int p = (int)oc_to_double(arg, "num2str");
-      if (n == 1) snprintf(fmt, sizeof(fmt), "%%.%dg", p);
-      else snprintf(fmt, sizeof(fmt), "%%%d.%dg", p + 7 + anyneg, p);
-    } else if (all_int || x->cls == OC_LOGICAL || oc_isint_cls(x->cls)) {
-      int ndgt = mx > 0 ? (int)floor(log10(mx)) : 0;
-      ndgt += 3;
-      if (anyneg) ndgt++;
-      if (n == 1) snprintf(fmt, sizeof(fmt), "%%d");
-      else snprintf(fmt, sizeof(fmt), "%%%d.0f", ndgt);
+    dig = mx > 0 ? (int)floor(log10(mx)) : 0;
+    if (!x->im && dig > 15) whole = 0;
+    if (arg && arg->cls != OC_CHAR && !kind) {
+      p = (int)oc_to_double(arg, "num2str");
+      if (p < 0) p = 0;
+      w = p + 7;
+      whole = 0;
+    } else if (whole) {
+      p = 0;
+      w = (dig > 0 ? dig : 0) + 1;
+      if (bad && !x->im && w < 3) w = 3;
+      w += 2;
     } else {
-      int ndgt = mx > 0 ? (int)floor(log10(mx)) : 0;
-      ndgt = ndgt + 5;
-      if (ndgt < 5) ndgt = 5;
-      if (ndgt > 16) ndgt = 16;
-      if (n == 1) snprintf(fmt, sizeof(fmt), "%%%d.%dg", ndgt + 7 + anyneg, ndgt);
-      else snprintf(fmt, sizeof(fmt), "%%%d.%dg", ndgt + 7 + anyneg, ndgt);
+      p = dig + 5 < 5 ? 5 : dig + 5 > 16 ? 16 : dig + 5;
+      w = p + 7;
     }
+    if (n == 1) w = 0;
     rows = (char **)oc_malloc(sizeof(char *) * (size_t)R);
     for (i = 0; i < R; i++) {
       cr_buf b = {NULL, 0, 0};
       for (j = 0; j < C; j++) {
-        double v = x->re[i + j * R];
-        char t[128];
-        if (v != v || isinf(v)) {
-          int w = 0;
-          const char *q = fmt + 1;
-          while (isdigit((unsigned char)*q)) w = w * 10 + (*q++ - '0');
-          snprintf(t, sizeof(t), "%*s", w, v != v ? "NaN" : (v < 0 ? "-Inf" : "Inf"));
-        } else if (strcmp(fmt, "%d") == 0) {
-          snprintf(t, sizeof(t), "%.0f", v);
-        } else {
-          snprintf(t, sizeof(t), fmt, v);
-          cr_fix_exp(t);
-        }
-        cr_bputs(&b, t);
+        cr_num2str_one(&b, x->re[i + j * R], w, p, whole, 0);
+        if (x->im) cr_num2str_one(&b, x->im[i + j * R], w, p, whole, 1);
       }
       rows[i] = b.s ? b.s : oc_strdup("");
     }
@@ -3311,7 +3361,7 @@ OCB(num2str) {
   oc_nargchk("num2str", nin, 1, 2);
   out[0] = cr_num2str_impl(in[0], nin > 1 ? in[1] : NULL);
 }
-OCB(int2str) {
+OCBQ(int2str, OC_Q_ARG) {
   OV *r;
   oc_idx i, n;
   OC_BI_PROLOGUE;
@@ -3321,14 +3371,14 @@ OCB(int2str) {
   n = oc_numel(r);
   for (i = 0; i < n; i++) {
     double v = in[0]->re[i];
-    r->re[i] = (v != v || isinf(v)) ? v : (v < 0 ? -floor(-v + 0.5) : floor(v + 0.5));
+    r->re[i] = copysign(oc_round(v), v);
   }
   out[0] = cr_num2str_impl(r, NULL);
   oc_unref(r);
 }
 static void cr_mat2str_num(cr_buf *b, double v, int prec) {
   char t[64];
-  if (v != v) cr_bputs(b, "NaN");
+  if (v != v) cr_bputs(b, oc_nan_name(v));
   else if (isinf(v)) cr_bputs(b, v < 0 ? "-Inf" : "Inf");
   else {
     snprintf(t, sizeof(t), "%.*g", prec, v);
@@ -3338,15 +3388,21 @@ static void cr_mat2str_num(cr_buf *b, double v, int prec) {
 }
 OCB(mat2str) {
   OV *x;
-  int prec = 15;
+  int prec = 15, iprec, k, cls = 0;
   oc_idx i, j;
   cr_buf b = {NULL, 0, 0};
   int brackets;
   OC_BI_PROLOGUE;
   oc_nargchk("mat2str", nin, 1, 3);
   x = in[0];
-  if (nin >= 2 && in[1]->cls != OC_CHAR) prec = (int)oc_to_double(in[1], "mat2str");
+  iprec = prec;
+  for (k = 1; k < nin; k++) {
+    if (in[k]->cls == OC_CHAR) cls = oc_str_eq(in[k], "class");
+    else if (oc_numel(in[k]) == 2 && in[k]->re) { prec = (int)in[k]->re[0]; iprec = (int)in[k]->re[1]; }
+    else if (oc_numel(in[k])) iprec = prec = (int)oc_to_double(in[k], "mat2str");
+  }
   if (x->cls > OC_UINT64) oc_error("mat2str: X must be two dimensional");
+  if (x->nd) oc_error("mat2str: X must be 2-D array");
   brackets = !(x->r == 1 && x->c == 1);
   if (x->cls == OC_CHAR) {
     cr_bputs(&b, x->r > 1 ? "[" : "");
@@ -3361,32 +3417,34 @@ OCB(mat2str) {
     if (x->r == 0) cr_bputs(&b, "\"\"");
     cr_bputs(&b, x->r > 1 ? "]" : "");
   } else {
+    int empty = oc_numel(x) == 0, whole = 1; /* 1+NaNi would be read back as NaN+NaNi, so then all use complex() */
+    if (x->im)
+      for (i = 0; i < oc_numel(x); i++) whole &= isfinite(x->im[i]) != 0;
+    if (cls) cr_bprintf(&b, "%s(", oc_class_name(x->cls));
     if (brackets) cr_bputc(&b, '[');
-    for (i = 0; i < x->r; i++) {
+    for (i = 0; i < x->r && !empty; i++) {
       if (i) cr_bputc(&b, ';');
       for (j = 0; j < x->c; j++) {
         double v = x->re[i + j * x->r];
         if (j) cr_bputc(&b, ' ');
         if (x->cls == OC_LOGICAL) cr_bputs(&b, v != 0 ? "true" : "false");
-        else {
+        else if (x->im) {
+          double im = x->im[i + j * x->r];
+          if (!whole) cr_bputs(&b, "complex(");
           cr_mat2str_num(&b, v, prec);
-          if (x->im) {
-            double im = x->im[i + j * x->r];
-            if (im >= 0 || im != im) cr_bputc(&b, '+');
-            cr_mat2str_num(&b, im, prec);
-            cr_bputc(&b, 'i');
-          }
-        }
+          if (!whole) cr_bputc(&b, ',');
+          else if (!signbit(im)) cr_bputc(&b, '+');
+          cr_mat2str_num(&b, im, iprec);
+          cr_bputc(&b, whole ? 'i' : ')');
+        } else
+          cr_mat2str_num(&b, v, prec);
       }
     }
-    if (oc_numel(x) == 0) {
-      free(b.s);
-      b.s = NULL;
-      b.n = b.cap = 0;
-      cr_bprintf(&b, "zeros(%lld,%lld)", (long long)x->r, (long long)x->c);
-    } else if (brackets) cr_bputc(&b, ']');
+    if (brackets) cr_bputc(&b, ']');
+    if (cls) cr_bputc(&b, ')');
   }
   out[0] = oc_str(b.s ? b.s : "");
+  out[0]->dq = !cls;
   free(b.s);
 }
 OCB(format) {

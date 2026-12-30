@@ -60,7 +60,7 @@ static void io_ts_additem(io_ts *t, io_tsi it) {
 
 /* parse a format string into items; returns number of non-skipped conversions */
 static int io_ts_parse_format(io_ts *t, const char *f, const char *fname) {
-  int nconv = 0;
+  int nconv = 0, any = 0;
   while (*f) {
     io_tsi it;
     memset(&it, 0, sizeof it);
@@ -149,8 +149,10 @@ static int io_ts_parse_format(io_ts *t, const char *f, const char *fname) {
       oc_error("%s: invalid format specifier", fname);
     }
     if (!it.skip) nconv++;
+    any |= it.kind != IO_TS_LIT;
     io_ts_additem(t, it);
   }
+  if (!any) oc_error("%s: no valid format conversion specifiers%s", fname, strcmp(fname, "textscan") ? " found" : "");
   return nconv;
 }
 
@@ -359,9 +361,11 @@ static int io_ts_run(io_ts *t, double repeat, io_tscol **colsp, int *colitem, co
     if (!t->it[i].skip && t->it[i].kind != IO_TS_LIT) colitem[k++] = i;
   for (;;) {
     int ci = 0;
+    size_t start;
     if (cycles >= repeat) break;
     io_ts_skipws(t, 1);
     if (t->p >= t->n) break;
+    start = t->p;
     for (i = 0; i < t->nit; i++) {
       io_tsi *it = &t->it[i];
       int ok = 1;
@@ -424,6 +428,7 @@ static int io_ts_run(io_ts *t, double repeat, io_tscol **colsp, int *colitem, co
       io_ts_after(t);
     }
     cycles++;
+    if (t->p == start) break; /* nothing fits: it would go on for ever */
   }
 done:
   *colsp = cols;

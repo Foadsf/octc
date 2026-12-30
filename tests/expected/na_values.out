@@ -1,0 +1,61 @@
+x =  NA
+.
+x =
+
+     1    NA     3
+
+.
+x =
+
+   1.5000       NA      NaN      Inf
+
+.
+ NA
+    NA     1
+    NA
+   NaN
+.
+NA NA    NA|NA|NA   |NA
+.
+ans = NA
+ans = 1   NA
+ans = 1.5          NA
+ans = [NA 1]
+.
+ans =
+
+  1  0  0
+
+ans = 1
+ans = 1
+x =  NA
+.
+x =
+{
+  [1,1] =  NA
+  [1,2] =
+
+       1    NA
+
+}
+
+s =
+
+  scalar structure containing the fields:
+
+    a =  NA
+
+.
+x = 1
+x = NaN
+.
+3
+ NA NaN 1
+ans =
+
+  1  0  0
+
+.
+ans = [null,1]
+ans = 0
+ans = 0

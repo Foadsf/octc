@@ -72,6 +72,7 @@ static OV *sx_s(const char *s, size_t n) {
   for (i = 0; i < n; i++) v->re[i] = (double)(unsigned char)s[i];
   return v;
 }
+static OV *sx_s0(const char *s, size_t n) { return n ? sx_s(s, n) : oc_alloc(OC_CHAR, 0, 0); } /* empty is 0x0 */
 static OV *sx_sz(const char *s) { return sx_s(s, strlen(s)); }
 
 /* All elements as chars (column-major), NUL-terminated, malloc'd. */
@@ -352,7 +353,7 @@ OCB(isvarname) {
 OCB(validatestring) {
   char *s, *best = NULL;
   size_t n, bl = 0;
-  oc_idx i, nm = 0;
+  oc_idx i, nm = 0, bi = 0;
   int exact = -1;
   OV *opts;
   OC_BI_PROLOGUE;
@@ -369,7 +370,7 @@ OCB(validatestring) {
     if (ok) {
       nm++;
       if (on == n) exact = (int)i;
-      if (!best || on < bl) { free(best); best = o; bl = on; o = NULL; }
+      if (!best || on < bl) { free(best); best = o; bl = on; bi = i; o = NULL; }
     }
     free(o);
   }
@@ -388,7 +389,7 @@ OCB(validatestring) {
           for (k = 0; k < bl && allpre; k++) allpre = on >= bl && sx_lc(o[k]) == sx_lc(best[k]);
         free(o);
       }
-      if (allpre) { out[0] = sx_s(best, bl); free(best); free(s); return; }
+      if (allpre) { out[0] = oc_ref(opts->cell[bi]); free(best); free(s); return; }
     }
     for (i = 0; i < oc_numel(opts); i++) {
       char *o = sx_buf(opts->cell[i], NULL);
@@ -408,7 +409,7 @@ OCB(validatestring) {
     free(best);
     out[0] = oc_ref(opts->cell[exact]);
   } else {
-    out[0] = sx_s(best, bl);
+    out[0] = oc_ref(opts->cell[bi]);
     free(best);
   }
   free(s);
@@ -629,7 +630,7 @@ OCB(orderfields) {
   free(perm);
 }
 
-OCB(cell2mat) {
+OCBQ(cell2mat, OC_Q_SQ) {
   OV *c, **rowv, *res;
   oc_idx i, j;
   OC_BI_PROLOGUE;
@@ -790,7 +791,7 @@ OCB(cellstr) {
 /* ================================================================== */
 /* Strings                                                             */
 /* ================================================================== */
-OCB(blanks) {
+OCBQ(blanks, OC_Q_DQ) {
   oc_idx n, i;
   OV *v;
   OC_BI_PROLOGUE;
@@ -845,12 +846,12 @@ static OV *sx_trim_any(const char *fname, const OV *x, int lead, int trail) {
   }
   return sx_trim(x, lead, trail);
 }
-OCB(deblank) {
+OCBQ(deblank, OC_Q_ARG) {
   OC_BI_PROLOGUE;
   if (nin != 1) oc_error("Invalid call to deblank");
   out[0] = sx_trim_any("deblank", in[0], 0, 1);
 }
-OCB(strtrim) {
+OCBQ(strtrim, OC_Q_ARG) {
   OC_BI_PROLOGUE;
   if (nin != 1) oc_error("Invalid call to strtrim");
   out[0] = sx_trim_any("strtrim", in[0], 1, 1);
@@ -872,10 +873,13 @@ static OV *sx_case(const OV *x, int up) {
   }
   return v;
 }
-OCB(upper) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to upper"); out[0] = sx_case(in[0], 1); }
-OCB(toupper) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to toupper"); out[0] = sx_case(in[0], 1); }
-OCB(lower) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to lower"); out[0] = sx_case(in[0], 0); }
-OCB(tolower) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to tolower"); out[0] = sx_case(in[0], 0); }
+OCBQ(upper, OC_Q_SQ_ALL) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to upper"); out[0] = sx_case(in[0], 1); }
+OCBQ(toupper, OC_Q_SQ_ALL) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to toupper"); out[0] = sx_case(in[0], 1); }
+OCBQ(lower, OC_Q_SQ_ALL) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to lower"); out[0] = sx_case(in[0], 0); }
+OCBQ(tolower, OC_Q_SQ_ALL) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to tolower"); out[0] = sx_case(in[0], 0); }
+
+OCB(is_dq_string) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to is_dq_string"); out[0] = oc_logical(in[0]->cls == OC_CHAR && in[0]->dq); }
+OCB(is_sq_string) { OC_BI_PROLOGUE; if (nin != 1) oc_error("Invalid call to is_sq_string"); out[0] = oc_logical(in[0]->cls == OC_CHAR && !in[0]->dq); }
 
 OCB(strcat) {
   int k, anycell = 0;
@@ -1256,7 +1260,7 @@ static void sx_strtok1(const OV *s, const char *d, size_t dn, OV **tok, OV **rem
   *rem = sx_s(b + j, n - j);
   free(b);
 }
-OCB(strtok) {
+OCBQ(strtok, OC_Q_ARG) {
   char *d;
   size_t dn;
   OV *t, *r;
@@ -1283,7 +1287,7 @@ OCB(strtok) {
   free(d);
 }
 
-OCB(substr) {
+OCBQ(substr, OC_Q_ARG) {
   size_t n;
   char *s;
   double off, len;
@@ -1631,7 +1635,7 @@ static OV *sx_dec2base(const char *fname, int nin, OV **in, int base) {
   return res;
 }
 OCB(dec2bin) { OC_BI_PROLOGUE; out[0] = sx_dec2base("dec2bin", nin, in, 2); }
-OCB(dec2hex) { OC_BI_PROLOGUE; out[0] = sx_dec2base("dec2hex", nin, in, 16); }
+OCBQ(dec2hex, OC_Q_DQ) { OC_BI_PROLOGUE; out[0] = sx_dec2base("dec2hex", nin, in, 16); }
 
 static OV *sx_base2dec(const char *fname, int nin, OV **in, int base) {
   sx_rows R = {0};
@@ -1687,6 +1691,24 @@ static void sx_put_native(unsigned char *p, int cls, double v) {
   default: memcpy(p, &v, 8); break;
   }
 }
+/* n numbers at once, with the class looked at only once */
+static void sx_put_natives(unsigned char *p, int cls, const double *x, oc_idx n) {
+  const int w = sx_csize(cls);
+  oc_idx i;
+#define SX_EACH(C, T) case C: for (i = 0; i < n; i++) { T t = (T)x[i]; memcpy(p + i * (oc_idx)sizeof t, &t, sizeof t); } return
+  switch (cls) {
+  SX_EACH(OC_INT8, int8_t);
+  SX_EACH(OC_UINT8, uint8_t);
+  SX_EACH(OC_INT16, int16_t);
+  SX_EACH(OC_UINT16, uint16_t);
+  SX_EACH(OC_INT32, int32_t);
+  SX_EACH(OC_UINT32, uint32_t);
+  SX_EACH(OC_SINGLE, float);
+  SX_EACH(OC_DOUBLE, double);
+  default: for (i = 0; i < n; i++) sx_put_native(p + i * w, cls, x[i]);
+  }
+#undef SX_EACH
+}
 static double sx_get_native(const unsigned char *p, int cls) {
   switch (cls) {
   case OC_INT8: { int8_t t; memcpy(&t, p, 1); return t; }
@@ -1700,6 +1722,23 @@ static double sx_get_native(const unsigned char *p, int cls) {
   case OC_SINGLE: { float t; memcpy(&t, p, 4); return t; }
   default: { double t; memcpy(&t, p, 8); return t; }
   }
+}
+static void sx_get_natives(double *x, const unsigned char *p, int cls, oc_idx n) {
+  const int w = sx_csize(cls);
+  oc_idx i;
+#define SX_EACH(C, T) case C: for (i = 0; i < n; i++) { T t; memcpy(&t, p + i * (oc_idx)sizeof t, sizeof t); x[i] = (double)t; } return
+  switch (cls) {
+  SX_EACH(OC_INT8, int8_t);
+  SX_EACH(OC_UINT8, uint8_t);
+  SX_EACH(OC_INT16, int16_t);
+  SX_EACH(OC_UINT16, uint16_t);
+  SX_EACH(OC_INT32, int32_t);
+  SX_EACH(OC_UINT32, uint32_t);
+  SX_EACH(OC_SINGLE, float);
+  SX_EACH(OC_DOUBLE, double);
+  default: for (i = 0; i < n; i++) x[i] = sx_get_native(p + i * w, cls);
+  }
+#undef SX_EACH
 }
 OCB(typecast) {
   OV *x, *res;
@@ -1723,10 +1762,10 @@ OCB(typecast) {
   n = oc_numel(x);
   if ((n * fs) % ts) oc_error("typecast: incorrect number of input values to make output value");
   buf = (unsigned char *)oc_malloc((size_t)(n * fs) + 8);
-  for (i = 0; i < n; i++) sx_put_native(buf + i * fs, x->cls, x->re[i]);
+  sx_put_natives(buf, x->cls, x->re, n);
   m = n * fs / ts;
   res = x->c == 1 && x->r != 1 ? oc_alloc((oc_class)to, m, 1) : oc_alloc((oc_class)to, 1, m);
-  for (i = 0; i < m; i++) res->re[i] = sx_get_native(buf + i * ts, to);
+  sx_get_natives(res->re, buf, to, m);
   free(buf);
   out[0] = res;
 }
@@ -1834,7 +1873,7 @@ OCB(hex2num) {
 /* ================================================================== */
 /* Regular expressions (compact backtracking engine)                   */
 /* ================================================================== */
-enum { SX_RCH, SX_RANY, SX_RSET, SX_RBOL, SX_REOL, SX_RWB, SX_RNWB, SX_RGRP, SX_RALT, SX_RREP, SX_RBREF, SX_RLOOK };
+enum { SX_RCH, SX_RANY, SX_RSET, SX_RBOL, SX_REOL, SX_RWB, SX_RNWB, SX_RWBEG, SX_RWEND, SX_RBOS, SX_REOS, SX_RHERE, SX_RATOM, SX_RGRP, SX_RALT, SX_RREP, SX_RBREF, SX_RLOOK };
 #define SX_MAXG 64
 typedef struct sx_rn {
   int t, c, mn, mx, lazy, grp, neg, nalt;
@@ -1847,7 +1886,8 @@ typedef struct {
   sx_rn **all;
   int nall, call, ngrp;
   char *gname[SX_MAXG + 1];
-  int icase, dotall, lineanch;
+  int icase, dotall, lineanch, bspace, setm, sets, xspace, maxref;
+  size_t refpos;
   sx_rn *head;
 } sx_rx;
 
@@ -1878,7 +1918,8 @@ static void sx_class_esc(unsigned char *set, int e) {
   int c, low = tolower(e);
   memset(tmp, 0, sizeof tmp);
   for (c = 0; c < 256; c++) {
-    int in = low == 'd' ? (c >= '0' && c <= '9') : low == 'w' ? sx_isw(c) : (c == ' ' || (c >= 9 && c <= 13));
+    int in = low == 'd' ? (c >= '0' && c <= '9') : low == 'w' ? sx_isw(c) : low == 'v' ? ((c >= 10 && c <= 13) || c == 0x85)
+           : low == 'h' ? (c == ' ' || c == 9 || c == 0xa0) : (c == ' ' || (c >= 9 && c <= 13));
     if (in) sx_sadd(tmp, c);
   }
   for (c = 0; c < 256; c++) {
@@ -1896,7 +1937,7 @@ static int sx_esc_char(int e) {
   case 'v': return '\v';
   case 'a': return 7;
   case 'e': return 27;
-  case '0': return 0;
+  case 'b': return 8;
   default: return e;
   }
 }
@@ -1906,7 +1947,67 @@ static int sx_hexv(int c) {
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   return -1;
 }
+/* the character of a numeric escape behind the backslash at p[*i]: up to three octal digits, oNN, o{NN}, xHH or x{HH};
+   -1 (and nothing read) when there is none */
+static int sx_esc_num(const char *p, size_t n, size_t *i) {
+  size_t k = *i, most;
+  int base = 8, v = 0, d;
+  if (k >= n) return -1;
+  if (p[k] == 'x') { base = 16; k++; }
+  else if (p[k] == 'o') k++;
+  else if (p[k] < '0' || p[k] > '7') return -1;
+  if (k < n && p[k] == '{' && k > *i) {
+    for (k++; k < n && p[k] != '}'; k++) {
+      d = sx_hexv((unsigned char)p[k]);
+      if (d >= 0 && d < base) v = (v * base + d) & 0xffff;
+    }
+    *i = k < n ? k + 1 : k;
+    return v & 255;
+  }
+  for (most = k + (base == 16 ? 2 : 3); k < most && k < n; k++) {
+    d = sx_hexv((unsigned char)p[k]);
+    if (d < 0 || d >= base) break;
+    v = v * base + d;
+  }
+  *i = k;
+  return v & 255;
+}
 static sx_rn *sx_ralt(sx_rx *R);
+
+/* the fewest and the most characters a list of nodes can match */
+#define SX_BACK 10
+static void sx_width(const sx_rn *n, long long *mn, long long *mx) {
+  const long long top = 1 << 24;
+  long long a, b, lo = 0, hi = 0;
+  int k;
+  for (; n; n = n->next) {
+    a = b = 0;
+    switch (n->t) {
+    case SX_RCH: case SX_RANY: case SX_RSET: a = b = 1; break;
+    case SX_RGRP: case SX_RATOM: sx_width(n->child, &a, &b); break;
+    case SX_RBREF: b = top; break;
+    case SX_RREP:
+      sx_width(n->child, &a, &b);
+      a *= n->mn;
+      b = n->mx < 0 ? (b ? top : 0) : b * n->mx;
+      break;
+    case SX_RALT:
+      a = top;
+      for (k = 0; k < n->nalt; k++) {
+        long long p, q;
+        sx_width(n->alts[k], &p, &q);
+        if (p < a) a = p;
+        if (q > b) b = q;
+      }
+      break;
+    default: break;
+    }
+    lo = lo + a < top ? lo + a : top;
+    hi = hi + b < top ? hi + b : top;
+  }
+  *mn = lo;
+  *mx = hi;
+}
 
 static sx_rn *sx_rset(sx_rx *R) {
   sx_rn *x = sx_rnew(R, SX_RSET);
@@ -1943,21 +2044,25 @@ static sx_rn *sx_rset(sx_rx *R) {
       }
     }
     if (c == '\\' && R->i < R->n) {
-      int e = (unsigned char)R->p[R->i++];
-      if (strchr("dwsDWS", e)) { sx_class_esc(x->set, e); continue; }
-      c = sx_esc_char(e);
+      int e = (unsigned char)R->p[R->i];
+      if (e && strchr("dwsvhDWSVH", e)) { R->i++; sx_class_esc(x->set, e); continue; }
+      c = sx_esc_num(R->p, R->n, &R->i);
+      if (c < 0) { R->i++; c = sx_esc_char(e); }
     }
     if (R->i + 1 < R->n && R->p[R->i] == '-' && R->p[R->i + 1] != ']') {
       int hi, k;
       R->i++;
       hi = (unsigned char)R->p[R->i++];
-      if (hi == '\\' && R->i < R->n) hi = sx_esc_char((unsigned char)R->p[R->i++]);
+      if (hi == '\\' && R->i < R->n) {
+        hi = sx_esc_num(R->p, R->n, &R->i);
+        if (hi < 0) hi = sx_esc_char((unsigned char)R->p[R->i++]);
+      }
       for (k = c; k <= hi; k++) sx_sadd(x->set, k);
     } else {
       sx_sadd(x->set, c);
     }
   }
-  if (R->i >= R->n) oc_error("regexp: unmatched [ in pattern");
+  if (R->i >= R->n) oc_error("regexp: missing terminating ] for character class at position %lld of expression", (long long)R->n);
   R->i++;
   if (R->icase) {
     int k;
@@ -1971,13 +2076,30 @@ static sx_rn *sx_ratom(sx_rx *R) {
   int c = (unsigned char)R->p[R->i++];
   sx_rn *x;
   switch (c) {
+  case '*':
+  case '+':
+  case '?':
+    oc_error("regexp: quantifier does not follow a repeatable item at position %lld of expression", (long long)R->i);
   case '(': {
-    int grp = -2, look = 0, neg = 0;
+    int grp = -2, look = 0, neg = 0, atom = 0;
+    size_t k;
     char *name = NULL;
     sx_rn *body;
     if (R->i < R->n && R->p[R->i] == '?') {
       R->i++;
+      for (k = R->i; k < R->n && strchr("imsx", R->p[k]); k++) {}
       if (R->i < R->n && R->p[R->i] == ':') { R->i++; grp = -1; }
+      else if (R->i < R->n && R->p[R->i] == '>') { R->i++; grp = -1; atom = 1; }
+      else if (R->i == 2 && k > 2 && k < R->n && R->p[k] == ')') { /* (?i) and such at the start hold for all */
+        for (; R->i < k; R->i++) {
+          if (R->p[R->i] == 'i') R->icase = 1;
+          else if (R->p[R->i] == 'm') R->setm = 1;
+          else if (R->p[R->i] == 's') R->sets = 1;
+          else R->xspace = 1;
+        }
+        R->i++;
+        return sx_rnew(R, SX_RGRP);
+      }
       else if (R->i < R->n && (R->p[R->i] == '=' || R->p[R->i] == '!')) { look = 1; neg = R->p[R->i] == '!'; R->i++; grp = -1; }
       else if (R->i + 1 < R->n && ((R->p[R->i] == '<' && R->p[R->i + 1] != '=' && R->p[R->i + 1] != '!') ||
                                    (R->p[R->i] == 'P' && R->p[R->i + 1] == '<'))) {
@@ -1990,8 +2112,15 @@ static sx_rn *sx_ratom(sx_rx *R) {
         memcpy(name, R->p + s, R->i - s);
         name[R->i - s] = 0;
         R->i++;
-      } else if (R->i < R->n && R->p[R->i] == '<') {
-        oc_error("regexp: lookbehind assertions are not supported");
+      } else if (R->i + 1 < R->n && R->p[R->i] == '<') { /* (?<= and (?<!, the text before */
+        look = 2;
+        neg = R->p[R->i + 1] == '!';
+        R->i += 2;
+        grp = -1;
+      } else if (R->i < R->n && R->p[R->i] == '#') { /* a comment */
+        while (R->i < R->n && R->p[R->i] != ')') R->i++;
+        if (R->i < R->n) R->i++;
+        return sx_rnew(R, SX_RGRP);
       } else {
         oc_error("regexp: unsupported group construct in pattern");
       }
@@ -2004,12 +2133,24 @@ static sx_rn *sx_ratom(sx_rx *R) {
       free(name);
     }
     body = sx_ralt(R);
-    if (R->i >= R->n || R->p[R->i] != ')') oc_error("regexp: unmatched ( in pattern");
+    if (R->i >= R->n || R->p[R->i] != ')') oc_error("regexp: missing closing parenthesis at position %lld of expression", (long long)R->n);
     R->i++;
-    x = sx_rnew(R, look ? SX_RLOOK : SX_RGRP);
+    x = sx_rnew(R, look ? SX_RLOOK : atom ? SX_RATOM : SX_RGRP);
     x->child = body;
     x->grp = look ? -1 : grp;
     x->neg = neg;
+    if (look == 2) {
+      long long mn, mx;
+      sx_rn *in = sx_rnew(R, SX_RGRP);
+      sx_width(body, &mn, &mx);
+      if (mx > SX_BACK) mx = mn > SX_BACK ? mn : SX_BACK; /* as in Octave, which tries up to 10 lengths */
+      in->child = body;
+      in->next = sx_rnew(R, SX_RHERE);
+      x->child = in;
+      x->lazy = 1; /* behind */
+      x->mn = (int)mn;
+      x->mx = (int)mx;
+    }
     return x;
   }
   case '[':
@@ -2022,26 +2163,60 @@ static sx_rn *sx_ratom(sx_rx *R) {
     return sx_rnew(R, SX_REOL);
   case '\\': {
     int e;
-    if (R->i >= R->n) { x = sx_rnew(R, SX_RCH); x->c = '\\'; return x; }
-    e = (unsigned char)R->p[R->i++];
-    if (strchr("dwsDWS", e)) { x = sx_rnew(R, SX_RSET); sx_class_esc(x->set, e); return x; }
-    if (e == 'b') return sx_rnew(R, SX_RWB);
-    if (e == 'B') return sx_rnew(R, SX_RNWB);
-    if (e >= '1' && e <= '9') { x = sx_rnew(R, SX_RBREF); x->c = e - '0'; return x; }
-    x = sx_rnew(R, SX_RCH);
-    if (e == 'x') {
-      int v = 0, k = 0;
-      if (R->i < R->n && R->p[R->i] == '{') {
-        R->i++;
-        while (R->i < R->n && R->p[R->i] != '}') { int h = sx_hexv((unsigned char)R->p[R->i++]); if (h >= 0) v = v * 16 + h; }
-        if (R->i < R->n) R->i++;
-      } else {
-        while (k < 2 && R->i < R->n && sx_hexv((unsigned char)R->p[R->i]) >= 0) { v = v * 16 + sx_hexv((unsigned char)R->p[R->i++]); k++; }
-      }
-      x->c = v & 255;
-    } else {
-      x->c = sx_esc_char(e);
+    if (R->i >= R->n) oc_error("regexp: \\ at end of pattern at position %lld of expression", (long long)R->n);
+    e = (unsigned char)R->p[R->i];
+    if (e && strchr("dwsvhDWSVH", e)) { R->i++; x = sx_rnew(R, SX_RSET); sx_class_esc(x->set, e); return x; }
+    if (e == 'b' && !R->bspace) { R->i++; return sx_rnew(R, SX_RWB); }
+    if (e == 'B') { R->i++; return sx_rnew(R, SX_RNWB); }
+    if (e == '<' || e == '>') { R->i++; return sx_rnew(R, e == '<' ? SX_RWBEG : SX_RWEND); }
+    if (e == 'R') { /* any line end */
+      static const char nl[] = "(?:\\r\\n|\\v)";
+      const char *sp = R->p;
+      size_t si = R->i + 1, sn = R->n;
+      R->p = nl; R->i = 0; R->n = sizeof nl - 1;
+      x = sx_ratom(R);
+      R->p = sp; R->i = si; R->n = sn;
+      return x;
     }
+    if (e == 'A' || e == 'z' || e == 'Z') { x = sx_rnew(R, e == 'A' ? SX_RBOS : SX_REOS); x->c = e; R->i++; return x; }
+    if (e == 'Q') { /* plain text up to \\E */
+      sx_rn *head = sx_rnew(R, SX_RGRP), *t = NULL;
+      for (R->i++; R->i < R->n && !(R->p[R->i] == '\\' && R->i + 1 < R->n && R->p[R->i + 1] == 'E'); R->i++) {
+        x = sx_rnew(R, SX_RCH);
+        x->c = (unsigned char)R->p[R->i];
+        if (t) t->next = x; else head->child = x;
+        t = x;
+      }
+      if (R->i < R->n) R->i += 2;
+      return head;
+    }
+    if (isalpha(e) && !strchr("ntrfaebxocvkg", e)) oc_error("regexp: unrecognized character follows \\ at position %lld of expression", (long long)R->i + 1);
+    if (e == 'c' && R->i + 1 < R->n) { x = sx_rnew(R, SX_RCH); x->c = toupper((unsigned char)R->p[R->i + 1]) ^ 64; R->i += 2; return x; }
+    if (e >= '1' && e <= '9') { /* \\1 to \\9 are references; of the longer numbers, those of a group before it */
+      int v = 0;
+      size_t k = R->i;
+      while (k < R->n && k < R->i + 3 && isdigit((unsigned char)R->p[k])) v = v * 10 + (R->p[k++] - '0');
+      if (v < 10 || v <= R->ngrp) { R->i = k; x = sx_rnew(R, SX_RBREF); x->c = v; if (v > R->maxref) { R->maxref = v; R->refpos = k; } return x; }
+    }
+    if ((e == 'k' || e == 'g') && R->i + 1 < R->n) { /* \\k<name>, \\g1, \\g{1} */
+      char open = R->p[R->i + 1], close = open == '<' ? '>' : open == '{' ? '}' : open == '\'' ? '\'' : 0;
+      size_t a = R->i + (close ? 2 : 1), z = a;
+      int g = 0;
+      while (z < R->n && (close ? R->p[z] != close : isdigit((unsigned char)R->p[z]))) z++;
+      if (z > a && isdigit((unsigned char)R->p[a])) g = atoi(R->p + a);
+      else
+        for (g = R->ngrp; g > 0; g--)
+          if (R->gname[g] && strlen(R->gname[g]) == z - a && !memcmp(R->gname[g], R->p + a, z - a)) break;
+      if (g < 1 || g > SX_MAXG) oc_error("regexp: reference to non-existent subpattern at position %lld of expression", (long long)z);
+      R->i = close && z < R->n ? z + 1 : z;
+      if (g > R->maxref) { R->maxref = g; R->refpos = R->i; }
+      x = sx_rnew(R, SX_RBREF);
+      x->c = g;
+      return x;
+    }
+    x = sx_rnew(R, SX_RCH);
+    x->c = sx_esc_num(R->p, R->n, &R->i);
+    if (x->c < 0) { R->i++; x->c = sx_esc_char(e); }
     return x;
   }
   default:
@@ -2051,6 +2226,12 @@ static sx_rn *sx_ratom(sx_rx *R) {
   }
 }
 
+/* one more digit of a count in {}; pos is the position behind it */
+static int sx_rcount(int v, int digit, size_t pos) {
+  v = v * 10 + (digit - '0');
+  if (v > 65535) oc_error("regexp: number too big in {} quantifier at position %lld of expression", (long long)pos);
+  return v;
+}
 static int sx_rquant(sx_rx *R, int *mn, int *mx) {
   int c;
   if (R->i >= R->n) return 0;
@@ -2061,19 +2242,20 @@ static int sx_rquant(sx_rx *R, int *mn, int *mx) {
   if (c == '{') {
     size_t j = R->i + 1;
     int a = 0, b, any = 0;
-    while (j < R->n && isdigit((unsigned char)R->p[j])) { a = a * 10 + (R->p[j++] - '0'); any = 1; }
-    if (!any) return 0;
+    while (j < R->n && isdigit((unsigned char)R->p[j])) { j++; a = sx_rcount(a, R->p[j - 1], j); any = 1; }
+    if (!any && (j + 1 >= R->n || R->p[j] != ',' || !isdigit((unsigned char)R->p[j + 1]))) return 0;
     b = a;
     if (j < R->n && R->p[j] == ',') {
       j++;
       if (j < R->n && isdigit((unsigned char)R->p[j])) {
         b = 0;
-        while (j < R->n && isdigit((unsigned char)R->p[j])) b = b * 10 + (R->p[j++] - '0');
+        while (j < R->n && isdigit((unsigned char)R->p[j])) { j++; b = sx_rcount(b, R->p[j - 1], j); }
       } else {
         b = -1;
       }
     }
     if (j >= R->n || R->p[j] != '}') return 0;
+    if (b >= 0 && b < a) oc_error("regexp: numbers out of order in {} quantifier at position %lld of expression", (long long)j);
     R->i = j + 1;
     *mn = a;
     *mx = b;
@@ -2082,19 +2264,40 @@ static int sx_rquant(sx_rx *R, int *mn, int *mx) {
   return 0;
 }
 
+/* free spacing: blanks and comments between the parts of a pattern do not count */
+static void sx_skipx(sx_rx *R) {
+  while (R->i < R->n && (isspace((unsigned char)R->p[R->i]) || R->p[R->i] == '#')) {
+    if (R->p[R->i++] == '#')
+      while (R->i < R->n && R->p[R->i] != '\n') R->i++;
+  }
+}
 static sx_rn *sx_rseq(sx_rx *R) {
   sx_rn *head = NULL, *tail = NULL;
-  while (R->i < R->n && R->p[R->i] != '|' && R->p[R->i] != ')') {
-    sx_rn *a = sx_ratom(R);
+  for (;;) {
+    sx_rn *a;
     int mn, mx;
-    while (sx_rquant(R, &mn, &mx)) {
+    if (R->xspace) sx_skipx(R);
+    if (R->i >= R->n || R->p[R->i] == '|' || R->p[R->i] == ')') break;
+    a = sx_ratom(R);
+    if (R->xspace) sx_skipx(R);
+    if (sx_rquant(R, &mn, &mx)) {
       sx_rn *q = sx_rnew(R, SX_RREP);
+      if (a->t == SX_RBOL || a->t == SX_RBOS || a->t == SX_REOL || a->t == SX_REOS || a->t == SX_RWB || a->t == SX_RNWB)
+        oc_error("regexp: quantifier does not follow a repeatable item at position %lld of expression", (long long)R->i);
       q->child = a;
       q->mn = mn;
       q->mx = mx;
       if (R->i < R->n && R->p[R->i] == '?') { q->lazy = 1; R->i++; }
-      else if (R->i < R->n && R->p[R->i] == '+') R->i++;
+      else if (R->i < R->n && R->p[R->i] == '+') { /* gives nothing back */
+        sx_rn *t = sx_rnew(R, SX_RATOM);
+        t->child = q;
+        q = t;
+        R->i++;
+      }
       a = q;
+      if (R->xspace) sx_skipx(R);
+      if (sx_rquant(R, &mn, &mx))
+        oc_error("regexp: quantifier does not follow a repeatable item at position %lld of expression", (long long)R->i);
     }
     if (tail) tail->next = a; else head = a;
     tail = a;
@@ -2114,42 +2317,69 @@ static sx_rn *sx_ralt(sx_rx *R) {
   }
   return a;
 }
-static void sx_rcomp(sx_rx *R, const char *p, size_t n, int icase) {
+/* Octave turns the escapes of a single-quoted pattern into characters first, so \b is a backspace there and the end of
+   a word only in a double-quoted "\\b"; bspace says so. */
+static void sx_rcomp(sx_rx *R, const char *p, size_t n, int icase, int bspace, int xspace) {
   memset(R, 0, sizeof *R);
   R->p = p;
   R->n = n;
   R->icase = icase;
+  R->bspace = bspace;
+  R->xspace = xspace;
   R->dotall = 1;
   R->head = sx_ralt(R);
-  if (R->i < R->n) oc_error("regexp: unmatched ) in pattern");
+  if (R->maxref > R->ngrp) oc_error("regexp: reference to non-existent subpattern at position %lld of expression", (long long)R->refpos);
+  if (R->i < R->n) oc_error("regexp: unmatched closing parenthesis at position %lld of expression", (long long)R->i);
 }
 
-typedef struct sx_k { int t; sx_rn *n; int cnt, st; struct sx_k *nx; } sx_k;
-enum { SX_KN, SX_KG, SX_KR, SX_KL };
-typedef struct { sx_rx *R; const unsigned char *s; int len; int *cap; int mend; } sx_rm;
-static int sx_rmn(sx_rm *M, sx_rn *n, int i, sx_k *k);
-static int sx_rrep(sx_rm *M, sx_rn *n, int i, int cnt, int last, sx_k *k);
+/* The matcher keeps its own stacks on the heap: a repeated group takes some entries per round, and texts can
+   have millions of rounds. Continuations (what to match after the current branch) are linked by index and never
+   change; a choice point remembers how many existed, and going back to it drops the later ones. */
+typedef struct { int t; sx_rn *n; int cnt, st; oc_idx nx; } sx_k;
+enum { SX_KN, SX_KG, SX_KR };
+typedef struct { int t; sx_rn *n; oc_idx k, nk; int i, a, b; } sx_bt;
+enum { SX_BALT, SX_BSPAN, SX_BLAZY, SX_BEXIT, SX_BMORE, SX_BCAP };
+typedef struct { sx_rx *R; const unsigned char *s; int len; int *cap; int mend, at; uint64_t steps, most; } sx_rm;
+static sx_k *sx_ks;
+static sx_bt *sx_bs;
+static oc_idx sx_nk, sx_capk, sx_nb, sx_capb;
+#define SX_STEPS 100000000u /* 0.5 to 1 s; PCRE, which Octave uses, gives up in the same way */
+#define SX_STACK 20000000
 
-static int sx_rpop(sx_rm *M, int i, sx_k *k) {
-  if (!k) { M->mend = i; return 1; }
-  switch (k->t) {
-  case SX_KN:
-    return sx_rmn(M, k->n, i, k->nx);
-  case SX_KG: {
-    int g = k->cnt, os = M->cap[2 * g], oe = M->cap[2 * g + 1];
-    M->cap[2 * g] = k->st;
-    M->cap[2 * g + 1] = i;
-    if (sx_rmn(M, k->n, i, k->nx)) return 1;
-    M->cap[2 * g] = os;
-    M->cap[2 * g + 1] = oe;
-    return 0;
+static OC_NORETURN void sx_toohard(void) {
+  oc_error("regexp: internal error calling pcre2_match; error code from pcre2_match is -47");
+}
+static oc_idx sx_pushk(int t, sx_rn *n, int cnt, int st, oc_idx nx) {
+  sx_k *f;
+  if (sx_nk == sx_capk) {
+    if (sx_capk >= SX_STACK) sx_toohard();
+    sx_ks = (sx_k *)oc_realloc(sx_ks, sizeof(sx_k) * (size_t)(sx_capk ? 2 * sx_capk : 256));
+    sx_capk = sx_capk ? 2 * sx_capk : 256;
   }
-  case SX_KR:
-    return sx_rrep(M, k->n, i, k->cnt, k->st, k->nx);
-  default:
-    M->mend = i;
-    return 1;
+  f = &sx_ks[sx_nk];
+  f->t = t;
+  f->n = n;
+  f->cnt = cnt;
+  f->st = st;
+  f->nx = nx;
+  return sx_nk++;
+}
+/* a choice point; nk: number of continuations to keep when it is taken */
+static void sx_pushb(int t, sx_rn *n, oc_idx k, oc_idx nk, int i, int a, int b) {
+  sx_bt *q;
+  if (sx_nb == sx_capb) {
+    if (sx_capb >= SX_STACK) sx_toohard();
+    sx_bs = (sx_bt *)oc_realloc(sx_bs, sizeof(sx_bt) * (size_t)(sx_capb ? 2 * sx_capb : 256));
+    sx_capb = sx_capb ? 2 * sx_capb : 256;
   }
+  q = &sx_bs[sx_nb++];
+  q->t = t;
+  q->n = n;
+  q->k = k;
+  q->nk = nk;
+  q->i = i;
+  q->a = a;
+  q->b = b;
 }
 static int sx_ceq(const sx_rm *M, int a, int b) { return a == b || (M->R->icase && tolower(a) == tolower(b)); }
 /* single-character node test */
@@ -2161,124 +2391,271 @@ static int sx_r1(const sx_rm *M, const sx_rn *n, int i) {
   if (n->t == SX_RANY) return M->R->dotall || c != '\n';
   return sx_stest(n->set, c) != n->neg;
 }
-static int sx_rmn(sx_rm *M, sx_rn *n, int i, sx_k *k) {
-  sx_k f;
-  if (!n) return sx_rpop(M, i, k);
-  switch (n->t) {
-  case SX_RCH:
-  case SX_RANY:
-  case SX_RSET:
-    return sx_r1(M, n, i) ? sx_rmn(M, n->next, i + 1, k) : 0;
-  case SX_RBOL:
-    return (i == 0 || (M->R->lineanch && M->s[i - 1] == '\n')) ? sx_rmn(M, n->next, i, k) : 0;
-  case SX_REOL:
-    return (i == M->len || (M->R->lineanch && M->s[i] == '\n')) ? sx_rmn(M, n->next, i, k) : 0;
-  case SX_RWB:
-  case SX_RNWB: {
-    int a = i > 0 && sx_isw(M->s[i - 1]), b = i < M->len && sx_isw(M->s[i]);
-    return ((a != b) == (n->t == SX_RWB)) ? sx_rmn(M, n->next, i, k) : 0;
-  }
-  case SX_RGRP:
-    f.t = n->grp >= 0 ? SX_KG : SX_KN;
-    f.n = n->next;
-    f.cnt = n->grp;
-    f.st = i;
-    f.nx = k;
-    return sx_rmn(M, n->child, i, &f);
-  case SX_RALT: {
-    int j;
-    f.t = SX_KN;
-    f.n = n->next;
-    f.cnt = 0;
-    f.st = i;
-    f.nx = k;
-    for (j = 0; j < n->nalt; j++)
-      if (sx_rmn(M, n->alts[j], i, &f)) return 1;
-    return 0;
-  }
-  case SX_RREP: {
-    sx_rn *ch = n->child;
-    if (ch->t == SX_RCH || ch->t == SX_RANY || ch->t == SX_RSET) {
-      int m = 0, j;
-      while ((n->mx < 0 || m < n->mx) && sx_r1(M, ch, i + m)) m++;
-      if (m < n->mn) return 0;
-      if (!n->lazy) {
-        for (j = m; j >= n->mn; j--)
-          if (sx_rmn(M, n->next, i + j, k)) return 1;
-      } else {
-        for (j = n->mn; j <= m; j++)
-          if (sx_rmn(M, n->next, i + j, k)) return 1;
+/* Match the nodes from n on at position i. Success leaves the end in M->mend. Lookaheads call this again, so the
+   depth of the recursion is that of the pattern. */
+static int sx_run(sx_rm *M, sx_rn *n, int i) {
+  oc_idx base = sx_nb, k, k0;
+  int cnt = 0, last = 0, m, more;
+  k0 = k = sx_pushk(SX_KN, NULL, 0, 0, 0); /* reaching this one is success */
+  for (;;) {
+    if (++M->steps > M->most) sx_toohard();
+    if (!n) {
+      const sx_k f = sx_ks[k];
+      if (k == k0) {
+        oc_idx j, w = base;
+        /* what stays are the captures to undo if the pattern around a lookahead fails later */
+        for (j = base; j < sx_nb; j++)
+          if (sx_bs[j].t == SX_BCAP) {
+            sx_bs[w] = sx_bs[j];
+            sx_bs[w++].nk = k0;
+          }
+        sx_nb = w;
+        sx_nk = k0;
+        M->mend = i;
+        return 1;
       }
-      return 0;
+      k = f.nx;
+      if (f.t == SX_KR) {
+        n = f.n;
+        cnt = f.cnt;
+        last = f.st;
+        goto repeat;
+      }
+      if (f.t == SX_KG) {
+        sx_pushb(SX_BCAP, NULL, 0, sx_nk, M->cap[2 * f.cnt + 1], f.cnt, M->cap[2 * f.cnt]);
+        M->cap[2 * f.cnt] = f.st;
+        M->cap[2 * f.cnt + 1] = i;
+      }
+      n = f.n;
+      continue;
     }
-    return sx_rrep(M, n, i, 0, -1, k);
-  }
-  case SX_RBREF: {
-    int g = n->c, L, j;
-    if (g > M->R->ngrp || M->cap[2 * g] < 0) return 0;
-    L = M->cap[2 * g + 1] - M->cap[2 * g];
-    if (i + L > M->len) return 0;
-    for (j = 0; j < L; j++)
-      if (!sx_ceq(M, M->s[M->cap[2 * g] + j], M->s[i + j])) return 0;
-    return sx_rmn(M, n->next, i + L, k);
-  }
-  case SX_RLOOK: {
-    int save = M->mend, r;
-    f.t = SX_KL;
-    f.n = NULL;
-    f.cnt = 0;
-    f.st = i;
-    f.nx = NULL;
-    r = sx_rmn(M, n->child, i, &f);
-    M->mend = save;
-    return (r != n->neg) ? sx_rmn(M, n->next, i, k) : 0;
-  }
-  default:
-    return 0;
+    switch (n->t) {
+    case SX_RCH:
+    case SX_RANY:
+    case SX_RSET:
+      if (!sx_r1(M, n, i)) goto fail;
+      i++;
+      n = n->next;
+      continue;
+    case SX_RBOL:
+      if (!(i == 0 || (M->R->lineanch && i < M->len && M->s[i - 1] == '\n'))) goto fail;
+      n = n->next;
+      continue;
+    case SX_REOL:
+      if (!(i == M->len || (M->s[i] == '\n' && (M->R->lineanch || i == M->len - 1)))) goto fail; /* also before a last newline */
+      n = n->next;
+      continue;
+    case SX_RWB:
+    case SX_RNWB: {
+      int a = i > 0 && sx_isw(M->s[i - 1]), b = i < M->len && sx_isw(M->s[i]);
+      if ((a != b) != (n->t == SX_RWB)) goto fail;
+      n = n->next;
+      continue;
+    }
+    case SX_RATOM: { /* what the group matched is final */
+      int save = M->mend, found = sx_run(M, n->child, i);
+      if (found) i = M->mend;
+      M->mend = save;
+      if (!found) goto fail;
+      n = n->next;
+      continue;
+    }
+    case SX_RHERE:
+      if (i != M->at) goto fail;
+      n = n->next;
+      continue;
+    case SX_RBOS:
+      if (i) goto fail;
+      n = n->next;
+      continue;
+    case SX_REOS:
+      if (i != M->len && !(n->c == 'Z' && i == M->len - 1 && M->s[i] == '\n')) goto fail;
+      n = n->next;
+      continue;
+    case SX_RWBEG: /* Octave makes these (?<=\W|^) and (?=\W|$): the character on the other side does not matter */
+      if (i > 0 && sx_isw(M->s[i - 1])) goto fail;
+      n = n->next;
+      continue;
+    case SX_RWEND:
+      if (i < M->len && sx_isw(M->s[i])) goto fail;
+      n = n->next;
+      continue;
+    case SX_RGRP:
+      k = sx_pushk(n->grp >= 0 ? SX_KG : SX_KN, n->next, n->grp, i, k);
+      n = n->child;
+      continue;
+    case SX_RALT:
+      k = sx_pushk(SX_KN, n->next, 0, i, k);
+      if (n->nalt > 1) sx_pushb(SX_BALT, n, k, sx_nk, i, 1, 0);
+      n = n->alts[0];
+      continue;
+    case SX_RREP: {
+      sx_rn *ch = n->child;
+      if (ch->t == SX_RCH || ch->t == SX_RANY || ch->t == SX_RSET) {
+        m = 0;
+        while ((n->mx < 0 || m < n->mx) && sx_r1(M, ch, i + m)) m++;
+        M->steps += (unsigned)m;
+        if (m < n->mn) goto fail;
+        if (n->lazy) {
+          if (m > n->mn) sx_pushb(SX_BLAZY, n, k, sx_nk, i, n->mn + 1, m);
+          i += n->mn;
+        } else {
+          if (m > n->mn) sx_pushb(SX_BSPAN, n, k, sx_nk, i, n->mn, m - 1);
+          i += m;
+        }
+        n = n->next;
+        continue;
+      }
+      cnt = 0;
+      last = -1;
+      goto repeat;
+    }
+    case SX_RBREF: {
+      int g = n->c, L, j;
+      if (g > M->R->ngrp || M->cap[2 * g] < 0) goto fail;
+      L = M->cap[2 * g + 1] - M->cap[2 * g];
+      if (L > M->len - i) goto fail;
+      for (j = 0; j < L; j++)
+        if (!sx_ceq(M, M->s[M->cap[2 * g] + j], M->s[i + j])) goto fail;
+      i += L;
+      n = n->next;
+      continue;
+    }
+    case SX_RLOOK: {
+      int save = M->mend, at = M->at, found = 0;
+      if (n->lazy) { /* behind: a match that starts w characters back and ends here */
+        for (m = n->mn; m <= n->mx && m <= i && !found; m++) {
+          M->at = i;
+          found = sx_run(M, n->child, i - m);
+        }
+        M->at = at;
+      } else
+        found = sx_run(M, n->child, i);
+      M->mend = save;
+      if (found == n->neg) goto fail;
+      n = n->next;
+      continue;
+    }
+    default:
+      goto fail;
+    }
+  repeat: /* node n has matched cnt times, the last time from position last on */
+    more = (n->mx < 0 || cnt < n->mx) && !(i == last && cnt >= n->mn);
+    if (cnt >= n->mn && (n->lazy || !more)) {
+      if (more) sx_pushb(SX_BMORE, n, k, sx_nk, i, cnt, 0);
+      n = n->next;
+      continue;
+    }
+    if (!more) goto fail;
+    if (cnt >= n->mn) sx_pushb(SX_BEXIT, n, k, sx_nk, i, 0, 0);
+    k = sx_pushk(SX_KR, n, cnt + 1, i, k);
+    n = n->child;
+    continue;
+  fail:
+    for (;;) {
+      sx_bt q;
+      if (sx_nb == base) {
+        sx_nk = k0;
+        return 0;
+      }
+      q = sx_bs[--sx_nb];
+      if (q.t == SX_BCAP) {
+        M->cap[2 * q.a] = q.b;
+        M->cap[2 * q.a + 1] = q.i;
+        continue;
+      }
+      sx_nk = q.nk;
+      k = q.k;
+      i = q.i;
+      switch (q.t) {
+      case SX_BALT:
+        if (q.a + 1 < q.n->nalt) sx_pushb(SX_BALT, q.n, k, q.nk, i, q.a + 1, 0);
+        n = q.n->alts[q.a];
+        break;
+      case SX_BSPAN: {
+        const sx_rn *x = q.n->next;
+        if (x && x->t == SX_RCH) /* go straight to where the next character fits */
+          while (q.b > q.a && !sx_r1(M, x, i + q.b)) {
+            q.b--;
+            M->steps++;
+          }
+        if (q.b > q.a) sx_pushb(SX_BSPAN, q.n, k, q.nk, i, q.a, q.b - 1);
+        i += q.b;
+        n = q.n->next;
+        break;
+      }
+      case SX_BLAZY:
+        if (q.a < q.b) sx_pushb(SX_BLAZY, q.n, k, q.nk, i, q.a + 1, q.b);
+        i += q.a;
+        n = q.n->next;
+        break;
+      case SX_BEXIT:
+        n = q.n->next;
+        break;
+      default: /* SX_BMORE */
+        k = sx_pushk(SX_KR, q.n, q.a + 1, i, k);
+        n = q.n->child;
+        break;
+      }
+      break;
+    }
   }
 }
-static int sx_rrep(sx_rm *M, sx_rn *n, int i, int cnt, int last, sx_k *k) {
-  int more = (n->mx < 0 || cnt < n->mx) && !(i == last && cnt >= n->mn);
-  sx_k f;
-  f.t = SX_KR;
-  f.n = n;
-  f.cnt = cnt + 1;
-  f.st = i;
-  f.nx = k;
-  if (!n->lazy) {
-    if (more && sx_rmn(M, n->child, i, &f)) return 1;
-    return cnt >= n->mn && sx_rmn(M, n->next, i, k);
+/* The last start from which every character that the pattern cannot do without still lies ahead (-1: one is missing).
+   PCRE makes such a check too: without it (\w+\s?)+: would try every way of splitting a long text without a colon. */
+static int sx_rlast(const sx_rm *M, const sx_rn *n, int last) {
+  for (; n && last >= 0; n = n->next) {
+    if (n->t == SX_RCH) {
+      int p = M->len - 1;
+      while (p >= 0 && !sx_ceq(M, M->s[p], n->c)) p--;
+      if (p < last) last = p;
+    } else if (n->t == SX_RGRP || n->t == SX_RATOM || (n->t == SX_RREP && n->mn > 0)) {
+      last = sx_rlast(M, n->child, last);
+    }
   }
-  if (cnt >= n->mn && sx_rmn(M, n->next, i, k)) return 1;
-  return more && sx_rmn(M, n->child, i, &f);
+  return last;
 }
-static int sx_rexec(sx_rx *R, const char *s, int len, int from, int *cap) {
+static int sx_rexec(sx_rx *R, const char *s, int len, int from, int *end, int *cap) {
   sx_rm M;
-  int st, g;
+  int st, g, ok = 0;
   M.R = R;
   M.s = (const unsigned char *)s;
   M.len = len;
   M.cap = cap;
   M.mend = -1;
-  for (st = from; st <= len; st++) {
+  M.at = 0;
+  M.steps = 0;
+  if (*end == INT_MIN) *end = sx_rlast(&M, R->head, len); /* once per text */
+  for (st = from; st <= *end && !ok; st++) {
+    const sx_rn *h = R->head;
+    if (h && (h->t == SX_RCH || h->t == SX_RANY || h->t == SX_RSET) && !sx_r1(&M, h, st)) continue;
+    M.most = SX_STEPS + 64 * (uint64_t)(st - from); /* long texts may take their time */
     for (g = 0; g < 2 * (R->ngrp + 1); g++) cap[g] = -1;
-    if (sx_rmn(&M, R->head, st, NULL)) {
+    sx_nk = sx_nb = 0; /* also after an error left them in use */
+    if (sx_run(&M, R->head, st)) {
       cap[0] = st;
       cap[1] = M.mend;
-      return 1;
+      ok = 1;
     }
   }
-  return 0;
+  if (sx_capk + sx_capb > 100000) { /* do not keep the memory of one large match */
+    free(sx_ks);
+    free(sx_bs);
+    sx_ks = NULL;
+    sx_bs = NULL;
+    sx_capk = sx_capb = 0;
+  }
+  return ok;
 }
 
 /* All matches of R in s. caps stored per match, stride 2*(G+1). */
 typedef struct { int n, cap, stride; int *c; } sx_ml;
 static void sx_rall(sx_rx *R, const char *s, int len, int once, int emptyok, sx_ml *L) {
-  int pos = 0;
+  int pos = 0, end = INT_MIN;
   int *cap = (int *)oc_malloc(sizeof(int) * 2 * (size_t)(R->ngrp + 1));
   L->n = 0;
   L->stride = 2 * (R->ngrp + 1);
-  while (pos <= len && sx_rexec(R, s, len, pos, cap)) {
+  while (pos <= len && sx_rexec(R, s, len, pos, &end, cap)) {
     if (cap[1] == cap[0] && !emptyok) { pos = cap[0] + 1; continue; }
     if (L->n == L->cap) {
       L->cap = L->cap ? 2 * L->cap : 8;
@@ -2287,53 +2664,54 @@ static void sx_rall(sx_rx *R, const char *s, int len, int once, int emptyok, sx_
     memcpy(L->c + (size_t)L->n * (size_t)L->stride, cap, sizeof(int) * (size_t)L->stride);
     L->n++;
     if (once) break;
+    if (cap[1] == len && cap[1] > cap[0]) break; /* no empty match behind one that ends the text */
     pos = cap[1] == cap[0] ? cap[1] + 1 : cap[1];
   }
   free(cap);
 }
 
-static OV *sx_tokcell(const sx_rx *R, const char *s, const int *c) {
-  int G = R->ngrp, g;
+int oc_rx_all = 0; /* set by the Scilab library before it calls regexp: report every group, \b is the end of a word */
+/* Octave reports a group when it took part, does not end before the first character, and spans something else than
+   the group before it */
+static int sx_told(const int *c, int g) {
+  if (oc_rx_all) return 1;
+  return c[2 * g] >= 0 && c[2 * g + 1] > 0 && (g == 1 || c[2 * g] != c[2 * g - 2] || c[2 * g + 1] != c[2 * g - 1]);
+}
+static OV *sx_tokcell(const sx_rx *R, const char *s, const int *c, int once) {
+  int G = R->ngrp, g, n = 0;
   OV *t;
-  if (G == 0) {
-    t = oc_cell_new(1, 1);
-    oc_set(&t->cell[0], sx_s(s + c[0], (size_t)(c[1] - c[0])));
-    return t;
-  }
-  t = oc_cell_new(1, G);
-  for (g = 1; g <= G; g++)
-    oc_set(&t->cell[g - 1], c[2 * g] >= 0 ? sx_s(s + c[2 * g], (size_t)(c[2 * g + 1] - c[2 * g])) : sx_s("", 0));
+  for (g = 1; g <= G; g++) n += sx_told(c, g);
+  if (once) t = n ? oc_cell_new(n, 1) : oc_cell_new(0, 0);
+  else t = oc_cell_new(1, n);
+  for (g = 1, n = 0; g <= G; g++)
+    if (sx_told(c, g)) oc_set(&t->cell[n++], c[2 * g] >= 0 ? sx_s0(s + c[2 * g], (size_t)(c[2 * g + 1] - c[2 * g])) : sx_s0("", 0));
   return t;
 }
 static OV *sx_tokext(const sx_rx *R, const int *c) {
-  int G = R->ngrp, g;
+  int G = R->ngrp, g, n = 0, k = 0;
   OV *m;
-  if (G == 0) {
-    m = oc_alloc(OC_DOUBLE, 1, 2);
-    m->re[0] = c[0] + 1;
-    m->re[1] = c[1];
-    return m;
-  }
-  m = oc_alloc(OC_DOUBLE, G, 2);
+  for (g = 1; g <= G; g++) n += sx_told(c, g);
+  m = oc_alloc(OC_DOUBLE, n, 2);
   for (g = 1; g <= G; g++) {
-    m->re[g - 1] = c[2 * g] >= 0 ? c[2 * g] + 1 : 0;
-    m->re[g - 1 + G] = c[2 * g] >= 0 ? c[2 * g + 1] : -1;
+    if (!sx_told(c, g)) continue;
+    m->re[k] = c[2 * g] >= 0 ? c[2 * g] + 1 : 0;
+    m->re[k++ + n] = c[2 * g] >= 0 ? c[2 * g + 1] : -1;
   }
   return m;
 }
 static OV *sx_names(const sx_rx *R, const char *s, const sx_ml *L) {
   int g, any = 0;
-  oc_idx e, ne = L->n > 1 ? L->n : 1;
+  oc_idx e, ne = L->n;
   OV *st;
   for (g = 1; g <= R->ngrp; g++) if (R->gname[g]) any = 1;
-  if (!any) return oc_struct_new(1, 1);
-  st = oc_struct_new(1, ne);
+  if (!any && ne) return oc_struct_new(1, 1);
+  st = ne ? oc_struct_new(1, ne) : oc_struct_new(0, 0);
   for (g = 1; g <= R->ngrp; g++) {
     if (!R->gname[g]) continue;
     if (oc_struct_findfield(st, R->gname[g]) < 0) oc_struct_addfield(st, R->gname[g]);
     for (e = 0; e < ne; e++) {
       const int *c = e < L->n ? L->c + (size_t)e * (size_t)L->stride : NULL;
-      OV *v = (c && c[2 * g] >= 0) ? sx_s(s + c[2 * g], (size_t)(c[2 * g + 1] - c[2 * g])) : sx_s("", 0);
+      OV *v = (c && c[2 * g] >= 0) ? sx_s0(s + c[2 * g], (size_t)(c[2 * g + 1] - c[2 * g])) : sx_s0("", 0);
       oc_struct_set(st, e, R->gname[g], v);
     }
   }
@@ -2356,34 +2734,34 @@ static void sx_regexp1(sx_rx *R, const OV *str, int once, int emptyok, const int
     case 0:
     case 1:
       if (once) {
-        v = L.n ? oc_scalar(order[j] == 0 ? L.c[0] + 1 : L.c[1]) : oc_alloc(OC_DOUBLE, 1, 0);
+        v = L.n ? oc_scalar(order[j] == 0 ? L.c[0] + 1 : L.c[1]) : oc_alloc(OC_DOUBLE, 0, 0);
       } else {
         v = oc_alloc(OC_DOUBLE, 1, L.n);
         for (m = 0; m < L.n; m++) v->re[m] = order[j] == 0 ? L.c[m * L.stride] + 1 : L.c[m * L.stride + 1];
       }
       break;
     case 2:
-      if (once) v = L.n ? sx_tokext(R, L.c) : oc_alloc(OC_DOUBLE, 1, 0);
+      if (once) v = L.n ? sx_tokext(R, L.c) : oc_alloc(OC_DOUBLE, 0, 0);
       else {
         v = oc_cell_new(1, L.n);
         for (m = 0; m < L.n; m++) oc_set(&v->cell[m], sx_tokext(R, L.c + m * L.stride));
       }
       break;
     case 3:
-      if (once) v = L.n ? sx_s(s + L.c[0], (size_t)(L.c[1] - L.c[0])) : sx_s("", 0);
+      if (once) v = L.n ? sx_s0(s + L.c[0], (size_t)(L.c[1] - L.c[0])) : sx_s0("", 0);
       else {
         v = oc_cell_new(1, L.n);
         for (m = 0; m < L.n; m++) {
           const int *c = L.c + m * L.stride;
-          oc_set(&v->cell[m], sx_s(s + c[0], (size_t)(c[1] - c[0])));
+          oc_set(&v->cell[m], sx_s0(s + c[0], (size_t)(c[1] - c[0])));
         }
       }
       break;
     case 4:
-      if (once) v = L.n ? sx_tokcell(R, s, L.c) : oc_cell_new(1, 0);
+      if (once) v = L.n ? sx_tokcell(R, s, L.c, 1) : oc_cell_new(0, 0);
       else {
         v = oc_cell_new(1, L.n);
-        for (m = 0; m < L.n; m++) oc_set(&v->cell[m], sx_tokcell(R, s, L.c + m * L.stride));
+        for (m = 0; m < L.n; m++) oc_set(&v->cell[m], sx_tokcell(R, s, L.c + m * L.stride, 0));
       }
       break;
     case 5:
@@ -2391,13 +2769,14 @@ static void sx_regexp1(sx_rx *R, const OV *str, int once, int emptyok, const int
       break;
     default: {
       int prev = 0;
+      if (once && !L.n) { v = sx_s0(s, sn); break; }
       v = oc_cell_new(1, L.n + 1);
       for (m = 0; m < L.n; m++) {
         const int *c = L.c + m * L.stride;
-        oc_set(&v->cell[m], sx_s(s + prev, (size_t)(c[0] - prev)));
+        oc_set(&v->cell[m], sx_s0(s + prev, (size_t)(c[0] - prev)));
         prev = c[1];
       }
-      oc_set(&v->cell[L.n], sx_s(s + prev, sn - (size_t)prev));
+      oc_set(&v->cell[L.n], sx_s0(s + prev, sn - (size_t)prev));
       break;
     }
     }
@@ -2408,7 +2787,7 @@ static void sx_regexp1(sx_rx *R, const OV *str, int once, int emptyok, const int
 }
 
 static void sx_regexp_impl(const char *fname, int icase, int nin, OV **in, int nout, OV **out) {
-  int order[16], norder = 0, once = 0, emptyok = 0, dotall = 1, lineanch = 0, k, j;
+  int order[16], norder = 0, once = 0, emptyok = 0, dotall = 1, lineanch = 0, xspace = 0, k, j;
   OV *res[16];
   sx_rx R;
   size_t pn;
@@ -2427,7 +2806,8 @@ static void sx_regexp_impl(const char *fname, int icase, int nin, OV **in, int n
     else if (!strcmp(o, "dotexceptnewline")) dotall = 0;
     else if (!strcmp(o, "lineanchors")) lineanch = 1;
     else if (!strcmp(o, "stringanchors")) lineanch = 0;
-    else if (!strcmp(o, "literalspacing") || !strcmp(o, "freespacing")) { /* accepted */ }
+    else if (!strcmp(o, "literalspacing")) xspace = 0;
+    else if (!strcmp(o, "freespacing")) xspace = 1;
     else if (norder < 16 && !strcmp(o, "start")) order[norder++] = 0;
     else if (norder < 16 && !strcmp(o, "end")) order[norder++] = 1;
     else if (norder < 16 && !strcmp(o, "tokenExtents")) order[norder++] = 2;
@@ -2441,9 +2821,9 @@ static void sx_regexp_impl(const char *fname, int icase, int nin, OV **in, int n
   if (norder == 0) for (norder = 0; norder < 7; norder++) order[norder] = norder;
   if (in[1]->cls != OC_CHAR && !oc_isempty(in[1])) oc_error("%s: PATTERN must be a string", fname);
   pat = sx_buf(in[1], &pn);
-  sx_rcomp(&R, pat, pn, icase);
-  R.dotall = dotall;
-  R.lineanch = lineanch;
+  sx_rcomp(&R, pat, pn, icase, in[1]->cls == OC_CHAR && !in[1]->dq && !oc_rx_all, xspace);
+  R.dotall = dotall || R.sets;
+  R.lineanch = lineanch || R.setm;
   {
     int nfill = nout < 1 ? 1 : nout;
     if (nfill > norder) nfill = norder;
@@ -2470,22 +2850,43 @@ static void sx_regexp_impl(const char *fname, int icase, int nin, OV **in, int n
 OCB(regexp) { OC_BI_PROLOGUE; sx_regexp_impl("regexp", 0, nin, in, nout, out); }
 OCB(regexpi) { OC_BI_PROLOGUE; sx_regexp_impl("regexpi", 1, nin, in, nout, out); }
 
-static char *sx_rep_one(sx_rx *R, const char *s, size_t sn, const char *rep, size_t rn, int once, size_t *outn) {
+typedef struct { int once, icase, emptyok, dotall, lineanch, xspace; } sx_ro;
+/* The escapes of a single-quoted replacement, in place; \\ and \$ are left to sx_rep_one. Returns the new length. */
+static size_t sx_rep_esc(char *p, size_t n) {
+  size_t i = 0, o = 0;
+  while (i < n) {
+    int v;
+    if (p[i] != '\\' || i + 1 >= n) { p[o++] = p[i++]; continue; }
+    i++;
+    if (p[i] == '\\' || p[i] == '$') { p[o++] = '\\'; p[o++] = p[i++]; continue; }
+    v = sx_esc_num(p, n, &i);
+    if (v < 0) v = sx_esc_char((unsigned char)p[i++]);
+    p[o++] = (char)v;
+  }
+  p[o] = 0;
+  return o;
+}
+static char *sx_rep_one(sx_rx *R, const char *s, size_t sn, const char *rep, size_t rn, const sx_ro *o, size_t *outn) {
   sx_sb b = {0};
   int *cap = (int *)oc_malloc(sizeof(int) * 2 * (size_t)(R->ngrp + 1));
+  int end = INT_MIN;
   int pos = 0, copied = 0;
-  while (pos <= (int)sn && sx_rexec(R, s, (int)sn, pos, cap)) {
+  while (pos <= (int)sn && sx_rexec(R, s, (int)sn, pos, &end, cap)) {
     size_t k;
+    if (cap[1] == cap[0] && !o->emptyok) { pos = cap[0] + 1; continue; }
     sx_sb_putn(&b, s + copied, (size_t)(cap[0] - copied));
     for (k = 0; k < rn; k++) {
       char c = rep[k];
       if (c == '$' && k + 1 < rn && isdigit((unsigned char)rep[k + 1])) {
         int g = rep[++k] - '0';
+        if (g && !oc_rx_all) { /* $n is the n-th reported group */
+          int q, m = 0;
+          for (q = 1; q <= R->ngrp && m < g; q++) m += sx_told(cap, q);
+          g = m == g ? q - 1 : R->ngrp + 1;
+        }
         if (g <= R->ngrp && cap[2 * g] >= 0) sx_sb_putn(&b, s + cap[2 * g], (size_t)(cap[2 * g + 1] - cap[2 * g]));
-      } else if (c == '\\' && k + 1 < rn) {
-        char e = rep[++k];
-        if (e == '$' || e == '\\') sx_sb_putc(&b, e);
-        else sx_sb_putc(&b, (char)sx_esc_char((unsigned char)e));
+      } else if (c == '\\' && k + 1 < rn && (rep[k + 1] == '$' || rep[k + 1] == '\\')) {
+        sx_sb_putc(&b, rep[++k]);
       } else {
         sx_sb_putc(&b, c);
       }
@@ -2497,8 +2898,9 @@ static char *sx_rep_one(sx_rx *R, const char *s, size_t sn, const char *rep, siz
       pos = cap[0] + 1;
     } else {
       pos = cap[1];
+      if (pos == (int)sn) break;
     }
-    if (once) break;
+    if (o->once) break;
   }
   if (copied < (int)sn) sx_sb_putn(&b, s + copied, sn - (size_t)copied);
   free(cap);
@@ -2506,7 +2908,7 @@ static char *sx_rep_one(sx_rx *R, const char *s, size_t sn, const char *rep, siz
   if (!b.p) b.p = oc_strdup("");
   return b.p;
 }
-static OV *sx_regexprep1(const OV *str, int np, char **pats, size_t *pl, char **reps, size_t *rl, int nr, int once, int icase) {
+static OV *sx_regexprep1(const OV *str, int np, char **pats, size_t *pl, const char *psq, char **reps, size_t *rl, int nr, const sx_ro *o) {
   size_t sn;
   char *s;
   int k;
@@ -2518,51 +2920,73 @@ static OV *sx_regexprep1(const OV *str, int np, char **pats, size_t *pl, char **
     size_t nn;
     char *ns;
     int ri = nr == 1 ? 0 : k;
-    sx_rcomp(&R, pats[k], pl[k], icase);
-    ns = sx_rep_one(&R, s, sn, reps[ri], rl[ri], once, &nn);
+    sx_rcomp(&R, pats[k], pl[k], o->icase, psq[k], o->xspace);
+    R.dotall = o->dotall || R.sets;
+    R.lineanch = o->lineanch || R.setm;
+    ns = sx_rep_one(&R, s, sn, reps[ri], rl[ri], o, &nn);
     sx_rfree(&R);
     free(s);
     s = ns;
     sn = nn;
   }
-  res = sx_s(s, sn);
+  res = sx_s0(s, sn);
   free(s);
   return res;
 }
 OCB(regexprep) {
-  int once = 0, icase = 0, k, np, nr;
-  char **pats, **reps;
+  int k, np, nr;
+  sx_ro o = {0, 0, 0, 1, 0, 0};
+  char **pats, **reps, *psq;
   size_t *pl, *rl;
   OC_BI_PROLOGUE;
   if (nin < 3) oc_error("Invalid call to regexprep");
   for (k = 3; k < nin; k++) {
-    if (oc_str_eq(in[k], "once")) once = 1;
-    else if (oc_str_eq(in[k], "ignorecase")) icase = 1;
-    else if (oc_str_eq(in[k], "matchcase")) icase = 0;
-    else if (sx_isstrrow(in[k])) { /* other PCRE options accepted and ignored */ }
+    if (oc_str_eq(in[k], "once")) o.once = 1;
+    else if (oc_str_eq(in[k], "ignorecase")) o.icase = 1;
+    else if (oc_str_eq(in[k], "matchcase")) o.icase = 0;
+    else if (oc_str_eq(in[k], "emptymatch")) o.emptyok = 1;
+    else if (oc_str_eq(in[k], "noemptymatch")) o.emptyok = 0;
+    else if (oc_str_eq(in[k], "dotall")) o.dotall = 1;
+    else if (oc_str_eq(in[k], "dotexceptnewline")) o.dotall = 0;
+    else if (oc_str_eq(in[k], "lineanchors")) o.lineanch = 1;
+    else if (oc_str_eq(in[k], "stringanchors")) o.lineanch = 0;
+    else if (oc_str_eq(in[k], "freespacing")) o.xspace = 1;
+    else if (oc_str_eq(in[k], "literalspacing")) o.xspace = 0;
+    else if (sx_isstrrow(in[k])) { /* the others change nothing */ }
     else oc_error("regexprep: all optional arguments must be strings");
   }
   np = in[1]->cls == OC_CELL ? (int)oc_numel(in[1]) : 1;
   nr = in[2]->cls == OC_CELL ? (int)oc_numel(in[2]) : 1;
+  if (oc_rx_all) o.emptyok = 1;
   if (nr != 1 && nr != np) oc_error("regexprep: inconsistent cell array dimensions");
   pats = (char **)oc_calloc((size_t)np + 1, sizeof(char *));
   pl = (size_t *)oc_calloc((size_t)np + 1, sizeof(size_t));
   reps = (char **)oc_calloc((size_t)nr + 1, sizeof(char *));
   rl = (size_t *)oc_calloc((size_t)nr + 1, sizeof(size_t));
-  for (k = 0; k < np; k++) pats[k] = sx_buf(in[1]->cls == OC_CELL ? in[1]->cell[k] : in[1], &pl[k]);
-  for (k = 0; k < nr; k++) reps[k] = sx_buf(in[2]->cls == OC_CELL ? in[2]->cell[k] : in[2], &rl[k]);
+  psq = (char *)oc_calloc((size_t)np + 1, 1);
+  for (k = 0; k < np; k++) {
+    const OV *q = in[1]->cls == OC_CELL ? in[1]->cell[k] : in[1];
+    pats[k] = sx_buf(q, &pl[k]);
+    psq[k] = q->cls == OC_CHAR && !q->dq && !oc_rx_all;
+  }
+  for (k = 0; k < nr; k++) {
+    const OV *q = in[2]->cls == OC_CELL ? in[2]->cell[k] : in[2];
+    reps[k] = sx_buf(q, &rl[k]);
+    if (!q->dq) rl[k] = sx_rep_esc(reps[k], rl[k]);
+  }
   if (in[0]->cls == OC_CELL) {
     OV *c = oc_cell_new(in[0]->r, in[0]->c);
     oc_idx e;
     for (e = 0; e < oc_numel(in[0]); e++)
-      oc_set(&c->cell[e], sx_regexprep1(in[0]->cell[e], np, pats, pl, reps, rl, nr, once, icase));
+      oc_set(&c->cell[e], sx_regexprep1(in[0]->cell[e], np, pats, pl, psq, reps, rl, nr, &o));
     out[0] = c;
   } else {
-    out[0] = sx_regexprep1(in[0], np, pats, pl, reps, rl, nr, once, icase);
+    out[0] = sx_regexprep1(in[0], np, pats, pl, psq, reps, rl, nr, &o);
   }
   for (k = 0; k < np; k++) free(pats[k]);
   for (k = 0; k < nr; k++) free(reps[k]);
   free(pats);
+  free(psq);
   free(pl);
   free(reps);
   free(rl);

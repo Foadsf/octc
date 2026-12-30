@@ -102,10 +102,49 @@ static double op_real(int op, double x, double y) {
   return 0;
 }
 
-/* complex helpers */
+/* Complex helpers. The formulas give NaN + NaNi for some operands with an infinity in them; like C and C++ (and so
+   Octave) the result is then worked out from which parts were infinite. */
+static double op_box(double x) { return copysign(isinf(x) ? 1 : 0, x); }
 static void op_cmul(double a, double b, double c, double d, double *re, double *im) {
-  *re = a * c - b * d;
-  *im = a * d + b * c;
+  double ac = a * c, bd = b * d, ad = a * d, bc = b * c;
+  *re = ac - bd;
+  *im = ad + bc;
+  if (*re != *re && *im != *im) {
+    int again = 0;
+    if (isinf(a) || isinf(b)) {
+      a = op_box(a);
+      b = op_box(b);
+      if (c != c) c = copysign(0, c);
+      if (d != d) d = copysign(0, d);
+      again = 1;
+    }
+    if (isinf(c) || isinf(d)) {
+      c = op_box(c);
+      d = op_box(d);
+      if (a != a) a = copysign(0, a);
+      if (b != b) b = copysign(0, b);
+      again = 1;
+    }
+    if (!again && (isinf(ac) || isinf(bd) || isinf(ad) || isinf(bc))) {
+      if (a != a) a = copysign(0, a);
+      if (b != b) b = copysign(0, b);
+      if (c != c) c = copysign(0, c);
+      if (d != d) d = copysign(0, d);
+      again = 1;
+    }
+    if (again) {
+      *re = INFINITY * (a * c - b * d);
+      *im = INFINITY * (a * d + b * c);
+    }
+  }
+}
+/* the same with every step rounded to single */
+static void op_cmulf(double a, double b, double c, double d, double *re, double *im) {
+  op_cmul(a, b, c, d, re, im);
+  if (isfinite(*re) && isfinite(*im)) {
+    *re = (double)(float)(a * c) - (double)(float)(b * d);
+    *im = (double)(float)(a * d) + (double)(float)(b * c);
+  }
 }
 static void op_cdiv(double a, double b, double c, double d, double *re, double *im) {
   if (d == 0) {
@@ -122,40 +161,70 @@ static void op_cdiv(double a, double b, double c, double d, double *re, double *
     *re = (a * r + b) / den;
     *im = (b * r - a) / den;
   }
+  if (*re != *re && *im != *im) {
+    if ((isinf(a) || isinf(b)) && isfinite(c) && isfinite(d)) {
+      a = op_box(a);
+      b = op_box(b);
+      *re = INFINITY * (a * c + b * d);
+      *im = INFINITY * (b * c - a * d);
+    } else if ((isinf(c) || isinf(d)) && isfinite(a) && isfinite(b)) {
+      c = op_box(c);
+      d = op_box(d);
+      *re = 0 * (a * c + b * d);
+      *im = 0 * (b * c - a * d);
+    }
+  }
 }
-static void op_cpow(double a, double b, double c, double d, double *re, double *im) {
+/* exp and friends for single: every step is rounded, as in Octave */
+static inline double op_rnd(double x, int single) { return single ? (double)(float)x : x; }
+/* Complex powers with the steps of the C++ library that Octave uses, so that the last bits agree. ca, cb: the operand
+   was a complex array (and not a real one, taken along because another element has a complex result). */
+static void op_cpow(double a, double b, int ca, double c, double d, int cb, int single, double *re, double *im) {
   double lr, li, er, ei, m;
-  if (a == 0 && b == 0) {
-    if (c == 0 && d == 0) {
-      *re = 1;
-      *im = 0;
-    } else if (c < 0) {
-      /* (0+0i) to a power with negative real part is complex infinity */
-      *re = INFINITY;
-      *im = NAN;
-    } else if (c == 0) {
-      /* (0+0i) to a purely imaginary power: exp (i*d * log 0) */
-      *re = NAN;
-      *im = NAN;
-    } else {
-      *re = 0;
-      *im = 0;
+  if (!cb && ca && c == floor(c) && fabs(c) <= INT_MAX) { /* a whole exponent multiplies */
+    unsigned n = (unsigned)fabs(c);
+    double zr = 1, zi = 0;
+    if (n & 1) { zr = a; zi = b; }
+    while (n >>= 1) {
+      double tr, ti;
+      (single ? op_cmulf : op_cmul)(a, b, a, b, &tr, &ti);
+      a = op_rnd(tr, single);
+      b = op_rnd(ti, single);
+      if (n & 1) {
+        (single ? op_cmulf : op_cmul)(zr, zi, a, b, &tr, &ti);
+        zr = op_rnd(tr, single);
+        zi = op_rnd(ti, single);
+      }
+    }
+    if (c < 0) op_cdiv(1, 0, zr, zi, re, im);
+    else {
+      *re = zr;
+      *im = zi;
     }
     return;
   }
-  if (b == 0 && d == 0 && c == floor(c) && fabs(c) <= 1024) {
-    /* exact real integer power */
+  if (!cb && b == 0 && a > 0) {
     *re = pow(a, c);
     *im = 0;
     return;
   }
-  lr = log(hypot(a, b));
-  li = atan2(b, a);
-  er = c * lr - d * li;
-  ei = c * li + d * lr;
-  m = exp(er);
-  *re = m * cos(ei);
-  *im = m * sin(ei);
+  if (cb && a == 0 && b == 0) {
+    *re = c > 0 ? 0 : c < 0 ? INFINITY : NAN;
+    *im = c > 0 ? 0 : NAN;
+    return;
+  }
+  if (cb && !ca && a > 0) {
+    m = op_rnd(pow(a, c), single);
+    ei = op_rnd(d * op_rnd(log(a), single), single);
+  } else {
+    lr = op_rnd(log(hypot(a, b)), single);
+    li = op_rnd(atan2(b, a), single);
+    er = op_rnd(cb ? c * lr - d * li : c * lr, single);
+    ei = op_rnd(cb ? c * li + d * lr : c * li, single);
+    m = op_rnd(exp(er), single);
+  }
+  *re = m * op_rnd(cos(ei), single);
+  *im = m * op_rnd(sin(ei), single);
 }
 static double op_cabs(double a, double b) { return hypot(a, b); }
 
@@ -204,7 +273,7 @@ static OV *op_elementwise2d(int op, OV *a, OV *b) {
   bcs = b->c == 1 ? 0 : b->r;
   cls = cmp ? OC_LOGICAL : op_arith_class(op, a, b);
   cplx = (a->im != NULL) || (b->im != NULL);
-  if (!cplx && (op == OC_OP_EPOW || op == OC_OP_POW) && !oc_isint_cls(cls)) {
+  if (!cplx && (op == OC_OP_EPOW || op == OC_OP_POW) && !oc_isint_cls(cls) && !(oc_numel(b) == 1 && b->re[0] == floor(b->re[0]))) {
     /* negative base with non-integer exponent -> complex */
     for (j = 0; j < C && !cplx; j++)
       for (i = 0; i < R; i++) {
@@ -219,6 +288,16 @@ static OV *op_elementwise2d(int op, OV *a, OV *b) {
     double *ra = a->re, *rb = b->re, *rr;
     res = oc_alloc((oc_class)cls, R, C);
     rr = res->re;
+    if (op == OC_OP_EPOW && !oc_isint_cls(cls) && oc_numel(b) == 1 && oc_numel(a) != 1 && (rb[0] == 2 || rb[0] == 3 || rb[0] == -1)) {
+      /* Octave multiplies here: faster than pow, and x*x*x is not always pow(x,3) */
+      oc_idx n = R * C;
+      if (rb[0] == -1) for (i = 0; i < n; i++) rr[i] = 1 / ra[i];
+      else if (rb[0] == 2) for (i = 0; i < n; i++) rr[i] = ra[i] * ra[i];
+      else if (cls == OC_SINGLE) for (i = 0; i < n; i++) rr[i] = (double)(float)(ra[i] * ra[i]) * ra[i];
+      else for (i = 0; i < n; i++) rr[i] = ra[i] * ra[i] * ra[i];
+      if (cls == OC_SINGLE) for (i = 0; i < n; i++) rr[i] = (float)rr[i];
+      return res;
+    }
     if (oc_isint_cls(cls) || cls == OC_SINGLE) {
       for (j = 0; j < C; j++)
         for (i = 0; i < R; i++) rr[i + j * R] = oc_saturate(cls, op_real(op, ra[i * ars + j * acs], rb[i * brs + j * bcs]));
@@ -265,16 +344,20 @@ static OV *op_elementwise2d(int op, OV *a, OV *b) {
         continue;
       }
       switch (op) {
-      case OC_OP_ADD: zr = x + y; zi = xi + yi; break;
-      case OC_OP_SUB: zr = x - y; zi = xi - yi; break;
+      case OC_OP_ADD: zr = x + y; zi = !a->im ? yi : !b->im ? xi : xi + yi; break;
+      case OC_OP_SUB: zr = x - y; zi = !a->im ? -yi : !b->im ? xi : xi - yi; break;
       case OC_OP_MUL:
-      case OC_OP_EMUL: op_cmul(x, xi, y, yi, &zr, &zi); break;
+      case OC_OP_EMUL: /* a real operand has no imaginary part, not one of zero: 2*(Inf+1i) is Inf+2i */
+        if (!a->im) { zr = x * y; zi = x * yi; }
+        else if (!b->im) { zr = x * y; zi = xi * y; }
+        else (cls == OC_SINGLE ? op_cmulf : op_cmul)(x, xi, y, yi, &zr, &zi);
+        break;
       case OC_OP_DIV:
       case OC_OP_EDIV: op_cdiv(x, xi, y, yi, &zr, &zi); break;
       case OC_OP_LDIV:
       case OC_OP_ELDIV: op_cdiv(y, yi, x, xi, &zr, &zi); break;
       case OC_OP_POW:
-      case OC_OP_EPOW: op_cpow(x, xi, y, yi, &zr, &zi); break;
+      case OC_OP_EPOW: op_cpow(x, xi, a->im != NULL, y, yi, b->im != NULL, cls == OC_SINGLE, &zr, &zi); break;
       }
       res->re[ir] = oc_saturate(cls, zr);
       res->im[ir] = oc_saturate(cls, zi);
@@ -404,8 +487,10 @@ OV *oc_binary(int op, OV *a, OV *b) {
     case OC_OP_GE: return oc_logical(x >= y);
     case OC_OP_EQ: return oc_logical(x == y);
     case OC_OP_NE: return oc_logical(x != y);
-    case OC_OP_AND: return oc_logical(x != 0 && y != 0);
-    case OC_OP_OR: return oc_logical(x != 0 || y != 0);
+    case OC_OP_AND:
+    case OC_OP_OR:
+      if (x != x || y != y) oc_error("invalid conversion from NaN to logical");
+      return oc_logical(op == OC_OP_AND ? x != 0 && y != 0 : x != 0 || y != 0);
     }
   }
   if (a->cls > OC_UINT64 || b->cls > OC_UINT64) {
@@ -413,14 +498,21 @@ OV *oc_binary(int op, OV *a, OV *b) {
     if ((op == OC_OP_EQ || op == OC_OP_NE) && a->cls == OC_CELL && b->cls == OC_CELL) op_type_error(op, a, b);
     op_type_error(op, a, b);
   }
-  if ((op == OC_OP_AND || op == OC_OP_OR)) {
-    oc_idx k, n;
-    n = oc_numel(a);
-    for (k = 0; k < n; k++)
-      if (a->re[k] != a->re[k]) oc_error("logical: NaN can't be converted to logical value");
-    n = oc_numel(b);
-    for (k = 0; k < n; k++)
-      if (b->re[k] != b->re[k]) oc_error("logical: NaN can't be converted to logical value");
+  if ((op == OC_OP_AND || op == OC_OP_OR) && (oc_numel(a) != 1 || oc_numel(b) != 1 || (!oc_isint_cls(a->cls) && !oc_isint_cls(b->cls)))) {
+    const OV *v = a;
+    int both = oc_numel(a) != 1 || oc_numel(b) != 1; /* Octave looks only at the real parts of two scalars */
+    for (;; v = b) {
+      oc_idx k, n = oc_numel(v);
+      for (k = 0; k < n; k++)
+        if (v->re[k] != v->re[k] || (both && v->im && v->im[k] != v->im[k])) oc_error("invalid conversion from NaN to logical");
+      if (v == b) break;
+    }
+  }
+  if (oc_mixed_floats(a, b) && op != OC_OP_AND && op != OC_OP_OR) {
+    OV *x = oc_like_single(a, b), *y = oc_like_single(b, a), *r = oc_binary(op, x, y);
+    oc_unref(x);
+    oc_unref(y);
+    return r;
   }
   switch (op) {
   case OC_OP_MUL:
@@ -446,7 +538,9 @@ OV *oc_unary(int op, OV *a) {
   if (a->sp) return oc_sp_unary(op, a);
   if (op == OC_OP_TRANSPOSE || op == OC_OP_CTRANSPOSE) {
     if (a->cls == OC_FUNC) oc_error("transpose not defined for function handle");
-    return oc_transpose(a, op == OC_OP_CTRANSPOSE);
+    r = oc_transpose(a, op == OC_OP_CTRANSPOSE);
+    if (r->im && r->refc == 1) oc_narrow(r);
+    return r;
   }
   if (a->cls > OC_UINT64) {
     oc_error("unary operator '%s' not implemented for '%s' operations",
@@ -455,12 +549,17 @@ OV *oc_unary(int op, OV *a) {
   if (op == OC_OP_NOT) {
     r = oc_alloc(OC_LOGICAL, a->r, a->c);
     oc_copy_dims(r, a);
-    for (i = 0; i < n; i++) {
-      if (a->re[i] != a->re[i]) {
+    {
+      const double *p = a->re, *q = a->im;
+      int nans = 0;
+      if (a->cls == OC_DOUBLE || a->cls == OC_SINGLE)
+        for (i = 0; i < n; i++) nans |= p[i] != p[i];
+      if (nans) {
         oc_unref(r);
-        oc_error("logical: NaN can't be converted to logical value");
+        oc_error("invalid conversion from NaN to logical");
       }
-      r->re[i] = (a->re[i] == 0 && (!a->im || a->im[i] == 0)) ? 1.0 : 0.0;
+      if (q) for (i = 0; i < n; i++) r->re[i] = p[i] == 0 && q[i] == 0;
+      else for (i = 0; i < n; i++) r->re[i] = p[i] == 0;
     }
     return r;
   }
@@ -478,23 +577,26 @@ OV *oc_unary(int op, OV *a) {
       r->re[i] = oc_saturate(cls, -a->re[i]);
       if (a->im) r->im[i] = -a->im[i];
     }
+    if (a->im) oc_narrow(r);
     return r;
   }
 }
 
-oc_idx oc_range_count(double base, double inc, double limit) {
+static oc_idx op_range_count(double base, double inc, double limit, double eps) {
   double q, f;
   oc_idx n;
   if (base != base || inc != inc || limit != limit) return -1;
   if (inc == 0 || (inc > 0 && limit < base) || (inc < 0 && limit > base)) return 0;
   q = (limit - base) / inc;
   if (isinf(q)) oc_error("range with infinite number of elements cannot be stored");
-  f = floor(q + fabs(q) * 4 * DBL_EPSILON + 4 * DBL_EPSILON);
+  f = floor(q + fabs(q) * 4 * eps + 4 * eps);
   if (f >= 9.223372036854776e18) oc_error("range with too many elements cannot be stored");
   n = (oc_idx)f + 1;
   if (n < 0) oc_error("range with too many elements cannot be stored");
   return n;
 }
+
+oc_idx oc_range_count(double base, double inc, double limit) { return op_range_count(base, inc, limit, DBL_EPSILON); }
 
 OV *oc_range(OV *basev, OV *incv, OV *limitv) {
   double base, inc = 1, limit;
@@ -513,8 +615,13 @@ OV *oc_range(OV *basev, OV *incv, OV *limitv) {
   else if (oc_isint_cls(basev->cls)) cls = basev->cls;
   else if (oc_isint_cls(limitv->cls)) cls = limitv->cls;
   else if (incv && oc_isint_cls(incv->cls)) cls = incv->cls;
-  else if (basev->cls == OC_SINGLE || limitv->cls == OC_SINGLE) cls = OC_SINGLE;
-  n = oc_range_count(base, inc, limit);
+  else if (basev->cls == OC_SINGLE || limitv->cls == OC_SINGLE || (incv && incv->cls == OC_SINGLE)) cls = OC_SINGLE;
+  if (cls == OC_SINGLE) {
+    base = (float)base;
+    inc = (float)inc;
+    limit = (float)limit;
+  }
+  n = op_range_count(base, inc, limit, cls == OC_SINGLE ? FLT_EPSILON : DBL_EPSILON);
   if (n < 0) {
     r = oc_alloc(OC_DOUBLE, 1, 1);
     r->re[0] = NAN;
@@ -522,7 +629,8 @@ OV *oc_range(OV *basev, OV *incv, OV *limitv) {
   }
   r = oc_alloc((oc_class)cls, 1, n);
   for (k = 0; k < n; k++) {
-    double x = base + (double)k * inc;
+    double x = base + (cls == OC_SINGLE ? (float)((double)k * inc) : (double)k * inc);
+    if (cls == OC_SINGLE) x = (float)x;
     if ((inc > 0 && x > limit) || (inc < 0 && x < limit)) x = limit;
     r->re[k] = cls == OC_DOUBLE ? x : oc_saturate(cls, x);
     if (r->re[k] != floor(r->re[k])) nonint = 1;
@@ -678,6 +786,13 @@ static OV *op_struct_concat(int n, OV **v, int horiz) {
   return res;
 }
 
+/* joined strings count as double-quoted only when every part is */
+static uint8_t op_all_dq(int n, OV **v) {
+  int k;
+  for (k = 0; k < n; k++)
+    if (v[k]->cls != OC_CHAR || !v[k]->dq) return 0;
+  return 1;
+}
 OV *oc_horzcat(int n, OV **v) {
   { int k; for (k = 0; k < n; k++) if (v[k]->cls == OC_OBJECT && oc_obj_has_method(v[k], "horzcat")) return oc_obj_cat("horzcat", n, v); }
   { int k; for (k = 0; k < n; k++) if (v[k]->sp) return oc_sp_cat(2, n, v); }
@@ -732,9 +847,10 @@ OV *oc_horzcat(int n, OV **v) {
     else
       for (k = 0; k < xn; k++) res->re[off + k] = oc_saturate(cls, x->re[k]);
     if (cplx && x->im) memcpy(res->im + off, x->im, sizeof(double) * (size_t)xn);
-    if (x->dq) res->dq = 1;
     off += xn;
   }
+  res->dq = op_all_dq(n, v);
+  if (cplx) oc_narrow(res);
   return res;
 }
 
@@ -793,10 +909,46 @@ OV *oc_vertcat(int n, OV **v) {
         res->re[(roff + rr) + cc * R] = oc_saturate(cls, x->re[rr + cc * x->r]);
         if (cplx && x->im) res->im[(roff + rr) + cc * R] = x->im[rr + cc * x->r];
       }
-    if (x->dq) res->dq = 1;
     roff += x->r;
   }
+  res->dq = op_all_dq(n, v);
+  if (cplx) oc_narrow(res);
   return res;
+}
+
+/* Whether [x, ...] (or [x; ...]) can be made by adding to x: same plain class, matching sizes, x used nowhere else */
+static int op_can_append(const OV *x, int n, OV **v, int vert) {
+  int k;
+  if (x->refc != 2 || x->sp || x->im || oc_ndims(x) > 2 || (x->cls > OC_UINT64 && x->cls != OC_CELL)) return 0;
+  if (oc_numel(x) == 0 || (vert ? x->c != 1 : 0)) return 0;
+  for (k = 1; k < n; k++)
+    if (v[k]->cls != x->cls || v[k] == x || v[k]->sp || v[k]->im || v[k]->magic == 1 || oc_ndims(v[k]) > 2 || oc_numel(v[k]) == 0 ||
+        (vert ? v[k]->c != 1 : v[k]->r != x->r))
+      return 0;
+  return 1;
+}
+void oc_append(OV **slot, int n, OV **v, int vert) {
+  OV *x = v[0];
+  int k;
+  if (x == *slot && op_can_append(x, n, v, vert)) {
+    oc_idx old = oc_numel(x), tot = old;
+    uint8_t dq = op_all_dq(n, v);
+    for (k = 1; k < n; k++) tot += oc_numel(v[k]);
+    oc_ensure_cap(x, tot);
+    for (k = 1; k < n; k++) {
+      oc_idx m = oc_numel(v[k]), i;
+      if (x->cls == OC_CELL)
+        for (i = 0; i < m; i++) x->cell[old + i] = oc_ref(v[k]->cell[i]);
+      else memcpy(x->re + old, v[k]->re, sizeof(double) * (size_t)m);
+      old += m;
+    }
+    if (vert) x->r = tot;
+    else x->c = tot / x->r;
+    x->dq = dq;
+    x->magic = 0;
+  } else
+    oc_set(slot, vert ? oc_vertcat(n, v) : oc_horzcat(n, v));
+  for (k = 0; k < n; k++) oc_unref(v[k]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1153,6 +1305,7 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
       }
       res = oc_scalar(x->re[q - 1]);
       res->cls = x->cls;
+      res->dq = x->dq;
       return res;
     }
   }
@@ -1164,6 +1317,7 @@ static OV *op_index_impl(OV *x, int n, OV **idx) {
       oc_idx k = (i0 - 1) + (i1 - 1) * x->r;
       res = x->im ? oc_complex(x->re[k], x->im[k]) : oc_scalar(x->re[k]);
       res->cls = x->cls;
+      res->dq = x->dq;
       return res;
     }
   }
@@ -1473,6 +1627,14 @@ static void op_recast(OV *v, int cls) {
 static int op_assign_class(const OV *base, const OV *rhs) {
   int bc = base->cls, rc = rhs->cls;
   if (bc == rc) return bc;
+#ifndef OCTC_SCILAB
+  /* the array keeps its class; exceptions are values it cannot hold */
+  if (bc == OC_DOUBLE || bc == OC_SINGLE) return bc;
+  if (rhs->im) return oc_isint_cls(bc) && rc == OC_SINGLE ? OC_SINGLE : OC_DOUBLE;
+  if (oc_isint_cls(bc)) return bc;
+  if (bc == OC_LOGICAL) return rc == OC_SINGLE ? OC_DOUBLE : bc;
+  return rc == OC_LOGICAL || rc == OC_DOUBLE ? bc : OC_DOUBLE; /* char */
+#endif
   if (oc_isint_cls(bc)) return bc;
   if (oc_isint_cls(rc)) return rc;
   if (bc == OC_SINGLE || rc == OC_SINGLE) return OC_SINGLE;
@@ -1483,6 +1645,28 @@ static void op_struct_merge_fields(OV *base, const OV *rhs) {
   int f;
   for (f = 0; f < rhs->nf; f++) oc_struct_addfield(base, rhs->fn[f]);
 }
+
+#ifndef OCTC_SCILAB
+/* rhs as the values of a logical or char array */
+static OV *op_as_class(const OV *rhs, int cls) {
+  oc_idx i, n = oc_numel(rhs);
+  OV *t = oc_alloc((oc_class)cls, rhs->r, rhs->c);
+  int range = 0;
+  oc_copy_dims(t, rhs);
+  for (i = 0; i < n; i++) {
+    double d = rhs->re[i];
+    if (d != d) oc_error("invalid conversion from NaN to %s", cls == OC_CHAR ? "character" : "logical");
+    if (cls == OC_LOGICAL) t->re[i] = d != 0;
+    else {
+      d = oc_round(d);
+      if (!(d >= 0 && d <= 255)) { range = 1; d = 0; }
+      t->re[i] = d;
+    }
+  }
+  if (range) oc_warning("range error for conversion to character value");
+  return t;
+}
+#endif
 
 /* Set element dst of base from element src of rhs (classes already reconciled). */
 static void op_put_elem(OV *base, oc_idx dst, const OV *rhs, oc_idx src) {
@@ -1501,20 +1685,45 @@ static void op_put_elem(OV *base, oc_idx dst, const OV *rhs, oc_idx src) {
   }
 }
 
+/* x(k) = [] for one element of a vector that nothing else refers to; 0 when the general way is needed */
+static int op_delete_one(OV *x, int n, OV **idx) {
+  oc_idx q, tot = oc_numel(x);
+  if (n != 1 || x->refc != 1 || x->sp || x->im || (x->cls > OC_UINT64 && x->cls != OC_CELL) || tot < 2 || (x->r != 1 && x->c != 1) ||
+      oc_ndims(x) > 2 || idx[0]->cls != OC_DOUBLE || idx[0]->magic || oc_numel(idx[0]) != 1 || !idx[0]->re)
+    return 0;
+  if (!op_dbl_to_idx(idx[0]->re[0], &q) || q > tot) return 0;
+  if (x->cls == OC_CELL) {
+    oc_unref(x->cell[q - 1]);
+    memmove(x->cell + q - 1, x->cell + q, sizeof(OV *) * (size_t)(tot - q));
+  } else
+    memmove(x->re + q - 1, x->re + q, sizeof(double) * (size_t)(tot - q));
+  if (x->r == 1) x->c--;
+  else x->r--;
+  x->magic = 0;
+  return 1;
+}
 static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
   OV *base;
   oc_idx K, rn = oc_numel(rhs);
   op_ixname = NULL;
   op_ixval = NULL;
+#ifdef OCTC_SCILAB
   if (rhs->cls == OC_DOUBLE && rhs->r == 0 && rhs->c == 0 && *slot && !op_is_fresh(*slot)) {
+#else
+  if (rhs->magic == OC_NULL_MAGIC) { /* a literal [], '' or "" deletes; a variable that is empty does not */
+    if (!*slot) *slot = oc_empty();
+#endif
+    if (op_delete_one(*slot, n, idx)) return;
     OV *nv = oc_delete_elements(*slot, n, idx);
     oc_set(slot, nv);
     return;
   }
+#ifdef OCTC_SCILAB
   if (rhs->cls == OC_DOUBLE && rhs->r == 0 && rhs->c == 0 && op_is_fresh(*slot)) {
     if (!*slot) *slot = oc_empty();
     return;
   }
+#endif
   /* fast path: scalar into numeric by scalar index */
   base = *slot;
   if (base && base->refc == 1 && base->cls <= OC_UINT64 && rhs->cls == base->cls && rn == 1 && !rhs->im &&
@@ -1552,16 +1761,38 @@ static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
       }
       oc_error("operator = undefined for 'matrix' by 'function handle' operations");
     } else {
-      nb = oc_alloc((oc_class)rhs->cls, 0, 0);
+#ifndef OCTC_SCILAB
+      if (*slot) nb = oc_empty(); /* an empty double array stays double, a new variable takes the class of the value */
+      else
+#endif
+        nb = oc_alloc((oc_class)rhs->cls, 0, 0);
       if (rhs->im) oc_make_complex(nb);
     }
     oc_set(slot, nb);
   }
+#ifndef OCTC_SCILAB
+  if (((*slot)->cls == OC_LOGICAL || (*slot)->cls == OC_CHAR) && rhs->cls <= OC_UINT64 && !rhs->sp && rhs->cls != (*slot)->cls &&
+      op_assign_class(*slot, rhs) == (*slot)->cls) {
+    OV *t = op_as_class(rhs, (*slot)->cls);
+    op_paren_assign(slot, n, idx, t);
+    oc_unref(t);
+    return;
+  }
+#endif
   base = oc_unique(slot);
   base->magic = 0;
   if (base->cls == OC_CELL) {
-    if (rhs->cls != OC_CELL) oc_error("conversion to cell array from %s is not possible; use '{' instead of '('",
-                                      oc_class_name(rhs->cls));
+    if (rhs->cls != OC_CELL) {
+#ifdef OCTC_SCILAB
+      oc_error("conversion to cell array from %s is not possible; use '{' instead of '('", oc_class_name(rhs->cls));
+#else
+      OV *t = oc_cell_new(1, 1); /* c(i) = v is c(i) = {v} */
+      oc_set(&t->cell[0], oc_ref(rhs));
+      op_paren_assign(slot, n, idx, t);
+      oc_unref(t);
+      return;
+#endif
+    }
   } else if (base->cls == OC_STRUCT) {
     if (rhs->cls != OC_STRUCT) oc_error("invalid assignment to struct array element");
     op_struct_merge_fields(base, rhs);
@@ -1575,7 +1806,9 @@ static void op_paren_assign(OV **slot, int n, OV **idx, OV *rhs) {
         oc_set(slot, nb);
         base = nb;
       } else {
-        oc_error("operator = undefined for '%s' by '%s' operations", op_type_desc(base), op_type_desc(rhs));
+        oc_error("operator =: no conversion for assignment of '%s' to indexed '%s'",
+                 rhs->cls == OC_CELL ? "cell" : rhs->cls == OC_FUNC ? "function handle" : rhs->cls == OC_STRUCT ? (rn == 1 ? "scalar struct" : "struct") : op_type_desc(rhs),
+                 oc_numel(base) == 1 && base->cls == OC_DOUBLE ? "scalar" : "matrix");
       }
     } else {
       int cls = op_assign_class(base, rhs);
@@ -1775,6 +2008,15 @@ static void op_leaf(OV **slot, const oc_sub *s, OV *rhs) {
   oc_struct_set(base, 0, s->name, oc_ref(rhs));
 }
 
+/* s.f(i) = v and c{k}(i) = v on a 0x0 value take the class of v, as a new variable does */
+static void op_renew(OV **sub, int depth, const oc_sub *s) {
+#ifndef OCTC_SCILAB
+  if (depth == 1 && s->kind == OC_SUB_PAREN && *sub && (*sub)->cls <= OC_UINT64 && !(*sub)->sp && (*sub)->r == 0 && (*sub)->c == 0)
+    oc_set(sub, NULL);
+#else
+  (void)sub; (void)depth; (void)s;
+#endif
+}
 static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
   OV *base, *sub;
   if (*slot && (*slot)->cls == OC_OBJECT) {
@@ -1802,11 +2044,12 @@ static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
       oc_try t;
       oc_try_push(&t);
       if (setjmp(t.jb) == 0) {
+        op_renew(&sub, depth - 1, s + 1);
         op_assign_rec(&sub, depth - 1, s + 1, rhs);
         oc_try_pop();
       } else {
         oc_try_caught(&t);
-        base->sv[f] = sub;
+        base->sv[f] = sub ? sub : oc_empty();
         oc_rethrow_last();
       }
     }
@@ -1825,6 +2068,7 @@ static void op_assign_rec(OV **slot, int depth, const oc_sub *s, OV *rhs) {
       oc_try t;
       oc_try_push(&t);
       if (setjmp(t.jb) == 0) {
+        op_renew(&sub, depth - 1, s + 1);
         op_assign_rec(&sub, depth - 1, s + 1, rhs);
         oc_try_pop();
       } else {
@@ -1936,6 +2180,14 @@ OV *oc_peek(OV *x, int depth, const oc_sub *subs) {
   return cur ? cur : oc_empty();
 }
 
+#define OP_DEL 1 /* the subscripts may be too large at first; op_del_check tells */
+static void op_del_check(op_ix *ix, oc_idx extent, int n) {
+  long long top = (long long)ix->maxp;
+  if (ix->colon || ix->maxp <= extent) return;
+  op_ix_free(ix);
+  oc_error_id("Octave:index-out-of-bounds", "A(%s) = []: index out of bounds: value %lld out of bound %lld", n == 1 ? "I" : "..,I,..", top,
+              (long long)extent);
+}
 OV *oc_delete_elements(OV *x, int n, OV **idx) {
   OV *res;
   if (x->sp) { OV *f = oc_sp_full(x), *d = oc_delete_elements(f, n, idx), *s = oc_sp_from_dense(d); oc_unref(f); oc_unref(d); return s; }
@@ -1945,10 +2197,15 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
     op_ix ix;
     oc_idx N = oc_numel(x), k, m = 0;
     char *del;
-    op_ix_make(idx[0], N, &ix, 0, 1, 0);
+    op_ix_make(idx[0], N, &ix, 0, 1, OP_DEL);
     if (ix.colon) {
       op_ix_free(&ix);
       return op_alloc_like(x, 0, 0);
+    }
+    op_del_check(&ix, N, 1);
+    if (ix.n == 0) {
+      op_ix_free(&ix);
+      return oc_copy(x);
     }
     del = (char *)oc_calloc((size_t)(N ? N : 1), 1);
     for (k = 0; k < ix.n; k++) del[op_ixat(&ix, k)] = 1;
@@ -1973,7 +2230,8 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
     if (n > OC_MAXDIMS) oc_error("index: too many subscripts");
     op_eff_dims(x, n, E);
     for (k = 0; k < n; k++) {
-      op_ix_make(idx[k], E[k], &ix[k], k, n, 0);
+      op_ix_make(idx[k], E[k], &ix[k], k, n, OP_DEL);
+      op_del_check(&ix[k], E[k], n);
       on *= E[k];
       cnt[k] = 0;
     }
@@ -2032,8 +2290,10 @@ OV *oc_delete_elements(OV *x, int n, OV **idx) {
     oc_idx i, j, m;
     char *del;
     int rows_all, cols_all;
-    op_ix_make(idx[0], x->r, &ir, 0, 2, 0);
-    op_ix_make(idx[1], x->c, &ic, 1, 2, 0);
+    op_ix_make(idx[0], x->r, &ir, 0, 2, OP_DEL);
+    op_ix_make(idx[1], x->c, &ic, 1, 2, OP_DEL);
+    op_del_check(&ir, x->r, 2);
+    op_del_check(&ic, x->c, 2);
     rows_all = ir.colon;
     cols_all = ic.colon;
     if (!rows_all) {
