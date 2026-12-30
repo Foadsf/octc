@@ -88,6 +88,8 @@ static unsigned io_get_sample(const unsigned char *row, size_t idx, int depth) {
   }
 }
 
+/* A size that the file cannot fill: even a PNG of one colour has fewer than 10000 pixels per byte. */
+static int io_img_absurd(double w, double h, size_t n) { return w * h > 1e6 && w * h / 20000 > (double)n; }
 static int io_png_decode(const unsigned char *d, size_t n, io_img *im, const char **err) {
   static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
   size_t pos = 8;
@@ -138,7 +140,7 @@ static int io_png_decode(const unsigned char *d, size_t n, io_img *im, const cha
     }
     pos += 12 + (size_t)len;
   }
-  if (!have_ihdr || w <= 0 || h <= 0 || (double)w * h > 4e9) {
+  if (!have_ihdr || w <= 0 || h <= 0 || (double)w * h > 4e9 || io_img_absurd(w, h, n)) {
     *err = "invalid PNG header";
     io_buf_free(&idat);
     return -1;
@@ -435,6 +437,10 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
   }
   off = io_u32(d + 10);
   hsz = io_u32(d + 14);
+  if ((hsz != 12 && n < 54) || hsz > n - 14 || off > n) {
+    *err = "truncated BMP file";
+    return -1;
+  }
   if (hsz == 12) {
     w = io_u16(d + 18);
     h = io_u16(d + 20);
@@ -447,7 +453,7 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
     bpp = io_u16(d + 28);
     comp = io_u32(d + 30);
     clrused = io_u32(d + 46);
-    if (h < 0) {
+    if (h < 0 && h != INT_MIN) {
       topdown = 1;
       h = -h;
     }
@@ -456,7 +462,7 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
         masks[0] = io_u32(d + 54);
         masks[1] = io_u32(d + 58);
         masks[2] = io_u32(d + 62);
-        if (hsz >= 56) masks[3] = io_u32(d + 66);
+        if (hsz >= 56) masks[3] = io_u32(d + 66); /* hsz <= n - 14 */
       } else if (comp == 3 && n >= 14 + 40 + 12) {
         masks[0] = io_u32(d + 54);
         masks[1] = io_u32(d + 58);
@@ -468,7 +474,7 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
     return -1;
   }
   (void)planes;
-  if (w <= 0 || h <= 0 || (double)w * h > 4e9) {
+  if (w <= 0 || h <= 0 || (double)w * h > 4e9 || io_img_absurd(w, h, n)) {
     *err = "invalid BMP dimensions";
     return -1;
   }
@@ -491,8 +497,16 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
       pal[i * 4 + 2] = d[pstart + (size_t)i * (size_t)entry];
     }
   }
+  if (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) {
+    *err = "unsupported BMP bit depth";
+    return -1;
+  }
+  rowbytes = (size_t)(((uint64_t)w * (uint64_t)bpp + 31) / 32 * 4);
+  if (comp != 1 && comp != 2 && (n - off) / rowbytes < (size_t)h) { /* before asking for the memory */
+    *err = "truncated BMP data";
+    return -1;
+  }
   px = (uint16_t *)oc_calloc((size_t)w * (size_t)h * (bpp <= 8 ? 1 : 3), sizeof(uint16_t));
-  rowbytes = (((size_t)w * (size_t)bpp + 31) / 32) * 4;
   if (comp == 1 || comp == 2) {
     /* RLE8 / RLE4 */
     size_t p = off;
@@ -525,6 +539,7 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
         int abs_n = val;
         for (k = 0; k < abs_n; k++) {
           int v;
+          if (p + (size_t)(bpp == 8 ? k : k / 2) >= n) break;
           if (bpp == 8) v = d[p + (size_t)k];
           else v = (k & 1) ? (d[p + (size_t)(k / 2)] & 15) : (d[p + (size_t)(k / 2)] >> 4);
           if (cx < w && cy < h) px[(size_t)(h - 1 - cy) * (size_t)w + (size_t)cx] = (uint16_t)v;
@@ -537,11 +552,6 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
       }
     }
   } else {
-    if (off + rowbytes * (size_t)h > n) {
-      free(px);
-      *err = "truncated BMP data";
-      return -1;
-    }
     if (bpp == 32 || bpp == 16) {
       al = NULL;
     }
@@ -567,16 +577,16 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
                 int sh = 0, bits = 0;
                 if (!m) continue;
                 while (!((m >> sh) & 1)) sh++;
-                while ((m >> (sh + bits)) & 1) bits++;
-                px[o * 3 + (size_t)c3] = (uint16_t)((((v & m) >> sh) * 255) / ((1u << bits) - 1));
+                while (sh + bits < 32 && ((m >> (sh + bits)) & 1)) bits++;
+                px[o * 3 + (size_t)c3] = (uint16_t)((uint64_t)((v & m) >> sh) * 255 / (((uint64_t)1 << bits) - 1));
               }
               if (masks[3]) {
                 uint32_t m = masks[3];
                 int sh = 0, bits = 0;
                 while (!((m >> sh) & 1)) sh++;
-                while ((m >> (sh + bits)) & 1) bits++;
+                while (sh + bits < 32 && ((m >> (sh + bits)) & 1)) bits++;
                 if (!al) al = (uint16_t *)oc_calloc((size_t)w * (size_t)h, sizeof(uint16_t));
-                al[o] = (uint16_t)((((v & m) >> sh) * 255) / ((1u << bits) - 1));
+                al[o] = (uint16_t)((uint64_t)((v & m) >> sh) * 255 / (((uint64_t)1 << bits) - 1));
                 hasalpha = 1;
               }
             } else {
@@ -597,8 +607,8 @@ static int io_bmp_decode(const unsigned char *d, size_t n, io_img *im, const cha
                 uint32_t m = masks[c3];
                 int sh = 0, bits = 0;
                 while (m && !((m >> sh) & 1)) sh++;
-                while ((m >> (sh + bits)) & 1) bits++;
-                px[o * 3 + (size_t)c3] = bits ? (uint16_t)((((v & m) >> sh) * 255) / ((1u << bits) - 1)) : 0;
+                while (sh + bits < 32 && ((m >> (sh + bits)) & 1)) bits++;
+                px[o * 3 + (size_t)c3] = bits ? (uint16_t)((uint64_t)((v & m) >> sh) * 255 / (((uint64_t)1 << bits) - 1)) : 0;
               }
             } else {
               px[o * 3] = (uint16_t)(((v >> 10) & 31) * 255 / 31);
