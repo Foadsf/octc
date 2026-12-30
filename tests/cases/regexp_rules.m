@@ -1,5 +1,6 @@
 % tokens, escapes, replacement, options and lookbehind as in Octave
 1;
+function s=nopos(s), s=regexprep(s,'position \d+','position N'); end   % PCRE versions count from 0 or from 1
 function p(s,q)
   [a,b,te,m,t,n]=regexp(s,q);
   printf("%s | %s :",s,q);
@@ -22,7 +23,7 @@ m=regexp('ab','b*','match','emptymatch'); disp(size(m)); [a,b]=regexp('abbab','b
 disp(regexp('a b','a b')); disp(regexp('a b','a b','freespacing')); disp(regexp('ab','a b','freespacing')); disp(regexp("ab","a # x\n b",'freespacing')); disp(regexp('ab','a[ ]b|ab','freespacing')); disp(regexp('a b','a\ b','freespacing')); disp(regexp('a b','(?x)a\ b'));disp(regexp('a#b','a#b','freespacing','literalspacing'));
 
 function f(p,varargin)
- try, x=regexp("foo bar aab\n",p,varargin{:}); catch e, x=strtok(e.message,"\n"); end
+ try, x=regexp("foo bar aab\n",p,varargin{:}); catch e, x=nopos(strtok(e.message,"\n")); end
  printf("%s :",p); printf(" %s",num2str(x)); printf("\n");
 end
 f('b$'); f('$','emptymatch'); f('b$','lineanchors'); f("\n$"); f('b\n$'); f('b\Z'); f('b\z'); f('^','emptymatch','lineanchors'); f('b.','dotexceptnewline'); f('b.');
@@ -31,9 +32,9 @@ disp(regexprep("ab\ncd",'^.','X','lineanchors')); disp(regexprep("ab\ncd",'.$','
 [t,n]=regexp('key=val','(?<=(k)ey)=(\w+)','tokens','names'); disp(t{1});
 f('(?i)FOO'); f('(?m)^','emptymatch'); f('(?>o+)o'); f('(?>fo+) '); f('o++ '); f('o*+o'); f('(?>(f)o)(o)'); f('(o)\g{1}'); f('\2(o)(b)'); f('(a)\3'); f('a?'); f('?a'); f('a|*b'); f('(+)'); f('^*a'); f('a{2}{3}'); f('ab\');
 
-try, regexp ("aaa", "a{70000}"), catch e, disp (e.message), end
-try, regexp ("aaa", "a{3,2}"), catch e, disp (e.message), end
+try, regexp ("aaa", "a{70000}"), catch e, disp (nopos (e.message)), end
+try, regexp ("aaa", "a{3,2}"), catch e, disp (nopos (e.message)), end
 disp (size (regexp (repmat ("ab", 1, 200000), "(a|b)*", "match"){1}));
-try, regexp (repmat ("a", 1, 40), '(a+|b)*[cd]'), catch e, disp (e.message), end
+try, regexp (repmat ("a", 1, 40), '(a+|b)*[cd]'), catch e, disp (nopos (e.message)), end
 disp(regexp("\n  ab  ",'\>.','start')); disp(regexp("\n  ab  ",'\<.','start')); disp(regexp('a1_ -b','\>','start','emptymatch')); disp(regexp('a1_ -b','\<','start','emptymatch')); disp(regexp('aab{,2}aa','a{,2}','match'));
 disp(size(regexp('Parameters of the simulation run without a colon','(\w+\s?)+:','match'))); disp(regexp(repmat('a',1,40),'(a|aa)*c')); disp(regexp('xbay','b.*a')); disp(regexp('xBAy','ba','ignorecase')); disp(regexp('ab','ba'))

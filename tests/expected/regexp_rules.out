@@ -115,7 +115,7 @@ b. : 5  11
 \Abar :
 \Qo b\E : 3
 fo(?#x)o : 1
-\qa : regexp: unrecognized character follows \ at position 2 of expression
+\qa : regexp: unrecognized character follows \ at position N of expression
 (?<=o) :
 (?<=o) : 3  4
 a(?=b)|(?<=b)a : 6  10
@@ -139,16 +139,16 @@ o*+o :
 (?>(f)o)(o) : 1
 (o)\g{1} : 2
 \2(o)(b) :
-(a)\3 : regexp: reference to non-existent subpattern at position 5 of expression
+(a)\3 : regexp: reference to non-existent subpattern at position N of expression
 a? : 6   9  10
-?a : regexp: quantifier does not follow a repeatable item at position 1 of expression
-a|*b : regexp: quantifier does not follow a repeatable item at position 3 of expression
-(+) : regexp: quantifier does not follow a repeatable item at position 2 of expression
-^*a : regexp: quantifier does not follow a repeatable item at position 2 of expression
-a{2}{3} : regexp: quantifier does not follow a repeatable item at position 7 of expression
-ab\ : regexp: \ at end of pattern at position 3 of expression
-regexp: number too big in {} quantifier at position 7 of expression
-regexp: numbers out of order in {} quantifier at position 5 of expression
+?a : regexp: quantifier does not follow a repeatable item at position N of expression
+a|*b : regexp: quantifier does not follow a repeatable item at position N of expression
+(+) : regexp: quantifier does not follow a repeatable item at position N of expression
+^*a : regexp: quantifier does not follow a repeatable item at position N of expression
+a{2}{3} : regexp: quantifier does not follow a repeatable item at position N of expression
+ab\ : regexp: \ at end of pattern at position N of expression
+regexp: number too big in {} quantifier at position N of expression
+regexp: numbers out of order in {} quantifier at position N of expression
         1   400000
 regexp: internal error calling pcre2_match; error code from pcre2_match is -47
    1   2   3   6   7
