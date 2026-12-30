@@ -797,7 +797,7 @@ OCBQ(blanks, OC_Q_DQ) {
   OC_BI_PROLOGUE;
   if (nin != 1) oc_error("Invalid call to blanks");
   n = (oc_idx)oc_to_double(in[0], "blanks");
-  if (n < 0) oc_error("blanks: N must be a non-negative integer");
+  if (n < 0 || (double)n != in[0]->re[0]) oc_error("blanks: N must be a non-negative integer");
   v = oc_alloc(OC_CHAR, 1, n);
   for (i = 0; i < n; i++) v->re[i] = 32;
   out[0] = v;
@@ -824,6 +824,7 @@ static OV *sx_trim(const OV *x, int lead, int trail) {
       if (!allws) break;
       c0++;
     }
+  if (!lead && c1 == 0) return oc_alloc(OC_CHAR, 0, 0); /* deblank of nothing but blanks */
   v = oc_alloc(OC_CHAR, x->r, c1 - c0);
   for (j = c0; j < c1; j++)
     for (i = 0; i < x->r; i++) v->re[i + (j - c0) * x->r] = x->re[i + j * x->r];
@@ -3536,4 +3537,76 @@ OCB(contains) {
   } else {
     oc_error("contains: first argument must be a string or cell array of strings");
   }
+}
+
+/* ------------------------------------------------------------------ escape sequences */
+/* The bytes of the string argument: the first row of a matrix, as Octave converts it. */
+static char *sx_escape_arg(const char *fname, int nin, OV **in, const char *what, size_t *n) {
+  const OV *v;
+  char *s;
+  oc_idx i;
+  if (nin != 1)
+    oc_error_id("Octave:invalid-fun-call", "Invalid call to %s.  Correct usage is:\n\n -- NEWSTR = %s (STRING)", fname, fname);
+  v = in[0];
+  if (v->cls != OC_CHAR) oc_error("%s: STRING argument must be %s", fname, what);
+  if (v->r > 1) oc_warning("multi-row character matrix converted to a string, only the first row is used");
+  *n = v->r > 0 ? (size_t)v->c : 0;
+  s = (char *)oc_malloc(*n + 1);
+  for (i = 0; i < (oc_idx)*n; i++) s[i] = (char)(unsigned char)v->re[i * v->r];
+  s[*n] = 0;
+  return s;
+}
+static int sx_hexval(int c) {
+  return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+static const char sx_escs[] = "abfnrtv\\'\"", sx_escs_val[] = "\a\b\f\n\r\t\v\\'\"";
+
+OCBQ(do_string_escapes, OC_Q_SQ) {
+  size_t n, i, k = 0;
+  char *s;
+  OC_BI_PROLOGUE;
+  s = sx_escape_arg("do_string_escapes", nin, in, "of type string", &n);
+  for (i = 0; i < n; i++) { /* the result is never longer: s is rewritten in place */
+    const char *p;
+    int c, val = 0, d = 0;
+    if (s[i] != '\\' || i + 1 >= n) {
+      s[k++] = s[i];
+      continue;
+    }
+    c = (unsigned char)s[++i];
+    if (c && (p = strchr(sx_escs, c)) != NULL) {
+      s[k++] = sx_escs_val[p - sx_escs];
+    } else if (c >= '0' && c <= '7') {
+      val = c - '0';
+      while (++d < 3 && i + 1 < n && s[i + 1] >= '0' && s[i + 1] <= '7') val = val * 8 + (s[++i] - '0');
+      s[k++] = (char)(val & 255);
+    } else if (c == 'x') {
+      while (d < 2 && i + 1 < n && sx_hexval((unsigned char)s[i + 1]) >= 0) {
+        val = val * 16 + sx_hexval((unsigned char)s[++i]);
+        d++;
+      }
+      if (d == 0) oc_warning("malformed hex escape sequence '\\x' -- converting to '\\0'");
+      s[k++] = (char)val;
+    } else {
+      oc_warning("unrecognized escape sequence '\\%c' -- converting to '%c'", c, c);
+      s[k++] = (char)c;
+    }
+  }
+  out[0] = oc_strn(s, k);
+  free(s);
+}
+OCBQ(undo_string_escapes, OC_Q_SQ) {
+  size_t n, i, k = 0;
+  char *s, *r;
+  OC_BI_PROLOGUE;
+  s = sx_escape_arg("undo_string_escapes", nin, in, "a string", &n);
+  r = (char *)oc_malloc(2 * n + 1);
+  for (i = 0; i < n; i++) {
+    const char *p = s[i] && s[i] != '\'' ? strchr(sx_escs_val, s[i]) : NULL;
+    if (p || !s[i]) r[k++] = '\\';
+    r[k++] = p ? sx_escs[p - sx_escs_val] : s[i] ? s[i] : '0';
+  }
+  out[0] = oc_strn(r, k);
+  free(r);
+  free(s);
 }

@@ -1,0 +1,245 @@
+meansq (none) error <Octave:invalid-fun-call>: Invalid call to meansq
+meansq ([]) <1> double [1  1]: NaN
+meansq (1x0) <1> double [1  1]: NaN
+meansq (0x1) <1> double [1  1]: NaN
+meansq (0x3) <1> double [1  3]: NaN NaN NaN
+meansq (3x0) <1> double [1  0]:
+meansq (s[]) <1> single [1  1]: NaN
+meansq (5) <1> double [1  1]: 25
+meansq (s5) <1> single [1  1]: 25
+meansq (i5) <1> double [1  1]: 25
+meansq (true) error <>: meansq: X must be a numeric array
+meansq (abc) error <>: meansq: X must be a numeric array
+meansq ({1}) error <>: meansq: X must be a numeric array
+meansq (struct) error <>: meansq: X must be a numeric array
+meansq (NaN) <1> double [1  1]: NaN
+meansq (Inf) <1> double [1  1]: Inf
+meansq (row) <1> double [1  1]: 25.5
+meansq (col) <1> double [1  1]: 25.5
+meansq (M) <1> double [1  2]: 30.3333333 15
+meansq (sM) <1> single [1  2]: 30.333 15
+meansq (i8M) <1> double [1  2]: 30.3333333 15
+meansq (u8) <1> double [1  1]: 41881.5
+meansq (i8sat) <1> double [1  1]: 10067
+meansq (log) error <>: meansq: X must be a numeric array
+meansq (rowNaN) <1> double [1  1]: NaN
+meansq (MNaN) <1> double [1  2]: NaN 15
+meansq (rowInf) <1> double [1  1]: Inf
+meansq (cplx) <1> double [1  1]: 10.3333333
+meansq (A3) <1> double [1  3  4]: 2.5 40 45 377 85 86.5 0.5 30.5 36.5 48.5 4 25
+meansq (sA3) <1> single [1  3  4]: 2.5 40 45 377 85 86.5 0.5 30.5 36.5 48.5 4 25
+meansq (A3,1) <1> double [1  3  4]: 2.5 40 45 377 85 86.5 0.5 30.5 36.5 48.5 4 25
+meansq (A3,2) <1> double [2  1  4]: 8.66666667 49.6666667 315.666667 50 11.6666667 33.3333333 44.6666667 7
+meansq (A3,3) <1> double [2  3]: 203 11.25 23.5 56.25 59 37.5
+meansq (A3,4) <1> double [2  3  4]: 1 4 16 64 9 81 729 25 49 121 169 4 1 0 25 36 9 64 81 16 4 4 49 1
+meansq (const) <1> double [1  1]: 9
+meansq (M,2) <1> double [3  1]: 2.5 17 48.5
+meansq (M,3) <1> double [3  2]: 1 9 81 4 25 16
+meansq (M,0) error <>: sumsq: invalid dimension DIM = 0
+meansq (M,1.5) error <>: conversion of 1.5 to octave_idx_type value failed
+meansq (M,-1) error <>: sumsq: invalid dimension DIM = -1
+meansq (M,[]) <1> double [3  2]: 1 9 81 4 25 16
+meansq (M,a) error <>: sumsq: unrecognized optional argument 'a'
+meansq (M,[1 2]) <1> double [1  1]: 22.6666667
+meansq (M,0,2) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (M,1,2) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (M,[],2) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (M,1,1) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (M,2,1) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (A3,0,3) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (A3,1,3) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (M,0,0) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (M,0,1.5) error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq (sparse) <1> sparse double [1  3]: 0.5 2 17
+meansq (1x1x4) <1> double [1  1]: 1
+meansq (1x1x4b) <1> double [1  1]: 23.5
+meansq (0x3x2) <1> double [1  3  2]: NaN NaN NaN NaN NaN NaN
+skewness (none) error <Octave:invalid-fun-call>: Invalid call to skewness
+skewness ([]) <1> double [1  0]:
+skewness (1x0) <1> double [1  1]: NaN
+skewness (0x1) <1> double [1  1]: NaN
+skewness (0x3) <1> double [1  3]: NaN NaN NaN
+skewness (3x0) <1> double [1  0]:
+skewness (s[]) <1> single [1  0]:
+skewness (5) <1> double [1  1]: NaN
+skewness (s5) <1> single [1  1]: NaN
+skewness (i5) error <>: var: X must be a floating point numeric vector or matrix
+skewness (true) error <>: skewness: X must be a numeric array
+skewness (abc) error <>: skewness: X must be a numeric array
+skewness ({1}) error <>: skewness: X must be a numeric array
+skewness (struct) error <>: skewness: X must be a numeric array
+skewness (NaN) <1> double [1  1]: NaN
+skewness (Inf) <1> double [1  1]: NaN
+skewness (row) <1> double [1  1]: 0.768417258
+skewness (col) <1> double [1  1]: 0.768417258
+skewness (M) <1> double [1  2]: 0.528004979 -0.381801774
+skewness (sM) <1> single [1  2]: 0.528 -0.382
+skewness (i8M) error <>: var: X must be a floating point numeric vector or matrix
+skewness (u8) error <>: var: X must be a floating point numeric vector or matrix
+skewness (i8sat) error <>: var: X must be a floating point numeric vector or matrix
+skewness (log) error <>: skewness: X must be a numeric array
+skewness (rowNaN) <1> double [1  1]: -0.381801774
+skewness (MNaN) <1> double [1  2]: 0 -0.381801774
+skewness (rowInf) <1> double [1  1]: NaN
+skewness (cplx) <1> double [1  1]: 0.269974624 + i* 0.269974624
+skewness (A3) <1> double [1  3  4]: 0 0 0 0 0 0 0 0 0 0 NaN 0
+skewness (sA3) <1> single [1  3  4]: 0 0 0 0 0 0 0 0 0 0 NaN 0
+skewness (A3,1) <1> double [1  3  4]: 0 0 0 0 0 0 0 0 0 0 NaN 0
+skewness (A3,2) error <>: skewness: FLAG must be 0 or 1
+skewness (A3,3) error <>: skewness: FLAG must be 0 or 1
+skewness (A3,4) error <>: skewness: FLAG must be 0 or 1
+skewness (const) <1> double [1  1]: NaN
+skewness (M,2) error <>: skewness: FLAG must be 0 or 1
+skewness (M,3) error <>: skewness: FLAG must be 0 or 1
+skewness (M,0) <1> double [1  2]: 1.29334278 -0.93521953
+skewness (M,1.5) error <>: skewness: FLAG must be 0 or 1
+skewness (M,-1) error <>: skewness: FLAG must be 0 or 1
+skewness (M,[]) <1> double [1  2]: 0.528004979 -0.381801774
+skewness (M,a) error <>: skewness: FLAG must be 0 or 1
+skewness (M,[1 2]) error <>: skewness: FLAG must be 0 or 1
+skewness (M,0,2) <1> double [3  1]: NaN NaN NaN
+skewness (M,1,2) <1> double [3  1]: 0 0 0
+skewness (M,[],2) <1> double [3  1]: 0 0 0
+skewness (M,1,1) <1> double [1  2]: 0.528004979 -0.381801774
+skewness (M,2,1) error <>: skewness: FLAG must be 0 or 1
+skewness (A3,0,3) <1> double [2  3]: 1.49410461 -0.481563048 0 -0.357856111 1.19382377 0
+skewness (A3,1,3) <1> double [2  3]: 0.862621698 -0.278030556 0 -0.206608322 0.689254477 0
+skewness (M,0,0) error <>: sum: invalid dimension DIM = 0
+skewness (M,0,1.5) error <>: mean: DIM must be a positive integer scalar or vector
+skewness (sparse) <1> sparse double [1  3]: 0 0 0
+skewness (1x1x4) <1> double [1  1]: NaN
+skewness (1x1x4b) <1> double [1  1]: 0.365148372
+skewness (0x3x2) <1> double [1  3  2]: NaN NaN NaN NaN NaN NaN
+kurtosis (none) error <Octave:invalid-fun-call>: Invalid call to kurtosis
+kurtosis ([]) <1> double [1  0]:
+kurtosis (1x0) <1> double [1  1]: NaN
+kurtosis (0x1) <1> double [1  1]: NaN
+kurtosis (0x3) <1> double [1  3]: NaN NaN NaN
+kurtosis (3x0) <1> double [1  0]:
+kurtosis (s[]) <1> single [1  0]:
+kurtosis (5) <1> double [1  1]: NaN
+kurtosis (s5) <1> single [1  1]: NaN
+kurtosis (i5) error <>: var: X must be a floating point numeric vector or matrix
+kurtosis (true) error <>: kurtosis: X must be a numeric array
+kurtosis (abc) error <>: kurtosis: X must be a numeric array
+kurtosis ({1}) error <>: kurtosis: X must be a numeric array
+kurtosis (struct) error <>: kurtosis: X must be a numeric array
+kurtosis (NaN) <1> double [1  1]: NaN
+kurtosis (Inf) <1> double [1  1]: NaN
+kurtosis (row) <1> double [1  1]: 2
+kurtosis (col) <1> double [1  1]: 2
+kurtosis (M) <1> double [1  2]: 1.5 1.5
+kurtosis (sM) <1> single [1  2]: 1.5 1.5
+kurtosis (i8M) error <>: var: X must be a floating point numeric vector or matrix
+kurtosis (u8) error <>: var: X must be a floating point numeric vector or matrix
+kurtosis (i8sat) error <>: var: X must be a floating point numeric vector or matrix
+kurtosis (log) error <>: kurtosis: X must be a numeric array
+kurtosis (rowNaN) <1> double [1  1]: 1.5
+kurtosis (MNaN) <1> double [1  2]: 1 1.5
+kurtosis (rowInf) <1> double [1  1]: NaN
+kurtosis (cplx) <1> double [1  1]: -1.5
+kurtosis (A3) <1> double [1  3  4]: 1 1 1 1 1 1 1 1 1 1 NaN 1
+kurtosis (sA3) <1> single [1  3  4]: 1 1 1 1 1 1 1 1 1 1 NaN 1
+kurtosis (A3,1) <1> double [1  3  4]: 1 1 1 1 1 1 1 1 1 1 NaN 1
+kurtosis (A3,2) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (A3,3) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (A3,4) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (const) <1> double [1  1]: NaN
+kurtosis (M,2) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (M,3) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (M,0) <1> double [1  2]: NaN NaN
+kurtosis (M,1.5) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (M,-1) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (M,[]) <1> double [1  2]: 1.5 1.5
+kurtosis (M,a) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (M,[1 2]) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (M,0,2) <1> double [3  1]: NaN NaN NaN
+kurtosis (M,1,2) <1> double [3  1]: 1 1 1
+kurtosis (M,[],2) <1> double [3  1]: 1 1 1
+kurtosis (M,1,1) <1> double [1  2]: 1.5 1.5
+kurtosis (M,2,1) error <>: kurtosis: FLAG must be 0 or 1
+kurtosis (A3,0,3) <1> double [2  3]: 4.87297014 1.30048837 3.39053254 3.25730994 3.43573179 -2.412
+kurtosis (A3,1,3) <1> double [2  3]: 2.04972935 1.57339845 1.85207101 1.83430799 1.85809757 1.0784
+kurtosis (M,0,0) error <>: sum: invalid dimension DIM = 0
+kurtosis (M,0,1.5) error <>: mean: DIM must be a positive integer scalar or vector
+kurtosis (sparse) <1> sparse double [1  3]: 1 1 1
+kurtosis (1x1x4) <1> double [1  1]: NaN
+kurtosis (1x1x4b) <1> double [1  1]: 1.57333333
+kurtosis (0x3x2) <1> double [1  3  2]: NaN NaN NaN NaN NaN NaN
+meansq all <1> double [1  1]: 65.0833333
+meansq vd <1> double [1  3]: 107.125 39.875 48.25
+meansq vd32 <1> double [2  1]: 95.1666667 35
+meansq omit <1> double [1  3  4]: 2.5 64 45 377 49 86.5 0.5 30.5 36.5 48.5 4 25
+meansq 2omit <1> double [2  1  4]: 5 49.6666667 315.666667 14.5 11.6666667 33.3333333 44.6666667 7
+meansq all omit <1> double [1  1]: 64.7727273
+meansq incl <1> double [1  3  4]: 2.5 NaN 45 377 NaN 86.5 0.5 30.5 36.5 48.5 4 25
+meansq vd dup error <>: sumsq: duplicate dimension in VECDIM = 1
+meansq allnan <1> double [1  1]: NaN
+meansq bad3 error <>: sumsq: unrecognized optional argument 'foo'
+meansq omit first error <Octave:invalid-fun-call>: Invalid call to sumsq
+meansq [1 5] <1> double [1  3  4]: 2.5 40 45 377 85 86.5 0.5 30.5 36.5 48.5 4 25
+meansq 4args error <Octave:invalid-fun-call>: Invalid call to meansq
+meansq cs <1> single [1  1]: 7
+meansq OMIT error <>: sumsq: unrecognized optional argument 'OmitNaN'
+meansq spomit <1> sparse double [1  2]: 1 4.5
+meansq empty dim <1> double [0  1]:
+meansq empty all <1> double [1  1]: NaN
+meansq [] 1 <1> double [1  0]:
+meansq [] 2 <1> double [0  1]:
+meansq i32 omit <1> double [1  1]: 5e+09
+m7 error <>: sumsq: invalid dimension in VECDIM = 0
+m23 <1> double [1  2]: 10 20
+m24 <1> double [1  2]: 10 20
+m25 <1> int8 [1  2]: 127 20
+m26 <1> logical [1  1]: 1
+m27 <1> int8 [2  1]: 5 127
+m28 <1> double [1  1]: 19013
+m29 error <>: sumsq: wrong type argument 'cell'
+m30 error <>: sumsq: unrecognized optional argument 'extra'
+m31 <1> double [2  2]: 1 9 4 16
+m32 <1> double [1  2]: 10 20
+m33 error <>: sumsq: invalid dimension in VECDIM = 0
+m34 <1> double [1  1]: 5
+skew all <1> double [1  1]: 2.22815705
+skew vd <1> double [1  3]: 2.29254037 0.471957214 0.598586932
+skew vd23 <1> double [2  1]: 1.9248163 0.280993328
+skew a error <>: sum: unrecognized optional argument 'a'
+skew true <1> double [1  2]: 0.528004979 -0.381801774
+skew 4 error <Octave:invalid-fun-call>: skewness: function called with too many inputs
+skew dim3 <1> double [3  2]: NaN NaN NaN NaN NaN NaN
+skew n2 0 <1> double [1  1]: NaN
+skew n3 0 <1> double [1  1]: 1.29334278
+skew nan all <1> double [1  1]: 2.49224009
+skew nan <1> double [2  1  4]: NaN -1.59709699 1.09029058 NaN 0 -1.29334278 -1.15206964 0.93521953
+skew [] 1 1 <1> double [1  0]:
+skew [] 1 2 <1> double [0  1]:
+skew big <1> double [1  1]: 2.44055886
+skew allnan <1> double [1  1]: NaN
+skew Inf2 <1> double [1  3]: 0 NaN 0
+skew s0 <1> single [1  1]: 0.889
+skew flag Inf error <>: skewness: FLAG must be 0 or 1
+skew []flag error <>: mean: DIM must be a positive integer scalar or vector
+skew s flag <1> double [1  2]: 1.29334278 -0.93521953
+skew vdup error <>: sum: duplicate dimension in VECDIM = 1
+skew eps <1> double [1  1]: NaN
+skew cplx M <1> double [1  2]: 0 0.655729884 + i* 0 -0.110969673
+skew 0x3 2 <1> double [0  1]:
+skew 0x3 all <1> double [1  1]: NaN
+m6 error <>: sum: invalid dimension in VECDIM = 0
+m16 error <>: sum: unrecognized optional argument 'ALL'
+m21 <1> double [2  1]: 0 0
+kurt all <1> double [1  1]: 8.99217792
+kurt vd <1> double [1  3]: 8.55883341 2.83300556 2.33766194
+kurt vd23 <1> double [2  1]: 6.03793565 1.78766924
+kurt a error <>: sum: unrecognized optional argument 'a'
+kurt n3 0 <1> double [1  1]: NaN
+kurt n4 0 <1> double [1  1]: -0.032967033
+kurt nan all <1> double [1  1]: 11.1789479
+kurt nan <1> double [2  1  4]: NaN NaN NaN NaN NaN NaN NaN NaN
+kurt big <1> double [1  1]: 8.96535636
+kurt s0 <1> single [1  1]: 3.547
+kurt 4 error <Octave:invalid-fun-call>: kurtosis: function called with too many inputs
+kurt nan4 <1> double [1  1]: 1.02455357
+kurt Inf2 <1> double [1  3]: 1 NaN 1
+kurt []2 <1> double [0  1]:
+kurt []flag error <>: mean: DIM must be a positive integer scalar or vector

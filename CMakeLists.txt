@@ -31,7 +31,7 @@ add_custom_command(
   COMMENT "Embedding the octc C runtime")
 
 set(STD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdlib)
-file(GLOB STD_SOURCES CONFIGURE_DEPENDS ${STD_DIR}/*.m)
+file(GLOB STD_SOURCES CONFIGURE_DEPENDS ${STD_DIR}/*.m ${STD_DIR}/+*/*.m)
 set(STD_INC ${CMAKE_CURRENT_BINARY_DIR}/gen/stdlib_embed.inc)
 add_custom_command(
   OUTPUT ${STD_INC}

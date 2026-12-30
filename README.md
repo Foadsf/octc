@@ -100,14 +100,17 @@ Programs are script files (with local functions) or function files; functions in
 * **Functions:** `nargin/nargout`, `varargin/varargout`, `narginchk`, recursion,
   subfunctions, anonymous functions capturing by value, `feval`, `cellfun`/`arrayfun`,
   `func2str`, `eval`/`evalc` with literal strings (compiled ahead of time; `evalc` captures
-  stdout and stderr), `onCleanup`.
+  stdout and stderr), `nthargout`, `onCleanup`.
 * **Library:** ~650 builtins — construction and shape functions, elementwise math (with
   complex branch cuts), reductions, sorting and sets, linear algebra (`\`, `/`, `inv`,
   `det`, `lu`, `qr`, `chol`, `eig`, `svd`, `expm`, `pinv`, `norm`, `cond`, …), `fft/ifft`,
   `fft2`/`fftn`, `ode45`/`ode23`/`ode15s`/`lsode`, `fzero`, `fminsearch`, `integral`,
-  `interp1`/`interp2`/`griddata`, `delaunay`/`tsearch`, `polyfit`, strings and regular
-  expressions, cells/structs, `sprintf/printf/fprintf` with Octave's recycling rules, file
-  I/O (`fopen`/`fread`/`fwrite`/`textscan`/`fscanf`, `save`/`load` incl. MAT v6/v7),
+  `interp1`/`interp2`/`griddata`, `delaunay`/`tsearch`, `polyfit`, statistics (`mean`,
+  `median`, `mode`, `var`, `std`, `cov`, `iqr`, `quantile`, `skewness`, `kurtosis`, `meansq`,
+  `bounds`, `center`, `zscore`, `detrend`), strings and regular expressions (also `strjust`,
+  `untabify`, `do_string_escapes`/`undo_string_escapes`, `dec2base`), cells/structs,
+  `containers.Map`, `typeinfo`, `sprintf/printf/fprintf` with Octave's recycling rules,
+  `s = disp (x)`, file I/O (`fopen`/`fread`/`fwrite`/`textscan`/`fscanf`, `save`/`load` incl. MAT v6/v7),
   `dlmread`/`csvread`, `jsonencode`/`jsondecode`, archives without external programs
   (`unzip`, `zip`, `gzip`, `tar`, …), `imread`/`imwrite` (PNG, JPEG, BMP), preferences
   (`getpref`/`setpref`), file system (`fullfile`, `fileparts`, `dir`, `mkdir`, `delete`,
@@ -134,7 +137,7 @@ Programs are script files (with local functions) or function files; functions in
 ### Not supported (by design or not yet)
 
 * Octave Forge packages (`pkg load ...`): their functions are not built in.
-* classdef limits: no object arrays, events, enumerations or `matlab.mixin.*` (beyond handle); access attributes are parsed but not enforced; `subsref`/`subsasgn` overloads; destructors are not run automatically.
+* classdef limits: no object arrays, events, enumerations or `matlab.mixin.*` (beyond handle); access attributes are parsed but not enforced; `subsref`/`subsasgn` overloads are used for `obj(...)`, `obj{...}` and unknown names, not for declared properties; destructors are not run automatically.
 * `eval`/`evalin`/`assignin` of strings only known at run time, `str2func` of anonymous
   function text at run time — there is no interpreter inside the executable.
 * An error caught by `try` loses the temporary values of the failed statement, some hundred bytes for small ones, until the program ends. `chol(A)` in a loop is safe, `chol(A + d*eye(n))` leaks the sum each time it fails.

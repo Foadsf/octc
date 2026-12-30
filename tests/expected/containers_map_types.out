@@ -1,0 +1,420 @@
+1: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1
+  k{2} double [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+2: double double 1
+  k cell [1  1]
+  k{1} double [1  1]: 1
+  v cell [1  1]
+  v{1} double [1  1]: 1
+3: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1
+  k{2} double [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+4: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1
+  k{2} double [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+5: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1
+  k{2} double [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+6: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1
+  k{2} double [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+7: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 0
+  k{2} double [1  1]: 1
+  v cell [1  2]
+  v{1} double [1  1]: 2
+  v{2} double [1  1]: 1
+8: single double 2
+  k cell [1  2]
+  k{1} single [1  1]: 1
+  k{2} single [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+9: int32 double 2
+  k cell [1  2]
+  k{1} int32 [1  1]: 1
+  k{2} int32 [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+10: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1
+  k{2} double [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+11: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1
+  k{2} double [1  1]: 2
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+12: int32 double 1
+  k cell [1  1]
+  k{1} int32 [1  1]: 5
+  v cell [1  1]
+  v{1} double [1  1]: 1
+13: double double 1
+  k cell [1  1]
+  k{1} double [1  1]: 5
+  v cell [1  1]
+  v{1} double [1  1]: 1
+14: char double 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  4]: 97 99 98 100 |acbd|
+  v cell [1  1]
+  v{1} double [1  1]: 1
+15: char double 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  4]: 97 99 98 100 |acbd|
+  k{2} char, double-quoted 0 [1  1]: 120 |x|
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+16: double double 7
+  k cell [1  7]
+  k{1} double [1  1]: -Inf
+  k{2} double [1  1]: -5
+  k{3} double [1  1]: -1
+  k{4} double [1  1]: 0
+  k{5} double [1  1]: 3
+  k{6} double [1  1]: Inf
+  k{7} double [1  1]: NaN
+  v cell [1  7]
+  v{1} double [1  1]: 7
+  v{2} double [1  1]: 3
+  v{3} double [1  1]: 1
+  v{4} double [1  1]: 4
+  v{5} double [1  1]: 2
+  v{6} double [1  1]: 6
+  v{7} double [1  1]: 5
+17: char double 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  v cell [1  1]
+  v{1} double [1  1]: 0
+18: char double 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} double [1  1]: 0
+  v{2} double [1  1]: 0
+19: char double 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} double [1  1]: 0
+  v{2} double [1  1]: 2
+20: char any 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  v cell [1  1]
+  v{1} cell [1  1]
+  v{1}{1} double [1  1]: 1
+21: char double 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  v cell [1  1]
+  v{1} double [1  1]: 1
+22 error <>: containers.Map: 'UniformValues' must be a logical scalar
+23: char char 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} char, double-quoted 1 [1  1]: 120 |x|
+  v{2} char, double-quoted 1 [1  1]: 121 |y|
+24 error <>: containers.Map: when 'UniformValues' is true, all values must be scalars of the same data type
+25 error <>: containers.Map: when 'UniformValues' is true, all values must be scalars of the same data type
+26 error <>: containers.Map: when 'UniformValues' is true, all values must be scalars of the same data type
+27 error <>: containers.Map: when 'UniformValues' is true, all values must be scalars of the same data type
+28: char any 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} cell [1  1]
+  v{1}{1} double [1  1]: 1
+  v{2} cell [1  1]
+  v{2}{1} double [1  1]: 2
+29 error <>: containers.Map: the number of keys and values must match
+30: char logical 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} logical [1  1]: 1
+  v{2} logical [1  1]: 0
+31: char char 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  v cell [1  1]
+  v{1} char, double-quoted 1 [0  0]:  ||
+32: char char 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} char, double-quoted 1 [0  0]:  ||
+  v{2} char, double-quoted 1 [1  1]: 120 |x|
+33: char logical 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  v cell [1  1]
+  v{1} logical [1  1]: 1
+34: char any 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  v cell [1  1]
+  v{1} function_handle
+35: char any 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  v cell [1  1]
+  v{1} struct
+36 error <>: containers.Map: the number of keys and values must match
+37 error <>: containers.Map: incorrect number of inputs specified
+38 error <>: containers.Map: incorrect number of inputs specified
+39 error <>: containers.Map: incorrect number of inputs specified
+40 error <>: containers.Map: unsupported ValueType
+41 error <>: containers.Map: missing parameter name 'KeyType' or 'ValueType'
+42 error <>: containers.Map: missing parameter name 'KeyType' or 'ValueType'
+43: double any 0
+  k cell [1  0]
+  v cell [1  0]
+44 error <>: containers.Map: missing parameter name 'KeyType' or 'ValueType'
+45: double double 2
+  k cell [1  2]
+  k{1} double [1  1]: 1.5
+  k{2} double [1  1]: 1.5000001
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+46 error <>: containers.Map: the number of keys and values must match
+47: double any 0
+  k cell [1  0]
+  v cell [1  0]
+48 error <>: containers.Map: the number of keys and values must match
+49: char double 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [0  0]:  ||
+  v cell [1  1]
+  v{1} double [1  1]: 1
+50 error <>: containers.Map: when using multiple key types, all types must be numeric
+51 error <>: containers.Map: when using multiple key types, all types must be numeric
+52 error <>: containers.Map: when using multiple key types, all types must be numeric
+53 error <>: containers.Map: incorrect number of inputs specified
+54 error <>: containers.Map: incorrect number of inputs specified
+55: char double 3
+  k cell [1  3]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  k{3} char, double-quoted 0 [1  1]: 99 |c|
+  v cell [1  3]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+  v{3} double [1  1]: 3
+56: char any 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} int8 [1  1]: 1
+  v{2} double [1  1]: 2
+57: char double 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+58: char double 4
+  k cell [1  4]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  k{3} char, double-quoted 0 [1  1]: 99 |c|
+  k{4} char, double-quoted 0 [1  1]: 100 |d|
+  v cell [1  4]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+  v{3} double [1  1]: 3
+  v{4} double [1  1]: 4
+59: char any 1
+  k cell [1  1]
+  k{1} char, double-quoted 0 [1  7]: 75 101 121 84 121 112 101 |KeyType|
+  v cell [1  1]
+  v{1} char, double-quoted 1 [1  6]: 100 111 117 98 108 101 |double|
+60 error <>: containers.Map: missing parameter name 'KeyType' or 'ValueType'
+61 error <>: containers.Map: unsupported KeyType
+62: double any 0
+  k cell [1  0]
+  v cell [1  0]
+63: char any 0
+  k cell [1  0]
+  v cell [1  0]
+64: char double 2
+  k cell [1  2]
+  k{1} char, double-quoted 0 [1  1]: 97 |a|
+  k{2} char, double-quoted 0 [1  1]: 98 |b|
+  v cell [1  2]
+  v{1} double [1  1]: 1
+  v{2} double [1  1]: 2
+containers.Map: horizontal concatenation is an Octave-only feature
+h cell [1  3]
+h{1} char, double-quoted 0 [1  1]: 97 |a|
+h{2} char, double-quoted 0 [1  1]: 98 |b|
+h{3} char, double-quoted 0 [1  1]: 99 |c|
+char
+double
+vcm <1> char, double-quoted 1 [1  3]: 97 110 121 |any|
+vcm2 error <>: containers.Map: cannot concatenate maps with numeric and string keys
+e1 error <>: containers.Map: specified key <1.0000e+10> does not exist
+e2 error <>: containers.Map: specified key <123456> does not exist
+e3 error <>: containers.Map: specified key <1.0000e-05> does not exist
+e4 error <>: containers.Map: specified key <-2.2500> does not exist
+e6 error <>: containers.Map: key <1.5000> does not exist
+e7 error <>: containers.Map: specified key <0.1000> does not exist
+e9 error <>: containers.Map: specified key <4> does not exist
+e11 <1> logical [2  2]: 0 0 0 0
+e12 <1> logical [0  0]:
+e13 <1> logical [0  0]:
+e14 <1> logical [1  1]: 0
+e15 <1> logical [1  1]: 0
+e16 error <>: containers.Map: specified key <1.2346e+04> does not exist
+e17 error <>: containers.Map: specified key <Inf> does not exist
+e18 error <>: containers.Map: specified key <1> does not exist
+e21 error <>: containers.Map: specified key <ab> does not exist
+e22 <1> cell [0  0]
+i1 error <>: containers.Map: specified key <7.4000> does not exist
+i2 <1> logical [1  1]: 1
+i3 <1> logical [1  2]: 1 1
+i4 <1> cell [1  1]
+i4 <1>{1} double [1  1]: 1
+i5 <1> uint64 [1  1]: 0
+i6 error <>: containers.Map: specified key <NaN> does not exist
+i7 cell [1  1]
+i7{1} int32 [1  1]: 2147483647
+i8 <1> logical [1  2]: 0 0
+d double [1  1]: 0
+containers.Map: specified value type does not match the type of this container
+containers.Map: specified value type does not match the type of this container
+d double [1  1]: 3
+containers.Map: specified value type does not match the type of this container
+g int8 [1  1]: 127
+g int8 [1  1]: 2
+invalid conversion from NaN to logical
+s char, double-quoted 1 [2  2]: 97 99 98 100 |acbd|
+s char, double-quoted 1 [0  0]:  ||
+r cell [1  1]
+r{1} char, double-quoted 0 [1  1]: 98 |b|
+1
+r1 <1> uint64 [1  1]: 1
+r2 <1> uint64 [1  1]: 0
+1
+0
+ans = {}(1x0)
+containers.Map: specified key type does not match the type of this container
+0
+index (1): out of bound 0 (dimensions are 1x0)
+containers.Map
+ans = char
+x = 1
+ans =
+
+  containers.Map object with properties:
+
+    Count     : 1
+    KeyType   : char
+    ValueType : double
+
+
+ans =
+{
+  [1,1] = a
+}
+
+containers.Map: unknown property 'foo'
+n =
+
+  containers.Map object with properties:
+
+    Count     : 0
+    KeyType   : double
+    ValueType : any
+
+
+z =
+
+  scalar structure containing the fields:
+
+    q =
+
+      scalar structure containing the fields:
+
+        m =
+
+          1x1 containers.Map object with properties:
+
+                   KeyType: "double"
+                 ValueType: "any"
+                     Count: 0
+                       map: [1x1 struct]
+              numeric_keys: 1
+
+
+
+w =
+{
+  [1,1] = 1
+  [1,2] =
+
+    1x1 containers.Map object with properties:
+
+             KeyType: "double"
+           ValueType: "any"
+               Count: 0
+                 map: [1x1 struct]
+        numeric_keys: 1
+
+}
+
+containers.Map: only one level of indexing is supported
+2
+containers.Map: specified key <a> does not exist
+2
+10
+ans =
+{
+  [1,1] = a
+  [2,1] = 1
+}
+
+ans = 2
+ans = 5
+ans = 5

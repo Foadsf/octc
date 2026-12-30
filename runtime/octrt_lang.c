@@ -401,6 +401,39 @@ OV *oc_obj_get(OV *obj, const char *name) {
   oc_error("subsref: unknown method or property: %s", name);
 }
 
+/* obj(...) = v, obj{...} = v and obj.unknown = v through the subsasgn method of the class; 0 when it has none */
+static int ol_call_subsasgn(OV **slot, int depth, const oc_sub *s, OV *rhs) {
+  static const char *const type[] = {"()", "{}", "."};
+  OMeth *m = ol_find_meth(OBJ_CLASS(*slot), "subsasgn");
+  OV *S, *in[3], *o[1] = {NULL};
+  int i, k;
+  if (!m) return 0;
+  S = oc_struct_new(1, depth);
+  for (k = 0; k < depth; k++) {
+    OV *subs;
+    if (s[k].kind == OC_SUB_FIELD) subs = oc_str(s[k].name);
+    else {
+      subs = oc_cell_new(1, s[k].n);
+      for (i = 0; i < s[k].n; i++) oc_set(&subs->cell[i], s[k].idx[i]->magic == 1 ? oc_str(":") : oc_ref(s[k].idx[i]));
+    }
+    oc_struct_set(S, k, "type", oc_str(type[s[k].kind]));
+    oc_struct_set(S, k, "subs", subs);
+  }
+  in[0] = *slot;
+  in[1] = S;
+  in[2] = oc_ref(rhs);
+  if (rhs->magic == OC_NULL_MAGIC) { /* here a literal [] is a value like any other */
+    oc_set(&in[2], oc_copy(rhs));
+    in[2]->magic = 0;
+  }
+  m->fn(NULL, 3, in, 1, o);
+  oc_unref(S);
+  oc_unref(in[2]);
+  if (!o[0]) oc_error("subsasgn: no value returned");
+  oc_set(slot, o[0]);
+  return 1;
+}
+
 void oc_obj_assign(OV **slot, int depth, const oc_sub *s, OV *rhs) {
   OV *obj = *slot;
   OClass *c = OBJ_CLASS(obj);
@@ -409,6 +442,7 @@ void oc_obj_assign(OV **slot, int depth, const oc_sub *s, OV *rhs) {
   OMeth *setter;
   int f;
   if (s[0].kind != OC_SUB_FIELD) {
+    if (ol_call_subsasgn(slot, depth, s, rhs)) return;
     if (depth == 1 && s[0].kind == OC_SUB_PAREN && s[0].n == 1 && oc_numel(s[0].idx[0]) == 1 &&
         s[0].idx[0]->cls == OC_DOUBLE && s[0].idx[0]->re[0] == 1) {
       oc_set(slot, oc_ref(rhs)); /* obj(1) = value */
@@ -417,6 +451,7 @@ void oc_obj_assign(OV **slot, int depth, const oc_sub *s, OV *rhs) {
     oc_error("invalid use of a N_-D array in indexed assignment");
   }
   p = ol_find_prop(c, s[0].name, NULL);
+  if (!p && ol_call_subsasgn(slot, depth, s, rhs)) return;
   if (!p) oc_error("subsasgn: unknown property: %s", s[0].name);
   if (p->flags & OC_PROP_CONSTANT) oc_error("subsasgn: cannot assign constant property: %s", s[0].name);
   if (depth == 1) {
@@ -788,6 +823,13 @@ static void ol_print_body(OV *v, int ind) {
 void oc_obj_print(OV *v, const char *name, int ind) {
   OClass *c = OBJ_CLASS(v);
   OMeth *m = ol_find_meth(c, "display");
+  if (ind > 0) { /* inside a struct or cell Octave shows the properties, whatever display and disp do */
+    cr_pad(ind);
+    printf("%s =\n\n", name);
+    ol_print_body(v, ind);
+    putchar('\n');
+    return;
+  }
   if (m && !(m->flags & OC_METH_STATIC)) {
     OV *in[1], *o[1] = {NULL};
     in[0] = v;
@@ -984,4 +1026,204 @@ OV *oc_obj_bi_fieldnames(OV *x) {
   r = ol_names_cell(names, n);
   free(names);
   return r;
+}
+
+/* ---- containers.Map -------------------------------------------------------
+ * The class itself is stdlib/+containers/Map.m; these functions keep its entries. The property `map` is a struct
+ * with `keys`, sorted, and `vals`, a cell row. The keys are a cell row of char rows or a row of numbers of the class
+ * KeyType. Entries are found by binary search and changed in place, for a map is a handle. */
+static OV *ol_map_part(OV *obj, const char *part, int write) {
+  int f = obj->cls == OC_OBJECT ? oc_struct_findfield(obj, "map") : -1, g;
+  OV *m;
+  if (f < 0) oc_error("containers.Map: invalid object");
+  if (write) oc_unique(&obj->sv[f]);
+  m = obj->sv[f];
+  g = m->cls == OC_STRUCT && oc_numel(m) == 1 ? oc_struct_findfield(m, part) : -1;
+  if (g < 0) oc_error("containers.Map: invalid object");
+  if (write) oc_unique(&m->sv[g]);
+  return m->sv[g];
+}
+/* numbers ascending, then NaN; 0 and -0 are different keys, as in Octave */
+static int ol_map_cmp_num(double a, double b) {
+  if (a != a || b != b) return (a != a) - (b != b);
+  if (a != b) return a < b ? -1 : 1;
+  return (signbit(a) != 0) - (signbit(b) != 0);
+}
+static int ol_map_cmp_str(const OV *a, const OV *b) {
+  oc_idx i, na = oc_numel(a), nb = oc_numel(b);
+  for (i = 0; i < na && i < nb; i++)
+    if (a->re[i] != b->re[i]) return a->re[i] < b->re[i] ? -1 : 1;
+  return (na > nb) - (na < nb);
+}
+/* the place of key X (numbers) or S (text) among the keys: its index, or -1 - (index to insert it at) */
+static oc_idx ol_map_find(const OV *keys, double x, const OV *s) {
+  oc_idx lo = 0, hi = oc_numel(keys) - 1;
+  while (lo <= hi) {
+    oc_idx mid = lo + (hi - lo) / 2;
+    int c = s ? ol_map_cmp_str(keys->cell[mid], s) : ol_map_cmp_num(keys->re[mid], x);
+    if (c == 0) return mid;
+    if (c < 0) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1 - lo;
+}
+static int ol_map_is_num(const OV *v) { return (oc_isnumeric_cls(v->cls) || v->cls == OC_LOGICAL) && !v->sp && !v->im; }
+/* look up a value that may be of the wrong type; -1 when there is no such key */
+static oc_idx ol_map_lookup(const OV *keys, const OV *key) {
+  oc_idx k;
+  if (keys->cls == OC_CELL) k = key->cls == OC_CHAR ? ol_map_find(keys, 0, key) : -1;
+  else k = ol_map_is_num(key) && oc_numel(key) == 1 ? ol_map_find(keys, oc_saturate(keys->cls, key->re[0]), NULL) : -1;
+  return k < 0 ? -1 : k;
+}
+/* a key as it is stored: a '...' row */
+static OV *ol_map_text(const OV *key) {
+  oc_idx n = oc_numel(key);
+  OV *t = oc_alloc(OC_CHAR, n ? 1 : 0, n);
+  if (n) memcpy(t->re, key->re, sizeof(double) * (size_t)n);
+  return t;
+}
+
+static OV *const *ol_map_sortkeys;
+static int ol_map_sortcmp(const void *a, const void *b) {
+  oc_idx i = *(const oc_idx *)a, j = *(const oc_idx *)b;
+  const OV *x = ol_map_sortkeys[i], *y = ol_map_sortkeys[j];
+  int c = x->cls == OC_CHAR ? ol_map_cmp_str(x, y) : ol_map_cmp_num(x->re[0], y->re[0]);
+  return c ? c : (i > j) - (i < j);
+}
+/* __map_init__ (OBJ, KEYTYPE, VALUETYPE, KEYS, VALS): fill a new map from two cells; of equal keys the last one stays */
+OCB(__map_init__) {
+  OV *obj, *kc, *keys, *vals, *m;
+  oc_idx i, n, k = 0, *ix;
+  int text, cls = OC_CELL;
+  OC_BI_PROLOGUE;
+  oc_nargchk("__map_init__", nin, 5, 5);
+  obj = in[0];
+  text = oc_str_eq(in[1], "char");
+  if (!text) {
+    char *s = oc_to_cstr(in[1]);
+    cls = oc_class_from_name(s);
+    free(s);
+  }
+  n = oc_numel(in[3]);
+  if (obj->cls != OC_OBJECT || in[3]->cls != OC_CELL || in[4]->cls != OC_CELL || oc_numel(in[4]) != n || cls < 0)
+    oc_error("containers.Map: invalid object");
+  kc = oc_cell_new(1, n);
+  for (i = 0; i < n; i++) {
+    const OV *key = in[3]->cell[i];
+    if (text ? key->cls != OC_CHAR : !(ol_map_is_num(key) && oc_numel(key) == 1)) oc_error("containers.Map: invalid key");
+    oc_set(&kc->cell[i], text ? ol_map_text(key) : oc_typed_scalar((oc_class)cls, key->re[0]));
+  }
+  ix = (oc_idx *)oc_malloc(sizeof(oc_idx) * (size_t)(n ? n : 1));
+  for (i = 0; i < n; i++) ix[i] = i;
+  ol_map_sortkeys = kc->cell;
+  qsort(ix, (size_t)n, sizeof(oc_idx), ol_map_sortcmp);
+  for (i = 0; i < n; i++) {
+    const OV *a = kc->cell[ix[i]], *b = i + 1 < n ? kc->cell[ix[i + 1]] : NULL;
+    if (b && (text ? ol_map_cmp_str(a, b) : ol_map_cmp_num(a->re[0], b->re[0])) == 0) continue;
+    ix[k++] = ix[i];
+  }
+  keys = oc_alloc((oc_class)cls, 1, k);
+  vals = oc_cell_new(1, k);
+  for (i = 0; i < k; i++) {
+    if (text) oc_set(&keys->cell[i], oc_ref(kc->cell[ix[i]]));
+    else keys->re[i] = kc->cell[ix[i]]->re[0];
+    oc_set(&vals->cell[i], oc_ref(in[4]->cell[ix[i]]));
+  }
+  free(ix);
+  oc_unref(kc);
+  m = oc_struct_new(1, 1);
+  oc_struct_set(m, 0, "keys", keys);
+  oc_struct_set(m, 0, "vals", vals);
+  oc_struct_set(obj, 0, "KeyType", oc_ref(in[1]));
+  oc_struct_set(obj, 0, "ValueType", oc_ref(in[2]));
+  oc_struct_set(obj, 0, "map", m);
+  oc_struct_set(obj, 0, "numeric_keys", oc_logical(!text));
+}
+/* __map_find__ (OBJ, KEYS): positions of the key, or of each key in a cell or a numeric array; 0 for a missing one */
+OCB(__map_find__) {
+  OV *keys, *q, *r;
+  oc_idx i, n, dims[OC_MAXDIMS];
+  int nd, each;
+  OC_BI_PROLOGUE;
+  oc_nargchk("__map_find__", nin, 2, 2);
+  keys = ol_map_part(in[0], "keys", 0);
+  q = in[1];
+  each = q->cls == OC_CELL || (keys->cls != OC_CELL && ol_map_is_num(q));
+  if (!each) {
+    out[0] = oc_scalar((double)(ol_map_lookup(keys, q) + 1));
+    return;
+  }
+  nd = oc_get_dims(q, dims);
+  r = oc_alloc_nd(OC_DOUBLE, nd, dims);
+  n = oc_numel(q);
+  for (i = 0; i < n; i++) {
+    if (q->cls == OC_CELL) r->re[i] = (double)(ol_map_lookup(keys, q->cell[i]) + 1);
+    else {
+      oc_idx k = ol_map_find(keys, oc_saturate(keys->cls, q->re[i]), NULL);
+      r->re[i] = k < 0 ? 0 : (double)(k + 1);
+    }
+  }
+  out[0] = r;
+}
+/* __map_set__ (OBJ, KEY, VALUE): change or add an entry; the key has the type of the map */
+OCB(__map_set__) {
+  OV *keys, *vals, *text = NULL;
+  oc_idx k, n;
+  double x = 0;
+  OC_BI_PROLOGUE;
+  oc_nargchk("__map_set__", nin, 3, 3);
+  keys = ol_map_part(in[0], "keys", 1);
+  vals = ol_map_part(in[0], "vals", 1);
+  if (keys->cls == OC_CELL ? in[1]->cls != OC_CHAR : !(ol_map_is_num(in[1]) && oc_numel(in[1]) == 1))
+    oc_error("containers.Map: specified key type does not match the type of this container");
+  if (keys->cls == OC_CELL) text = ol_map_text(in[1]);
+  else x = oc_saturate(keys->cls, in[1]->re[0]);
+  k = ol_map_find(keys, x, text);
+  if (k >= 0) {
+    oc_unref(text);
+    oc_set(&vals->cell[k], oc_ref(in[2]));
+    return;
+  }
+  k = -1 - k;
+  n = oc_numel(keys);
+  oc_ensure_cap(keys, n + 1);
+  oc_ensure_cap(vals, n + 1);
+  if (text) {
+    memmove(keys->cell + k + 1, keys->cell + k, sizeof(OV *) * (size_t)(n - k));
+    keys->cell[k] = text;
+  } else {
+    memmove(keys->re + k + 1, keys->re + k, sizeof(double) * (size_t)(n - k));
+    keys->re[k] = x;
+  }
+  memmove(vals->cell + k + 1, vals->cell + k, sizeof(OV *) * (size_t)(n - k));
+  vals->cell[k] = oc_ref(in[2]);
+  keys->c = vals->c = n + 1;
+}
+/* __map_remove__ (OBJ, KEYS): drop the key, or each key in a cell or a numeric array; a missing one does not matter */
+OCB(__map_remove__) {
+  OV *keys, *vals, *q;
+  oc_idx i, n, k, m;
+  OC_BI_PROLOGUE;
+  oc_nargchk("__map_remove__", nin, 2, 2);
+  keys = ol_map_part(in[0], "keys", 1);
+  vals = ol_map_part(in[0], "vals", 1);
+  q = in[1];
+  n = q->cls == OC_CELL || (keys->cls != OC_CELL && ol_map_is_num(q)) ? oc_numel(q) : 1;
+  for (i = 0; i < n; i++) {
+    if (q->cls == OC_CELL) k = ol_map_lookup(keys, q->cell[i]);
+    else if (keys->cls != OC_CELL && ol_map_is_num(q)) k = ol_map_find(keys, oc_saturate(keys->cls, q->re[i]), NULL);
+    else k = ol_map_lookup(keys, q);
+    if (k < 0) continue;
+    m = oc_numel(keys) - k - 1;
+    if (keys->cls == OC_CELL) {
+      oc_unref(keys->cell[k]);
+      memmove(keys->cell + k, keys->cell + k + 1, sizeof(OV *) * (size_t)m);
+    } else {
+      memmove(keys->re + k, keys->re + k + 1, sizeof(double) * (size_t)m);
+    }
+    oc_unref(vals->cell[k]);
+    memmove(vals->cell + k, vals->cell + k + 1, sizeof(OV *) * (size_t)m);
+    keys->c--;
+    vals->c--;
+  }
 }

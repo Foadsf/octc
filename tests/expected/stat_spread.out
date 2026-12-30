@@ -1,0 +1,292 @@
+iqr (none) error <Octave:invalid-fun-call>: Invalid call to iqr
+iqr ([]) <1> double [1  1]: NaN
+iqr (1x0) <1> double [1  1]: NaN
+iqr (0x1) <1> double [1  1]: NaN
+iqr (0x3) <1> double [1  3]: NaN NaN NaN
+iqr (3x0) <1> double [1  0]:
+iqr (s[]) <1> double [1  1]: NaN
+iqr (5) <1> double [1  1]: 0
+iqr (s5) <1> double [1  1]: 0
+iqr (i5) <1> double [1  1]: 0
+iqr (true) error <>: iqr: X must be a numeric array
+iqr (abc) error <>: iqr: X must be a numeric array
+iqr ({1}) error <>: iqr: X must be a numeric array
+iqr (struct) error <>: iqr: X must be a numeric array
+iqr (NaN) <1> double [1  1]: NaN
+iqr (Inf) <1> double [1  1]: NaN
+iqr (row) <1> double [1  1]: 5
+iqr (col) <1> double [1  1]: 5
+iqr (M) <1> double [1  2]: 6 2.25
+iqr (sM) <1> single [1  2]: 6 2.25
+iqr (i8M) <1> double [1  2]: 6 2.25
+iqr (u8) <1> double [1  1]: 152
+iqr (i8sat) <1> double [1  1]: 150.75
+iqr (log) error <>: iqr: X must be a numeric array
+iqr (rowNaN) <1> double [1  1]: 2.25
+iqr (MNaN) <1> double [1  2]: 8 2.25
+iqr (rowInf) <1> double [1  1]: Inf
+iqr (A3) <1> double [1  3  4]: 1 4 6 22 4 11 1 1 5 5 0 6
+iqr (sA3) <1> single [1  3  4]: 1 4 6 22 4 11 1 1 5 5 0 6
+iqr (A3,1) <1> double [1  3  4]: 1 4 6 22 4 11 1 1 5 5 0 6
+iqr (A3,2) <1> double [2  1  4]: 2.25 5.25 15 6.75 3 6 5.25 2.25
+iqr (A3,3) <1> double [2  3]: 17 3.5 3 5.5 7 7
+iqr (A3,4) <1> double [2  3  4]: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+iqr (const) <1> double [1  1]: 0
+iqr (M,2) <1> double [3  1]: 1 2 5
+iqr (M,3) <1> double [3  2]: 0 0 0 0 0 0
+iqr (M,0) error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr (M,1.5) error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr (M,-1) error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr (M,[]) error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr (M,a) error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr (M,[1 2]) <1> double [1  1]: 3
+iqr (M,0,2) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (M,1,2) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (M,[],2) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (M,1,1) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (M,2,1) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (A3,0,3) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (A3,1,3) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (M,0,0) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (M,0,1.5) error <Octave:invalid-fun-call>: iqr: function called with too many inputs
+iqr (sparse) <1> double [1  3]: 1 2 2
+iqr (1x1x4) <1> double [1  1]: 0
+iqr (1x1x4b) <1> double [1  1]: 5
+iqr (0x3x2) <1> double [1  3  2]: NaN NaN NaN NaN NaN NaN
+cov (none) error <Octave:invalid-fun-call>: Invalid call to cov
+cov ([]) <1> double [1  1]: NaN
+cov (1x0) <1> double [1  1]: NaN
+cov (0x1) <1> double [1  1]: NaN
+cov (0x3) <1> double [3  3]: NaN NaN NaN NaN NaN NaN NaN NaN NaN
+cov (3x0) <1> double [0  0]:
+cov (s[]) <1> single [1  1]: NaN
+cov (5) <1> double [1  1]: 0
+cov (s5) <1> single [1  1]: 0
+cov (i5) <1> int8 [1  1]: 0
+cov (true) <1> double [1  1]: 0
+cov (abc) error <>: cov: X must be a numeric or logical vector or matrix
+cov ({1}) error <>: cov: X must be a numeric or logical vector or matrix
+cov (struct) error <>: cov: X must be a numeric or logical vector or matrix
+cov (NaN) <1> double [1  1]: NaN
+cov (Inf) <1> double [1  1]: NaN
+cov (row) <1> double [1  1]: 12.6666667
+cov (col) <1> double [1  1]: 12.6666667
+cov (M) <1> double [2  2]: 17.3333333 2.66666667 2.66666667 2.33333333
+cov (sM) <1> single [2  2]: 17.333 2.667 2.667 2.333
+cov (i8M) error <>: binary operator '*' not implemented for 'int8 matrix' by 'int8 matrix' operations
+cov (u8) error <>: binary operator '*' not implemented for 'uint8 matrix' by 'uint8 matrix' operations
+cov (i8sat) error <>: binary operator '*' not implemented for 'int8 matrix' by 'int8 matrix' operations
+cov (log) <1> double [1  1]: 0.25
+cov (rowNaN) <1> double [1  1]: NaN
+cov (MNaN) <1> double [2  2]: NaN NaN NaN 2.33333333
+cov (rowInf) <1> double [1  1]: NaN
+cov (cplx) <1> double [1  1]: 4.66666667
+cov (A3) error <>: cov: X must be a 2-D matrix or vector
+cov (sA3) error <>: cov: X must be a 2-D matrix or vector
+cov (A3,1) error <>: cov: X must be a 2-D matrix or vector
+cov (A3,2) error <>: cov: X and Y must have the same number of observations
+cov (A3,3) error <>: cov: X and Y must have the same number of observations
+cov (A3,4) error <>: cov: X and Y must have the same number of observations
+cov (const) <1> double [1  1]: 0
+cov (M,2) error <>: cov: X and Y must have the same number of observations
+cov (M,3) error <>: cov: X and Y must have the same number of observations
+cov (M,0) <1> double [2  2]: 17.3333333 2.66666667 2.66666667 2.33333333
+cov (M,1.5) error <>: cov: X and Y must have the same number of observations
+cov (M,-1) error <>: cov: X and Y must have the same number of observations
+cov (M,[]) error <>: cov: X and Y must have the same number of observations
+cov (M,a) error <>: cov: unknown NANFLAG parameter 'a'
+cov (M,[1 2]) error <>: cov: X and Y must have the same number of observations
+cov (M,0,2) error <>: cov: X and Y must have the same number of observations
+cov (M,1,2) error <>: cov: X and Y must have the same number of observations
+cov (M,[],2) error <>: cov: X and Y must have the same number of observations
+cov (M,1,1) error <>: cov: X and Y must have the same number of observations
+cov (M,2,1) error <>: cov: X and Y must have the same number of observations
+cov (A3,0,3) error <>: cov: X and Y must have the same number of observations
+cov (A3,1,3) error <>: cov: X and Y must have the same number of observations
+cov (M,0,0) error <>: cov: X and Y must have the same number of observations
+cov (M,0,1.5) error <>: cov: X and Y must have the same number of observations
+cov (sparse) <1> sparse double [3  3]: 0.5 -1 -1 -1 2 2 -1 2 2
+cov (1x1x4) error <>: cov: X must be a 2-D matrix or vector
+cov (1x1x4b) error <>: cov: X must be a 2-D matrix or vector
+cov (0x3x2) error <>: cov: X must be a 2-D matrix or vector
+detrend (none) error <Octave:invalid-fun-call>: Invalid call to detrend
+detrend ([]) <1> double [0  0]:
+detrend (1x0) <1> double [1  0]:
+detrend (0x1) <1> double [0  1]:
+detrend (0x3) <1> double [0  3]:
+detrend (3x0) <1> double [3  0]:
+detrend (s[]) <1> single [0  0]:
+detrend (5) <1> double [1  1]: 0
+detrend (s5) <1> single [1  1]: 0
+detrend (i5) error <>: binary operator '\' not implemented for 'matrix' by 'int8 scalar' operations
+detrend (true) error <>: detrend: X must be a numeric vector or matrix
+detrend (abc) error <>: detrend: X must be a numeric vector or matrix
+detrend ({1}) error <>: detrend: X must be a numeric vector or matrix
+detrend (struct) error <>: detrend: X must be a numeric vector or matrix
+detrend (NaN) <1> double [1  1]: NaN
+detrend (Inf) <1> double [1  1]: NaN
+detrend (row) <1> double [1  4]: 0.9 -0.7 -1.3 1.1
+detrend (col) <1> double [4  1]: 0.9 -0.7 -1.3 1.1
+detrend (M) <1> double [3  2]: 0.666666667 -1.33333333 0.666666667 -0.666666667 1.33333333 -0.666666667
+detrend (sM) <1> single [3  2]: 0.667 -1.333 0.667 -0.667 1.333 -0.667
+detrend (i8M) error <>: binary operator '\' not implemented for 'matrix' by 'int8 matrix' operations
+detrend (u8) error <>: binary operator '\' not implemented for 'matrix' by 'uint8 matrix' operations
+detrend (i8sat) error <>: binary operator '\' not implemented for 'matrix' by 'int8 matrix' operations
+detrend (log) error <>: detrend: X must be a numeric vector or matrix
+detrend (rowNaN) <1> double [1  4]: NaN NaN NaN NaN
+detrend (MNaN) <1> double [3  2]: NaN NaN NaN -0.666666667 1.33333333 -0.666666667
+detrend (rowInf) <1> double [1  3]: NaN NaN NaN
+detrend (cplx) <1> double [1  3]: -0.166666667 0.333333333 -0.166666667 + i* 0.166666667 -0.333333333 0.166666667
+detrend (A3) error <>: detrend: X must be a numeric vector or matrix
+detrend (sA3) error <>: detrend: X must be a numeric vector or matrix
+detrend (A3,1) error <>: detrend: X must be a numeric vector or matrix
+detrend (A3,2) error <>: detrend: X must be a numeric vector or matrix
+detrend (A3,3) error <>: detrend: X must be a numeric vector or matrix
+detrend (A3,4) error <>: detrend: X must be a numeric vector or matrix
+detrend (const) <1> double [1  3]: 0 0 0
+detrend (M,2) <1> double [3  2]: 0 0 0 0 0 0
+detrend (M,3) <1> double [3  2]: 0 0 0 0 0 0
+detrend (M,0) <1> double [3  2]: -3.33333333 -1.33333333 4.66666667 -1.66666667 1.33333333 0.333333333
+detrend (M,1.5) error <>: detrend: P must be "constant", "linear", or a positive integer
+detrend (M,-1) error <>: detrend: P must be "constant", "linear", or a positive integer
+detrend (M,[]) error <>: detrend: P must be "constant", "linear", or a positive integer
+detrend (M,a) <1> double [3  2]: 1 3 0 2 5 0
+detrend (M,[1 2]) error <>: detrend: P must be "constant", "linear", or a positive integer
+detrend (M,0,2) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (M,1,2) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (M,[],2) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (M,1,1) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (M,2,1) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (A3,0,3) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (A3,1,3) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (M,0,0) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (M,0,1.5) error <Octave:invalid-fun-call>: detrend: function called with too many inputs
+detrend (sparse) <1> double [2  3]: 0 0 0 0 0 0
+detrend (1x1x4) error <>: detrend: X must be a numeric vector or matrix
+detrend (1x1x4b) error <>: detrend: X must be a numeric vector or matrix
+detrend (0x3x2) error <>: detrend: X must be a numeric vector or matrix
+iqr all <1> double [1  1]: 6
+iqr all <2> double [2  1]: 2 8
+iqr vd <1> double [1  3]: 6 4.5 6
+iqr vd <2> double [2  3]: 1 7 3 7.5 2.5 8.5
+iqr vd32 <1> double [2  1]: 5.5 6
+iqr vd32 <2> double [2  1  2]: 2.5 2 8 8
+iqr q <1> double [1  2]: 6 2.25
+iqr q <2> double [2  2]: 1.5 7.5 2.5 4.75
+iqr q2 <1> double [3  1]: 1 2 5
+iqr q2 <2> double [3  2]: 1 3 4 2 5 9
+iqr qs <1> single [1  2]: 6 2.25
+iqr qs <2> single [2  2]: 1.5 7.5 2.5 4.75
+iqr qi <1> double [1  2]: 6 2.25
+iqr qi <2> double [2  2]: 1.5 7.5 2.5 4.75
+iqr row <1> double [1  1]: 5
+iqr row <2> double [1  2]: 1.5 6.5
+iqr [] q <1> double [1  1]: NaN
+iqr [] q <2> double [2  1]: NaN NaN
+iqr s[] q <1> double [1  1]: NaN
+iqr s[] q <2> double [2  1]: NaN NaN
+iqr nan <1> double [2  1  4]: 2 5.25 15 3 3 6 5.25 2.25
+iqr nan <2> double [2  2  4]: 1 3.5 3 8.75 8.5 2 23.5 5 1.5 1.5 4.5 7.5 3.25 1.25 8.5 3.5
+iqr allnan <1> double [1  1]: NaN
+iqr allnan <2> double [1  2]: NaN NaN
+iqr dup error <>: iqr: VECDIM must contain non-repeating positive integers
+iqr [1 5] <1> double [1  3  4]: 1 4 6 22 4 11 1 1 5 5 0 6
+iqr [1 5] <2> double [2  3  4]: 1 2 4 8 3 9 5 27 7 11 2 13 0 1 5 6 3 8 4 9 2 2 1 7
+iqr dim4 <1> double [2  3  4]: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+iqr dim4 <2> double [2  3  4  2]: 1 2 4 8 3 9 27 5 7 11 13 2 1 0 5 6 3 8 9 4 2 2 7 1 1 2 4 8 3 9 27 5 7 11 13 2 1 0 5 6 3 8 9 4 2 2 7 1
+iqr Inf <1> double [1  1]: Inf
+iqr Inf <2> double [1  2]: 1.5 Inf
+iqr Infall <1> double [1  1]: NaN
+iqr Infall <2> double [1  2]: Inf Inf
+iqr -Inf <1> double [1  1]: Inf
+iqr -Inf <2> double [1  2]: -Inf Inf
+iqr 3d <1> double [1  3  4]: 1 4 6 22 4 11 1 1 5 5 0 6
+iqr 3d <2> double [2  3  4]: 1 2 4 8 3 9 5 27 7 11 2 13 0 1 5 6 3 8 4 9 2 2 1 7
+iqr s5 q <1> double [1  1]: 0
+iqr s5 q <2> single [2  1]: 5 5
+iqr s vec <1> single [1  1]: 5
+iqr s vec <2> single [1  2]: 1.5 6.5
+iqr ALL <1> double [1  1]: 3
+iqr {} error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr 0x3 2 <1> double [0  1]:
+iqr 0x3 2 <2> double [0  2]:
+iqr [] 1 <1> double [1  0]:
+iqr [] 1 <2> double [2  0]:
+iqr s dim <1> single [1  1]: 5
+iqr s dim <2> single [1  2]: 1.5 6.5
+iqr s col <1> single [1  1]: 5
+iqr s col <2> single [2  1]: 1.5 6.5
+iqr vd4 <1> double [1  1]: 6
+iqr vd4 <2> double [2  1]: 2 8
+iqr n5 <1> double [1  1]: 5.25
+iqr n5 <2> double [1  2]: 3.25 8.5
+iqr M all <1> single [1  1]: 3
+iqr M all <2> single [2  1]: 2 5
+iqr M vd <1> single [1  1]: 3
+iqr M vd <2> single [2  1]: 2 5
+iqr true dim error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr NaN dim error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+iqr row dim1 <1> double [1  4]: 0 0 0 0
+iqr row dim1 <2> double [2  4]: 1 1 2 2 4 4 9 9
+iqr row dim2 <1> double [1  1]: 5
+iqr row dim2 <2> double [1  2]: 1.5 6.5
+m9 error <>: iqr: DIM must be a positive integer scalar, vector, or 'all'
+m13 <1> double [1  1]: NaN
+m13 <2> double [1  2]: NaN NaN
+m14 <1> double [1  3]: NaN NaN NaN
+m14 <2> double [2  3]: NaN NaN NaN NaN NaN NaN
+m15 <1> double [1  0]:
+m15 <2> double [2  0]:
+cov xy <1> double [2  2]: 1.66666667 3 3 12.6666667
+cov xy col <1> double [2  2]: 1.66666667 3 3 12.6666667
+cov xy M <1> double [2  2]: 8 6.6 6.6 9.46666667
+cov xy opt1 <1> double [2  2]: 1.25 2.25 2.25 9.5
+cov opt1 <1> double [2  2]: 11.5555556 1.77777778 1.77777778 1.55555556
+cov s opt1 <1> single [2  2]: 11.556 1.778 1.778 1.556
+cov s d <1> single [2  2]: 1 -0.5 -0.5 2.333
+cov omitrows <1> double [2  2]: 32 8 8 2
+cov partial <1> double [2  2]: 32 8 8 2.33333333
+cov include <1> double [2  2]: NaN NaN NaN 2.33333333
+cov 0 omitrows <1> double [2  2]: 32 8 8 2
+cov 1 partial <1> double [2  2]: 9.5 3.33333333 3.33333333 1.6875
+cov xy omit <1> double [2  2]: 2.33333333 4.5 4.5 19
+cov xy part <1> double [2  2]: 2.33333333 -1 -1 2.33333333
+cov xy opt2 error <>: cov: normalization parameter OPT must be 0 or 1
+cov xy len error <>: cov: X and Y must have the same number of observations
+cov y cell error <>: cov: Y must be a numeric or logical vector or matrix
+cov y abc error <>: cov: unknown NANFLAG parameter 'abc'
+cov 5 6 <1> double [2  2]: 0 0 0 0
+cov 5 1 <1> double [1  1]: 0
+cov 5 0 <1> double [1  1]: 0
+cov cplx M <1> double [2  2]: 4 1 1 5.66666667 + i* 0 2 -2 0
+cov cplx xy <1> double [2  2]: 3.66666667 3.83333333 3.83333333 4.66666667 + i* 0 -1 1 0
+cov y 3d <1> double [2  2]: 50 -7.04347826 -7.04347826 32.4057971
+cov log y <1> double [2  2]: 0.333333333 0 0 1
+cov i8 y error <>: binary operator '*' not implemented for 'int8 matrix' by 'int8 matrix' operations
+cov 5args error <Octave:invalid-fun-call>: Invalid call to cov
+cov order error <>: cov: NANFLAG parameter must be the last input
+cov Inf <1> double [2  2]: NaN NaN NaN 2.33333333
+cov [] [] <1> double [2  2]: NaN NaN NaN NaN
+cov omit all <1> double [2  2]: NaN NaN NaN NaN
+cov 1x3 M opt1 <1> double [1  1]: 0.666666667
+cov logopt <1> double [2  2]: 11.5555556 1.77777778 1.77777778 1.55555556
+cov wide <1> double [3  3]: 4.5 4.5 9 4.5 4.5 9 9 9 18
+cov xy s1 <1> double [2  2]: 0.666666667 -0.333333333 -0.333333333 1.55555556
+cov omitnan error <>: cov: unknown NANFLAG parameter 'omitnan'
+cov OMIT <1> double [2  2]: 32 8 8 2
+cov xy opt a error <>: cov: unknown NANFLAG parameter 'a'
+cov single row <1> double [2  2]: 1 0 0 0
+cov 1x2 0 <1> double [1  1]: 0.5
+cov M rowpart <1> double [2  2]: 0 NaN NaN 0
+cov sp xy <1> sparse double [2  2]: 1 0.5 0.5 1
+cov 0x3 1 <1> double [3  3]: NaN NaN NaN NaN NaN NaN NaN NaN NaN
+cov []1 <1> double [1  1]: NaN
+detrend const <1> double [3  2]: -3.33333333 -1.33333333 4.66666667 -1.66666667 1.33333333 0.333333333
+detrend linear <1> double [3  2]: 0.666666667 -1.33333333 0.666666667 -0.666666667 1.33333333 -0.666666667
+detrend Lin <1> double [3  2]: 0.666666667 -1.33333333 0.666666667 -0.666666667 1.33333333 -0.666666667
+detrend xyz error <>: detrend: P must be "constant", "linear", or a positive integer
+detrend 2 <1> double [1  5]: -0.085714286 0.142857143 0.085714286 -0.257142857 0.114285714
+detrend s0 <1> single [1  3]: -2 -1 3
+detrend row0 <1> double [1  3]: -2 -1 3
+detrend 1x3 <1> double [1  3]: 0.5 -1 0.5
+detrend "" error <>: detrend: P must be "constant", "linear", or a positive integer

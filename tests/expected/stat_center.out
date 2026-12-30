@@ -1,0 +1,367 @@
+center (none) error <Octave:invalid-fun-call>: Invalid call to center
+center ([]) <1> double [0  0]:
+center (1x0) <1> double [1  0]:
+center (0x1) <1> double [0  1]:
+center (0x3) <1> double [0  3]:
+center (3x0) <1> double [3  0]:
+center (s[]) <1> single [0  0]:
+center (5) <1> double [1  1]: 0
+center (s5) <1> single [1  1]: 0
+center (i5) <1> int8 [1  1]: 0
+center (true) error <>: center: X must be a numeric array
+center (abc) error <>: center: X must be a numeric array
+center ({1}) error <>: center: X must be a numeric array
+center (struct) error <>: center: X must be a numeric array
+center (NaN) <1> double [1  1]: NaN
+center (Inf) <1> double [1  1]: NaN
+center (row) <1> double [1  4]: -3 -2 0 5
+center (col) <1> double [4  1]: -3 -2 0 5
+center (M) <1> double [3  2]: -3.33333333 -1.33333333 4.66666667 -1.66666667 1.33333333 0.333333333
+center (sM) <1> single [3  2]: -3.333 -1.333 4.667 -1.667 1.333 0.333
+center (i8M) <1> int8 [3  2]: -3 -1 5 -2 1 0
+center (u8) <1> uint8 [1  4]: 0 24 74 79
+center (i8sat) <1> int8 [1  3]: 66 67 -128
+center (log) error <>: center: X must be a numeric array
+center (rowNaN) <1> double [1  4]: NaN NaN NaN NaN
+center (MNaN) <1> double [3  2]: NaN NaN NaN -1.66666667 1.33333333 0.333333333
+center (rowInf) <1> double [1  3]: -Inf NaN -Inf
+center (cplx) <1> double [1  3]: -1.66666667 0.333333333 1.33333333 + i* 1.66666667 -0.333333333 -1.33333333
+center (A3) <1> double [2  3  4]: -0.5 0.5 -2 2 -3 3 11 -11 -2 2 5.5 -5.5 0.5 -0.5 -0.5 0.5 -2.5 2.5 2.5 -2.5 0 0 3 -3
+center (sA3) <1> single [2  3  4]: -0.5 0.5 -2 2 -3 3 11 -11 -2 2 5.5 -5.5 0.5 -0.5 -0.5 0.5 -2.5 2.5 2.5 -2.5 0 0 3 -3
+center (A3,1) <1> double [2  3  4]: -0.5 0.5 -2 2 -3 3 11 -11 -2 2 5.5 -5.5 0.5 -0.5 -0.5 0.5 -2.5 2.5 2.5 -2.5 0 0 3 -3
+center (A3,2) <1> double [2  3  4]: -1.66666667 -4.33333333 1.33333333 1.66666667 0.333333333 2.66666667 11.3333333 -1 -8.66666667 5 -2.66666667 -4 -2 -4.66666667 2 1.33333333 0 3.33333333 3 1.66666667 -4 -0.333333333 1 -1.33333333
+center (A3,3) <1> double [2  3  4]: -8.5 -0.75 -0.5 1.25 -3.5 4 17.5 2.25 2.5 4.25 6.5 -3 -8.5 -2.75 0.5 -0.75 -3.5 3 -0.5 1.25 -2.5 -4.75 0.5 -4
+center (A3,4) <1> double [2  3  4]: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+center (const) <1> double [1  3]: 0 0 0
+center (M,2) <1> double [3  2]: -0.5 -1 2.5 0.5 1 -2.5
+center (M,3) <1> double [3  2]: 0 0 0 0 0 0
+center (M,0) error <>: mean: DIM must be a positive integer scalar or vector
+center (M,1.5) error <>: mean: DIM must be a positive integer scalar or vector
+center (M,-1) error <>: mean: DIM must be a positive integer scalar or vector
+center (M,[]) error <>: mean: DIM must be a positive integer scalar or vector
+center (M,a) error <Octave:invalid-fun-call>: Invalid call to mean
+center (M,[1 2]) <1> double [3  2]: -3 -1 5 -2 1 0
+center (M,0,2) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (M,1,2) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (M,[],2) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (M,1,1) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (M,2,1) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (A3,0,3) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (A3,1,3) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (M,0,0) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (M,0,1.5) error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center (sparse) <1> sparse double [2  3]: 0.5 -0.5 -1 1 -1 1
+center (1x1x4) <1> double [1  1  4]: 0 0 0 0
+center (1x1x4b) <1> double [1  1  4]: -3 1 -2 4
+center (0x3x2) <1> double [0  3  2]:
+zscore (none) error <Octave:invalid-fun-call>: Invalid call to zscore
+zscore ([]) <1> double [0  0]:
+zscore ([]) <2> double [0  0]:
+zscore ([]) <3> double [0  0]:
+zscore (1x0) <1> double [1  0]:
+zscore (1x0) <2> double [1  0]:
+zscore (1x0) <3> double [1  0]:
+zscore (0x1) <1> double [0  1]:
+zscore (0x1) <2> double [0  1]:
+zscore (0x1) <3> double [0  1]:
+zscore (0x3) <1> double [0  3]:
+zscore (0x3) <2> double [0  3]:
+zscore (0x3) <3> double [0  3]:
+zscore (3x0) <1> double [3  0]:
+zscore (3x0) <2> double [3  0]:
+zscore (3x0) <3> double [3  0]:
+zscore (s[]) <1> single [0  0]:
+zscore (s[]) <2> single [0  0]:
+zscore (s[]) <3> single [0  0]:
+zscore (5) <1> double [1  1]: 0
+zscore (5) <2> double [1  1]: 5
+zscore (5) <3> double [1  1]: 0
+zscore (s5) <1> single [1  1]: 0
+zscore (s5) <2> single [1  1]: 5
+zscore (s5) <3> single [1  1]: 0
+zscore (i5) <1> double [1  1]: 0
+zscore (i5) <2> double [1  1]: 5
+zscore (i5) <3> double [1  1]: 0
+zscore (true) error <>: var: X must be a floating point numeric vector or matrix
+zscore (abc) error <>: zscore: X must be a numeric or logical array
+zscore ({1}) error <>: zscore: X must be a numeric or logical array
+zscore (struct) error <>: zscore: X must be a numeric or logical array
+zscore (NaN) <1> double [1  1]: NaN
+zscore (NaN) <2> double [1  1]: NaN
+zscore (NaN) <3> double [1  1]: NaN
+zscore (Inf) <1> double [1  1]: NaN
+zscore (Inf) <2> double [1  1]: Inf
+zscore (Inf) <3> double [1  1]: NaN
+zscore (row) <1> double [1  4]: -0.84292723 -0.561951487 0 1.40487872
+zscore (row) <2> double [1  1]: 4
+zscore (row) <3> double [1  1]: 3.55902608
+zscore (col) <1> double [4  1]: -0.84292723 -0.561951487 0 1.40487872
+zscore (col) <2> double [1  1]: 4
+zscore (col) <3> double [1  1]: 3.55902608
+zscore (M) <1> double [3  2]: -0.800640769 -0.320256308 1.12089708 -1.09108945 0.872871561 0.21821789
+zscore (M) <2> double [1  2]: 4.33333333 3.66666667
+zscore (M) <3> double [1  2]: 4.163332 1.52752523
+zscore (sM) <1> single [3  2]: -0.801 -0.32 1.121 -1.091 0.873 0.218
+zscore (sM) <2> single [1  2]: 4.333 3.667
+zscore (sM) <3> single [1  2]: 4.163 1.528
+zscore (i8M) <1> double [3  2]: -0.800640769 -0.320256308 1.12089708 -1.09108945 0.872871561 0.21821789
+zscore (i8M) <2> double [1  2]: 4.33333333 3.66666667
+zscore (i8M) <3> double [1  2]: 4.163332 1.52752523
+zscore (u8) <1> double [1  4]: -1.46731403 0.196477947 0.614516132 0.656319951
+zscore (u8) <2> double [1  1]: 176.5
+zscore (u8) <3> double [1  1]: 119.606299
+zscore (i8sat) <1> double [1  3]: 0.573025595 0.581664172 -1.15468977
+zscore (i8sat) <2> double [1  1]: 33.6666667
+zscore (i8sat) <3> double [1  1]: 115.759809
+zscore (log) error <>: var: X must be a floating point numeric vector or matrix
+zscore (rowNaN) <1> double [1  4]: NaN NaN NaN NaN
+zscore (rowNaN) <2> double [1  1]: NaN
+zscore (rowNaN) <3> double [1  1]: NaN
+zscore (MNaN) <1> double [3  2]: NaN NaN NaN -1.09108945 0.872871561 0.21821789
+zscore (MNaN) <2> double [1  2]: NaN 3.66666667
+zscore (MNaN) <3> double [1  2]: NaN 1.52752523
+zscore (rowInf) <1> double [1  3]: NaN NaN NaN
+zscore (rowInf) <2> double [1  1]: Inf
+zscore (rowInf) <3> double [1  1]: NaN
+zscore (cplx) <1> double [1  3]: -0.77151675 0.15430335 0.6172134 + i* 0.77151675 -0.15430335 -0.6172134
+zscore (cplx) <2> double [1  1]: 2.66666667 + i* 0.333333333
+zscore (cplx) <3> double [1  1]: 2.1602469
+zscore (A3) <1> double [2  3  4]: -0.707106781 0.707106781 -0.707106781 0.707106781 -0.707106781 0.707106781 0.707106781 -0.707106781 -0.707106781 0.707106781 0.707106781 -0.707106781 0.707106781 -0.707106781 -0.707106781 0.707106781 -0.707106781 0.707106781 0.707106781 -0.707106781 0 0 0.707106781 -0.707106781
+zscore (A3) <2> double [1  3  4]: 1.5 6 6 16 9 7.5 0.5 5.5 5.5 6.5 2 4
+zscore (A3) <3> double [1  3  4]: 0.707106781 2.82842713 4.24264069 15.5563492 2.82842713 7.77817459 0.707106781 0.707106781 3.53553391 3.53553391 0 4.24264069
+zscore (sA3) <1> single [2  3  4]: -0.707 0.707 -0.707 0.707 -0.707 0.707 0.707 -0.707 -0.707 0.707 0.707 -0.707 0.707 -0.707 -0.707 0.707 -0.707 0.707 0.707 -0.707 0 0 0.707 -0.707
+zscore (sA3) <2> single [1  3  4]: 1.5 6 6 16 9 7.5 0.5 5.5 5.5 6.5 2 4
+zscore (sA3) <3> single [1  3  4]: 0.707 2.828 4.243 15.556 2.828 7.778 0.707 0.707 3.536 3.536 0 4.243
+zscore (A3,1) <1> double [2  3  4]: -1 1 -1 1 -1 1 1 -1 -1 1 1 -1 1 -1 -1 1 -1 1 1 -1 0 0 1 -1
+zscore (A3,1) <2> double [1  3  4]: 1.5 6 6 16 9 7.5 0.5 5.5 5.5 6.5 2 4
+zscore (A3,1) <3> double [1  3  4]: 0.5 2 3 11 2 5.5 0.5 0.5 2.5 2.5 0 3
+zscore (A3,2) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (A3,3) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (A3,4) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (const) <1> double [1  3]: 0 0 0
+zscore (const) <2> double [1  1]: 3
+zscore (const) <3> double [1  1]: 0
+zscore (M,2) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (M,3) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (M,0) <1> double [3  2]: -0.800640769 -0.320256308 1.12089708 -1.09108945 0.872871561 0.21821789
+zscore (M,0) <2> double [1  2]: 4.33333333 3.66666667
+zscore (M,0) <3> double [1  2]: 4.163332 1.52752523
+zscore (M,1.5) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (M,-1) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (M,[]) <1> double [3  2]: -0.800640769 -0.320256308 1.12089708 -1.09108945 0.872871561 0.21821789
+zscore (M,[]) <2> double [1  2]: 4.33333333 3.66666667
+zscore (M,[]) <3> double [1  2]: 4.163332 1.52752523
+zscore (M,a) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (M,[1 2]) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (M,0,2) <1> double [3  2]: -0.707106781 -0.707106781 0.707106781 0.707106781 0.707106781 -0.707106781
+zscore (M,0,2) <2> double [3  1]: 1.5 4 6.5
+zscore (M,0,2) <3> double [3  1]: 0.707106781 1.41421356 3.53553391
+zscore (M,1,2) <1> double [3  2]: -1 -1 1 1 1 -1
+zscore (M,1,2) <2> double [3  1]: 1.5 4 6.5
+zscore (M,1,2) <3> double [3  1]: 0.5 1 2.5
+zscore (M,[],2) <1> double [3  2]: -0.707106781 -0.707106781 0.707106781 0.707106781 0.707106781 -0.707106781
+zscore (M,[],2) <2> double [3  1]: 1.5 4 6.5
+zscore (M,[],2) <3> double [3  1]: 0.707106781 1.41421356 3.53553391
+zscore (M,1,1) <1> double [3  2]: -0.980580676 -0.39223227 1.37281295 -1.33630621 1.06904497 0.267261242
+zscore (M,1,1) <2> double [1  2]: 4.33333333 3.66666667
+zscore (M,1,1) <3> double [1  2]: 3.39934634 1.24721913
+zscore (M,2,1) error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore (A3,0,3) <1> double [2  3  4]: -0.693252241 -0.338240713 -0.240192231 0.331133089 -0.740612897 0.979795897 1.42728403 1.01472214 1.20096115 1.1258525 1.37542395 -0.734846923 -0.693252241 -1.24021595 0.240192231 -0.198679854 -0.740612897 0.734846923 -0.040779544 0.563734521 -1.20096115 -1.25830574 0.105801842 -0.979795897
+zscore (A3,0,3) <2> double [2  3]: 9.5 2.75 4.5 6.75 6.5 5
+zscore (A3,0,3) <3> double [2  3]: 12.2610494 2.21735578 2.081666 3.77491722 4.72581563 4.0824829
+zscore (A3,1,3) <1> double [2  3  4]: -0.800498736 -0.390566733 -0.277350098 0.382359556 -0.85518611 1.13137085 1.64808563 1.1717002 1.38675049 1.30002249 1.58820278 -0.848528137 -0.800498736 -1.43207802 0.277350098 -0.229415734 -0.85518611 0.848528137 -0.047088161 0.650944555 -1.38675049 -1.45296632 0.122169444 -1.13137085
+zscore (A3,1,3) <2> double [2  3]: 9.5 2.75 4.5 6.75 6.5 5
+zscore (A3,1,3) <3> double [2  3]: 10.6183803 1.92028644 1.80277564 3.26917421 4.09267639 3.53553391
+zscore (M,0,0) error <>: mean: DIM must be a positive integer scalar or vector
+zscore (M,0,1.5) error <>: mean: DIM must be a positive integer scalar or vector
+zscore (sparse) <1> sparse double [2  3]: 0.707106781 -0.707106781 -0.707106781 0.707106781 -0.707106781 0.707106781
+zscore (sparse) <2> sparse double [1  3]: 0.5 1 4
+zscore (sparse) <3> sparse double [1  3]: 0.707106781 1.41421356 1.41421356
+zscore (1x1x4) <1> double [1  1  4]: 0 0 0 0
+zscore (1x1x4) <2> double [1  1]: 1
+zscore (1x1x4) <3> double [1  1]: 0
+zscore (1x1x4b) <1> double [1  1  4]: -0.948683298 0.316227766 -0.632455532 1.26491106
+zscore (1x1x4b) <2> double [1  1]: 4
+zscore (1x1x4b) <3> double [1  1]: 3.16227766
+zscore (0x3x2) <1> double [0  3  2]:
+zscore (0x3x2) <2> double [0  3  2]:
+zscore (0x3x2) <3> double [0  3  2]:
+bounds (none) error <Octave:invalid-fun-call>: Invalid call to bounds
+bounds ([]) <1> double [0  0]:
+bounds ([]) <2> double [0  0]:
+bounds (1x0) <1> double [1  0]:
+bounds (1x0) <2> double [1  0]:
+bounds (0x1) <1> double [0  1]:
+bounds (0x1) <2> double [0  1]:
+bounds (0x3) <1> double [0  3]:
+bounds (0x3) <2> double [0  3]:
+bounds (3x0) <1> double [1  0]:
+bounds (3x0) <2> double [1  0]:
+bounds (s[]) <1> single [0  0]:
+bounds (s[]) <2> single [0  0]:
+bounds (5) <1> double [1  1]: 5
+bounds (5) <2> double [1  1]: 5
+bounds (s5) <1> single [1  1]: 5
+bounds (s5) <2> single [1  1]: 5
+bounds (i5) <1> int8 [1  1]: 5
+bounds (i5) <2> int8 [1  1]: 5
+bounds (true) error <>: bounds: X must be a numeric array
+bounds (abc) error <>: bounds: X must be a numeric array
+bounds ({1}) error <>: bounds: X must be a numeric array
+bounds (struct) error <>: bounds: X must be a numeric array
+bounds (NaN) <1> double [1  1]: NaN
+bounds (NaN) <2> double [1  1]: NaN
+bounds (Inf) <1> double [1  1]: Inf
+bounds (Inf) <2> double [1  1]: Inf
+bounds (row) <1> double [1  1]: 1
+bounds (row) <2> double [1  1]: 9
+bounds (col) <1> double [1  1]: 1
+bounds (col) <2> double [1  1]: 9
+bounds (M) <1> double [1  2]: 1 2
+bounds (M) <2> double [1  2]: 9 5
+bounds (sM) <1> single [1  2]: 1 2
+bounds (sM) <2> single [1  2]: 9 5
+bounds (i8M) <1> int8 [1  2]: 1 2
+bounds (i8M) <2> int8 [1  2]: 9 5
+bounds (u8) <1> uint8 [1  1]: 1
+bounds (u8) <2> uint8 [1  1]: 255
+bounds (i8sat) <1> int8 [1  1]: -100
+bounds (i8sat) <2> int8 [1  1]: 101
+bounds (log) error <>: bounds: X must be a numeric array
+bounds (rowNaN) <1> double [1  1]: 1
+bounds (rowNaN) <2> double [1  1]: 4
+bounds (MNaN) <1> double [1  2]: 1 2
+bounds (MNaN) <2> double [1  2]: 9 5
+bounds (rowInf) <1> double [1  1]: 1
+bounds (rowInf) <2> double [1  1]: Inf
+bounds (cplx) <1> double [1  1]: 1 + i* 2
+bounds (cplx) <2> double [1  1]: 4 + i* -1
+bounds (A3) <1> double [1  3  4]: 1 4 3 5 7 2 0 5 3 4 2 1
+bounds (A3) <2> double [1  3  4]: 2 8 9 27 11 13 1 6 8 9 2 7
+bounds (sA3) <1> single [1  3  4]: 1 4 3 5 7 2 0 5 3 4 2 1
+bounds (sA3) <2> single [1  3  4]: 2 8 9 27 11 13 1 6 8 9 2 7
+bounds (A3,1) <1> double [1  3  4]: 1 4 3 5 7 2 0 5 3 4 2 1
+bounds (A3,1) <2> double [1  3  4]: 2 8 9 27 11 13 1 6 8 9 2 7
+bounds (A3,2) <1> double [2  1  4]: 1 2 7 2 1 0 2 1
+bounds (A3,2) <2> double [2  1  4]: 4 9 27 11 5 8 9 4
+bounds (A3,3) <1> double [2  3]: 1 0 2 2 3 1
+bounds (A3,3) <2> double [2  3]: 27 5 7 11 13 9
+bounds (A3,4) <1> double [2  3  4]: 1 2 4 8 3 9 27 5 7 11 13 2 1 0 5 6 3 8 9 4 2 2 7 1
+bounds (A3,4) <2> double [2  3  4]: 1 2 4 8 3 9 27 5 7 11 13 2 1 0 5 6 3 8 9 4 2 2 7 1
+bounds (const) <1> double [1  1]: 3
+bounds (const) <2> double [1  1]: 3
+bounds (M,2) <1> double [3  1]: 1 3 4
+bounds (M,2) <2> double [3  1]: 2 5 9
+bounds (M,3) <1> double [3  2]: 1 3 9 2 5 4
+bounds (M,3) <2> double [3  2]: 1 3 9 2 5 4
+bounds (M,0) error <>: min: invalid dimension DIM = 0
+bounds (M,1.5) <1> double [1  2]: 1 2
+bounds (M,1.5) <2> double [1  2]: 9 5
+bounds (M,-1) error <>: min: invalid dimension DIM = -1
+bounds (M,[]) <1> double [3  2]: 1 3 9 2 5 4
+bounds (M,[]) <2> double [3  2]: 1 3 9 2 5 4
+bounds (M,a) error <>: min: unrecognized optional argument 'a'
+bounds (M,[1 2]) <1> double [1  1]: 1
+bounds (M,[1 2]) <2> double [1  1]: 9
+bounds (M,0,2) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (M,1,2) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (M,[],2) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (M,1,1) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (M,2,1) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (A3,0,3) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (A3,1,3) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (M,0,0) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (M,0,1.5) error <Octave:invalid-fun-call>: Invalid call to min
+bounds (sparse) <1> sparse double [1  3]: 0 0 3
+bounds (sparse) <2> sparse double [1  3]: 1 2 5
+bounds (1x1x4) <1> double [1  1]: 1
+bounds (1x1x4) <2> double [1  1]: 1
+bounds (1x1x4b) <1> double [1  1]: 1
+bounds (1x1x4b) <2> double [1  1]: 8
+bounds (0x3x2) <1> double [0  3  2]:
+bounds (0x3x2) <2> double [0  3  2]:
+center all <1> double [2  3  4]: -4.83333333 -3.83333333 -1.83333333 2.16666667 -2.83333333 3.16666667 21.1666667 -0.833333333 1.16666667 5.16666667 7.16666667 -3.83333333 -4.83333333 -5.83333333 -0.833333333 0.166666667 -2.83333333 2.16666667 3.16666667 -1.83333333 -3.83333333 -3.83333333 1.16666667 -4.83333333
+center vd <1> double [2  3  4]: -5.125 -4.125 -1.625 2.375 -2.75 3.25 20.875 -1.125 1.375 5.375 7.25 -3.75 -5.125 -6.125 -0.625 0.375 -2.75 2.25 2.875 -2.125 -3.625 -3.625 1.25 -4.75
+center omit <1> double [2  3  4]: -0.5 0.5 NaN 0 -3 3 11 -11 0 NaN 5.5 -5.5 0.5 -0.5 -0.5 0.5 -2.5 2.5 2.5 -2.5 0 0 3 -3
+center 2omit <1> double [2  3  4]: -1 -4.33333333 NaN 1.66666667 1 2.66666667 11.3333333 1.5 -8.66666667 NaN -2.66666667 -1.5 -2 -4.66666667 2 1.33333333 0 3.33333333 3 1.66666667 -4 -0.333333333 1 -1.33333333
+center incl <1> double [2  3  4]: -0.5 0.5 NaN NaN -3 3 11 -11 NaN NaN 5.5 -5.5 0.5 -0.5 -0.5 0.5 -2.5 2.5 2.5 -2.5 0 0 3 -3
+center all omit <1> double [2  3  4]: -4.68181818 -3.68181818 NaN 2.31818182 -2.68181818 3.31818182 21.3181818 -0.681818182 1.31818182 NaN 7.31818182 -3.68181818 -4.68181818 -5.68181818 -0.681818182 0.318181818 -2.68181818 2.31818182 3.31818182 -1.68181818 -3.68181818 -3.68181818 1.31818182 -4.68181818
+center bad error <>: center: NANFLAG must be either 'omitnan' or 'includenan'
+center omit 2 <1> double [3  2]: -3.33333333 -1.33333333 4.66666667 -1.66666667 1.33333333 0.333333333
+center 4 error <Octave:invalid-fun-call>: Invalid call to center
+center i8 all <1> int8 [2  2]: -3 -1 -2 5
+center u8 omit <1> uint8 [2  2]: 0 1 0 4
+center []2 error <>: mean: DIM must be a positive integer scalar or vector
+center OMIT <1> double [2  3  4]: -0.5 0.5 NaN 0 -3 3 11 -11 0 NaN 5.5 -5.5 0.5 -0.5 -0.5 0.5 -2.5 2.5 2.5 -2.5 0 0 3 -3
+center i64 <1> int64 [1  3]: 3.00239975e+15 3.00239975e+15 -6.0047995e+15
+center {} error <Octave:invalid-fun-call>: Invalid call to mean
+center s dim <1> single [3  2]: -0.5 -1 2.5 0.5 1 -2.5
+m2 error <>: mean: VECDIM must contain non-repeating positive integers
+m3 error <>: mean: DIM must be a positive integer scalar or vector
+m5 <1> int8 [0  0]:
+m17 <1> double [2  2]: -1.5 0.5 -0.5 1.5
+m22 error <Octave:invalid-fun-call>: Invalid call to mean
+zscore all <1> double [2  3  4]: -0.849054158 -0.673387781 -0.322055026 0.380610485 -0.497721403 0.556276862 3.71827166 -0.146388648 0.204944107 0.907609617 1.25894237 -0.673387781 -0.849054158 -1.02472054 -0.146388648 0.02927773 -0.497721403 0.380610485 0.556276862 -0.322055026 -0.673387781 -0.673387781 0.204944107 -0.849054158
+zscore all <2> double [1  1]: 5.83333333
+zscore all <3> double [1  1]: 5.69260899
+zscore vd <1> double [2  3  4]: -0.614270986 -0.494413232 -0.566288894 0.827653 -0.705650329 0.833950389 2.5020306 -0.134839972 0.479167526 1.87310942 1.86035087 -0.962250449 -0.614270986 -0.734128739 -0.217803421 0.130682053 -0.705650329 0.577350269 0.344591041 -0.254697726 -1.26325984 -1.26325984 0.32075015 -1.21885057
+zscore vd <2> double [1  3]: 6.125 5.625 5.75
+zscore vd <3> double [1  3]: 8.3432233 2.86956007 3.89711432
+zscore omit error <>: zscore: normalization OPT must be empty, 0, or 1
+zscore 0 omit <1> double [2  3  4]: -0.707106781 0.707106781 NaN 0 -0.707106781 0.707106781 0.707106781 -0.707106781 0 NaN 0.707106781 -0.707106781 0.707106781 -0.707106781 -0.707106781 0.707106781 -0.707106781 0.707106781 0.707106781 -0.707106781 0 0 0.707106781 -0.707106781
+zscore 0 omit <2> double [1  3  4]: 1.5 8 6 16 7 7.5 0.5 5.5 5.5 6.5 2 4
+zscore 0 omit <3> double [1  3  4]: 0.707106781 0 4.24264069 15.5563492 0 7.77817459 0.707106781 0.707106781 3.53553391 3.53553391 0 4.24264069
+zscore 0 2 omit <1> double [2  3  4]: -0.707106781 -1.14458618 NaN 0.440225453 0.707106781 0.704360725 1.10426866 0.707106781 -0.844440743 NaN -0.259827921 -0.707106781 -1 -1.12089708 1 0.320256308 0 0.800640769 0.832050294 1.09108945 -1.10940039 -0.21821789 0.277350098 -0.872871561
+zscore 0 2 omit <2> double [2  1  4]: 2 6.33333333 15.6666667 3.5 3 4.66666667 6 2.33333333
+zscore 0 2 omit <3> double [2  1  4]: 1.41421356 3.7859389 10.2632029 2.12132034 2 4.163332 3.60555128 1.52752523
+zscore incl <1> double [2  3  4]: -0.707106781 0.707106781 NaN NaN -0.707106781 0.707106781 0.707106781 -0.707106781 NaN NaN 0.707106781 -0.707106781 0.707106781 -0.707106781 -0.707106781 0.707106781 -0.707106781 0.707106781 0.707106781 -0.707106781 0 0 0.707106781 -0.707106781
+zscore incl <2> double [1  3  4]: 1.5 NaN 6 16 NaN 7.5 0.5 5.5 5.5 6.5 2 4
+zscore incl <3> double [1  3  4]: 0.707106781 NaN 4.24264069 15.5563492 NaN 7.77817459 0.707106781 0.707106781 3.53553391 3.53553391 0 4.24264069
+zscore bad error <Octave:invalid-fun-call>: Invalid call to mean
+zscore 5 error <Octave:invalid-fun-call>: Invalid call to var
+zscore true opt error <Octave:invalid-fun-call>: Invalid call to var
+zscore dim3 <1> double [3  2]: 0 0 0 0 0 0
+zscore dim3 <2> double [3  2]: 1 3 9 2 5 4
+zscore dim3 <3> double [3  2]: 0 0 0 0 0 0
+zscore i32 all <1> double [3  2]: -1.06066017 -0.353553391 1.76776695 -0.707106781 0.353553391 0
+zscore i32 all <2> double [1  1]: 4
+zscore i32 all <3> double [1  1]: 2.82842713
+zscore a error <Octave:invalid-fun-call>: Invalid call to mean
+zscore [] 0 1 <1> double [0  0]:
+zscore [] 0 1 <2> double [0  0]:
+zscore [] 0 1 <3> double [0  0]:
+zscore const col <1> double [2  2]: 0 0 -0.707106781 0.707106781
+zscore const col <2> double [1  2]: 1 2.5
+zscore const col <3> double [1  2]: 0 0.707106781
+zscore b <1> double [1  3]: -0.816496581 -0.816496581 -0.816496581
+zscore b <2> double [1  1]: 0.1
+zscore b <3> double [1  1]: 0
+zscore i5 s <1> double [1  3]: 0 0 0
+zscore i5 s <2> double [1  1]: 1
+zscore i5 s <3> double [1  1]: 0
+m4 error <>: mean: VECDIM must contain non-repeating positive integers
+m12 error <Octave:invalid-fun-call>: Invalid call to mean
+m19 <1> double [2  2]: -1.161895 0.387298335 -0.387298335 1.161895
+bounds all <1> double [1  1]: 0
+bounds all <2> double [1  1]: 27
+bounds vd <1> double [1  3]: 0 2 1
+bounds vd <2> double [1  3]: 27 11 13
+bounds incl <1> double [1  3  4]: 1 NaN 3 5 NaN 2 0 5 3 4 2 1
+bounds incl <2> double [1  3  4]: 2 NaN 9 27 NaN 13 1 6 8 9 2 7
+bounds omit <1> double [1  3  4]: 1 8 3 5 7 2 0 5 3 4 2 1
+bounds omit <2> double [1  3  4]: 2 8 9 27 7 13 1 6 8 9 2 7
+bounds 2incl <1> double [2  1  4]: NaN 2 7 NaN 1 0 2 1
+bounds 2incl <2> double [2  1  4]: NaN 9 27 NaN 5 8 9 4
+bounds all incl <1> double [1  1]: NaN
+bounds all incl <2> double [1  1]: NaN
+bounds bad error <>: min: unrecognized optional argument 'foo'
+bounds 4 error <Octave:invalid-fun-call>: Invalid call to bounds
+bounds i8 all <1> int8 [1  1]: 1
+bounds i8 all <2> int8 [1  1]: 9
+bounds allnan <1> double [2  1]: NaN 1
+bounds allnan <2> double [2  1]: NaN 2
+bounds 1out <1> double [1  1]: 1
+m8 error <>: min: duplicate dimension in VECDIM = 1
+m18 error <>: min: unrecognized optional argument 'ALL'
+m20 <1> double [2  1]: 1 3
+m20 <2> double [2  1]: 2 4

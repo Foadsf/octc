@@ -1132,7 +1132,7 @@ struct Gen {
     std::error_code ec;
     for (auto &dir : prog.searchPath)
       if (fs::is_directory(fs::path(dir) / ("+" + seg), ec)) return true;
-    return false;
+    return seg == "containers" && !prog.scilab;  // containers.Map is in the embedded library
   }
 
   // Look for name.m on the search path; parse and register it.
@@ -1175,12 +1175,13 @@ struct Gen {
   // Library sources embedded in octc (stdlib/*.m): used when nothing on the search path defines `name`.
   bool loadFromStdlib(const std::string &name) {
     std::string src;
-    if (name.find('.') != std::string::npos || !(prog.scilab ? scilabStdlibSource(name, src) : stdlibSource(name, src))) return false;
+    if (!(prog.scilab ? scilabStdlibSource(name, src) : stdlibSource(name, src))) return false;
     std::string path = "<octc stdlib>/" + name + (prog.scilab ? ".sci" : ".m");
     for (auto &f : prog.files)
       if (f.path == path) return false;
     int id = (int)prog.files.size();
     SourceFile sf = prog.scilab ? parseScilabFile(path, src, id, nullptr) : parseFile(path, src, id);
+    if (size_t dot = name.rfind('.'); dot != std::string::npos) sf.pkg = name.substr(0, dot);
     prog.files.push_back(std::move(sf));
     registerFile(id);
     SourceFile &nf = prog.files[id];
@@ -1962,6 +1963,17 @@ std::string FnGen::genIndexValue(const ExprP &e) {
       if (handled) return t;
     }
     std::string fn = resolveFn(name, e->line, e->col);
+    if (fn == "oc_bi_typeinfo" && e->args.size() == 1) {  // a literal [], '' or "" has a type of its own
+      const ExprP &a = e->args[0];
+      const char *null = a->k == EK::Matrix && a->rows.empty() ? "null_matrix"
+                         : a->k == EK::Str && a->str.empty()   ? (a->dq ? "null_string" : "null_sq_string")
+                                                               : nullptr;
+      if (null) {
+        std::string t = tmp();
+        sc(t + " = oc_str(\"" + null + "\");");
+        return t;
+      }
+    }
     return callFn(fn, name, e->args, e->line, e->col);
   }
   std::string b = gx(base);
@@ -2140,7 +2152,7 @@ std::string FnGen::gx(const ExprP &e) {
         std::string rv = tmp();
         if (!anyCs && !cell && row.size() == 1) {
           std::string v = gx(row[0]);
-          sc(rv + " = " + v + "; " + v + " = NULL;");
+          sc(rv + " = " + (sci || row[0]->k == EK::Num ? v : "oc_plain_matrix(" + v + ")") + "; " + v + " = NULL;");
         } else if (!anyCs) {
           std::vector<std::string> ts;
           for (auto &x : row) ts.push_back(gx(x));
@@ -2425,7 +2437,7 @@ void FnGen::genAssign(const StmtP &s) {
     bool blank = (rhs->k == EK::Matrix && rhs->rows.empty()) || (rhs->k == EK::Str && rhs->str.empty());
     if (!sci && blank && lhs->k == EK::Index && lhs->brk == '(') {
       t = tmp();
-      sc(t + " = oc_null(" + (rhs->k == EK::Str ? "OC_CHAR" : "OC_DOUBLE") + ");");
+      sc(t + " = oc_null(" + (rhs->k == EK::Str ? "OC_CHAR" : "OC_DOUBLE") + ");" + (rhs->k == EK::Str && rhs->dq ? " " + t + "->dq = 1;" : ""));
     } else
       t = gx(rhs);
     dropTemps({t});

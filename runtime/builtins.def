@@ -13,6 +13,7 @@ OC_BUILTIN(puts)
 OC_BUILTIN(fputs)
 OC_BUILTIN(fdisp)
 OC_BUILTIN(fflush)
+OC_BUILTIN(typeinfo)
 OC_BUILTIN(error)
 OC_BUILTIN(warning)
 OC_BUILTIN(lasterr)
@@ -372,6 +373,8 @@ OC_BUILTIN(cellstr)
 OC_BUILTIN(typecast)
 OC_BUILTIN(num2hex)
 OC_BUILTIN(hex2num)
+OC_BUILTIN(do_string_escapes)
+OC_BUILTIN(undo_string_escapes)
 
 /* ===== octrt_lib.c : time, system ===== */
 OC_BUILTIN(tic)
@@ -442,6 +445,10 @@ OC_BUILTIN(ismethod)
 OC_BUILTIN(isprop)
 OC_BUILTIN(methods)
 OC_BUILTIN(properties)
+OC_BUILTIN(__map_init__)
+OC_BUILTIN(__map_find__)
+OC_BUILTIN(__map_set__)
+OC_BUILTIN(__map_remove__)
 
 /* ===== octrt_gui.c : Handle Graphics (native GUI) ===== */
 #include "gui/gui_builtins.def"

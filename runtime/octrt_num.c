@@ -2429,7 +2429,7 @@ OCS(speye) {
 OCS(full) {
   OC_BI_PROLOGUE;
   oc_nargchk("full", nin, 1, 1);
-  out[0] = in[0]->sp ? oc_sp_full(in[0]) : oc_ref(in[0]);
+  out[0] = in[0]->sp ? oc_sp_full(in[0]) : oc_plain_matrix(oc_ref(in[0]));
 }
 
 OCS(issparse) {
@@ -3080,13 +3080,6 @@ static int nm_h_reshape(int nin, OV **in, int nout, OV **out) {
   return 1;
 }
 
-static int nm_h_disp(int nin, OV **in, int nout, OV **out) {
-  (void)out;
-  if (nin != 1 || nout > 0 || !in[0]->sp) return 0;
-  oc_sp_print(in[0], NULL, 1);
-  return 1;
-}
-
 static int nm_h_numel(int nin, OV **in, int nout, OV **out) {
   (void)nout;
   if (nin != 1) return 0;
@@ -3107,7 +3100,7 @@ static const struct {
     {"mldivide", nm_h_mldivide}, {"power", nm_h_power}, {"mpower", nm_h_mpower}, {"and", nm_h_and}, {"or", nm_h_or},
     {"eq", nm_h_eq}, {"ne", nm_h_ne}, {"lt", nm_h_lt}, {"le", nm_h_le}, {"gt", nm_h_gt}, {"ge", nm_h_ge},
     {"isequal", nm_h_isequal}, {"diag", nm_h_diag}, {"triu", nm_h_triu}, {"tril", nm_h_tril}, {"trace", nm_h_trace},
-    {"norm", nm_h_norm}, {"reshape", nm_h_reshape}, {"numel", nm_h_numel}, {"disp", nm_h_disp}, {NULL, NULL}};
+    {"norm", nm_h_norm}, {"reshape", nm_h_reshape}, {"numel", nm_h_numel}, {NULL, NULL}};
 
 /* builtins that only look at the class or the size are safe on a sparse operand */
 static const char *const nm_sp_passthrough[] = {
