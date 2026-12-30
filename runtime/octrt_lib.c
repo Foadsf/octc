@@ -2085,7 +2085,7 @@ OCB(numel) {
     double p = 1;
     int k;
     for (k = 1; k < nin; k++) {
-      if (in[k]->magic) p *= lb_dimof(in[0], k);
+      if (in[k]->magic == 1) p *= lb_dimof(in[0], k);
       else if (in[k]->cls == OC_CHAR && oc_str_eq(in[k], ":")) p *= (nin == 2 ? (double)oc_numel(in[0]) : lb_dimof(in[0], k));
       else p *= (double)oc_numel(in[k]);
     }

@@ -1963,7 +1963,7 @@ void oc_disp(OV *v) {
     oc_obj_disp(v);
     return;
   case OC_FUNC:
-    printf("%s\n", v->f->text ? v->f->text : v->f->name);
+    printf("%s%s\n", v->f->text ? "" : "@", v->f->text ? v->f->text : v->f->name);
     return;
   default:
     break;
@@ -1977,7 +1977,6 @@ void oc_disp(OV *v) {
   }
   if (v->magic == 3) printf("Diagonal Matrix\n\n");
   cr_print_numeric_rows(v, 0, 0);
-  if (v->magic == 3) putchar('\n');
 }
 
 /* ================================================================== */
@@ -2453,13 +2452,41 @@ static int cr_get_fid(OV *v) {
   return (int)oc_to_double(v, "fprintf");
 }
 
-OCB(disp) {
-  OC_BI_PROLOGUE;
-  oc_nargchk("disp", nin, 1, 2);
-  if (nout > 0) {
-    oc_error("disp: output capture is not supported by octc; use sprintf");
+/* STR = disp (X): the text disp prints. Scalars and plain strings are formatted directly, everything else is captured. */
+static OV *cr_disp_text(OV *v) {
+  OV *r;
+  if (v->cls == OC_CHAR && v->r == 1 && v->c > 0 && oc_ndims(v) == 2) {
+    r = oc_alloc(OC_CHAR, 1, v->c + 1);
+    memcpy(r->re, v->re, sizeof(double) * (size_t)v->c);
+    r->re[v->c] = '\n';
+  } else if (v->cls <= OC_UINT64 && v->cls != OC_CHAR && !v->sp && oc_numel(v) == 1) {
+    char buf[164];
+    cr_scalar_str(buf, 160, v);
+    strcat(buf, "\n");
+    r = oc_str(buf);
+  } else {
+    int tok = oc_capture_begin();
+    oc_try t;
+    oc_try_push(&t);
+    if (setjmp(t.jb) == 0) {
+      oc_disp(v);
+      oc_try_pop();
+    } else {
+      oc_try_caught(&t);
+      oc_capture_abort(tok);
+      oc_rethrow_last();
+    }
+    r = oc_capture_end(tok);
   }
-  oc_disp(in[0]);
+  r->dq = v->cls == OC_CHAR && v->dq;
+  return r;
+}
+OCS(disp) {
+  OC_BI_PROLOGUE;
+  if (nin != 1)
+    oc_error_id("Octave:invalid-fun-call", "Invalid call to disp.  Correct usage is:\n\n -- disp (X)\n -- STR = disp (X)");
+  if (nout > 0) out[0] = cr_disp_text(in[0]);
+  else oc_disp(in[0]);
 }
 OCB(display) {
   OC_BI_PROLOGUE;
@@ -2660,6 +2687,50 @@ OCB(error) {
   }
   free(id);
   cr_raise();
+}
+/* The names Octave's typeinfo () lists, in its order. */
+static const char *const cr_typeinfo_names[] = {
+  "<unknown type>", "cell", "scalar", "complex scalar", "matrix", "diagonal matrix", "complex matrix",
+  "complex diagonal matrix", "range", "double_range", "bool", "bool matrix", "string", "sq_string", "int8 scalar",
+  "int16 scalar", "int32 scalar", "int64 scalar", "uint8 scalar", "uint16 scalar", "uint32 scalar", "uint64 scalar",
+  "int8 matrix", "int16 matrix", "int32 matrix", "int64 matrix", "uint8 matrix", "uint16 matrix", "uint32 matrix",
+  "uint64 matrix", "sparse bool matrix", "sparse matrix", "sparse complex matrix", "struct", "scalar struct", "class",
+  "cs-list", "magic-colon", "built-in function", "user-defined function", "dynamically-linked function",
+  "function handle", "float scalar", "float complex scalar", "float matrix", "float diagonal matrix",
+  "float complex matrix", "float complex diagonal matrix", "permutation matrix", "magic_int", "magic_uint",
+  "null_matrix", "null_string", "null_sq_string", "lazy_index", "onCleanup", "octave_java", "trivial range", "object"};
+/* The name of Octave's type for a value. Where octc keeps no trace of how a matrix was made (permutation matrices), the
+ * answer is that of the plain matrix; the compiler answers for a literal [], '' or "" itself. */
+OCS(typeinfo) {
+  const OV *v;
+  char buf[64];
+  int one;
+  OC_BI_PROLOGUE;
+  if (nin > 1)
+    oc_error_id("Octave:invalid-fun-call",
+                "Invalid call to typeinfo.  Correct usage is:\n\n -- TYPESTR = typeinfo (EXPR)\n -- CSTR = typeinfo ()");
+  if (nin == 0) {
+    int i, n = (int)(sizeof cr_typeinfo_names / sizeof cr_typeinfo_names[0]);
+    out[0] = oc_cell_new(n, 1);
+    for (i = 0; i < n; i++) oc_set(&out[0]->cell[i], oc_str(cr_typeinfo_names[i]));
+    return;
+  }
+  v = in[0];
+  one = oc_numel(v) == 1 && oc_ndims(v) == 2;
+  buf[0] = 0;
+  if (v->sp) {
+    strcpy(buf, v->cls == OC_LOGICAL ? "sparse bool matrix" : "sparse matrix");
+  } else if (v->cls == OC_DOUBLE || v->cls == OC_SINGLE) {
+    if (v->cls == OC_DOUBLE && !v->im && (v->magic == 2 || v->magic == OC_RANGE_MAGIC)) strcpy(buf, "double_range");
+    else snprintf(buf, sizeof buf, "%s%s%s", v->cls == OC_SINGLE ? "float " : "", v->im ? "complex " : "",
+                  one ? "scalar" : v->magic == 3 ? "diagonal matrix" : "matrix");
+  } else if (v->cls == OC_LOGICAL) strcpy(buf, one ? "bool" : "bool matrix");
+  else if (v->cls == OC_CHAR) strcpy(buf, v->dq ? "string" : "sq_string");
+  else if (oc_isint_cls(v->cls)) snprintf(buf, sizeof buf, "%s %s", oc_class_name(v->cls), one ? "scalar" : "matrix");
+  else if (v->cls == OC_STRUCT) strcpy(buf, one ? "scalar struct" : "struct");
+  else if (v->cls == OC_FUNC) strcpy(buf, v->f && v->f->fn == cr_oncleanup_fn ? "onCleanup" : "function handle");
+  else strcpy(buf, v->cls == OC_CELL ? "cell" : "object");
+  out[0] = oc_str(buf);
 }
 OCB(rethrow) {
   OC_BI_PROLOGUE;

@@ -180,7 +180,7 @@ struct OV {
   uint8_t cls;   /* oc_class */
   uint8_t cplx;  /* 1 if im != NULL (complex numeric) */
   uint8_t dq;    /* char array came from a double-quoted literal */
-  uint8_t magic; /* 1 = magic colon ':' in an index list, 2 = range with fractions, 3 = diagonal matrix (both for display), 4 = see oc_range_ix */
+  uint8_t magic; /* 1 = magic colon ':' in an index list, 2 = range with fractions, 3 = diagonal matrix (both for display), 4 = see oc_range_ix, OC_RANGE_MAGIC */
   oc_idx r, c;   /* dimensions (2-D) */
   oc_idx cap;    /* allocated element capacity of re/im/cell */
   double *re;    /* numeric/char/logical data, column-major */
@@ -232,6 +232,7 @@ OV *oc_complex(double re, double im);
 OV *oc_logical(int b);
 OV *oc_typed_scalar(oc_class cls, double x);          /* saturates for int classes */
 #define OC_NULL_MAGIC 5
+#define OC_RANGE_MAGIC 6                              /* a range of whole numbers, for typeinfo */
 OV *oc_null(int cls);                                 /* the literal [] or '' assigned to x(...): deletes */
 OV *oc_empty(void);                                   /* 0x0 double */
 OV *oc_str(const char *s);                            /* 1xN char (0x0 for "") */
@@ -375,6 +376,7 @@ void oc_index_args(const OV *x, int n, OV **idx);      /* store such ranges in f
 oc_idx oc_range_count(double base, double inc, double limit);
 OV *oc_horzcat(int n, OV **v);
 OV *oc_vertcat(int n, OV **v);
+OV *oc_plain_matrix(OV *v);                            /* [v]: no longer a range or diagonal matrix; consumes v */
 void oc_append(OV **slot, int n, OV **v, int vert);     /* *slot = [v[0], ...], v[0] being *slot; takes the refs in v */
 const char *oc_op_name(int op);
 

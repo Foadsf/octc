@@ -1,0 +1,173 @@
+1: scalar
+2: matrix
+3: double_range
+4: float scalar
+5: float matrix
+6: complex scalar
+7: complex matrix
+8: float complex scalar
+9: float complex matrix
+10: bool
+11: bool matrix
+12: string
+13: sq_string
+14: string
+15: cell
+16: scalar struct
+17: struct
+18: function handle
+19: function handle
+20: int8 scalar
+21: int8 matrix
+22: uint8 scalar
+23: uint8 matrix
+24: int16 scalar
+25: int16 matrix
+26: uint16 scalar
+27: uint16 matrix
+28: int32 scalar
+29: int32 matrix
+30: uint32 scalar
+31: uint32 matrix
+32: int64 scalar
+33: int64 matrix
+34: uint64 scalar
+35: uint64 matrix
+36: cell
+37: matrix
+38: sparse matrix
+39: sparse bool matrix
+40: sparse matrix
+41: struct
+42: diagonal matrix
+43: matrix
+44: int8 matrix
+45: float matrix
+46: bool matrix
+47: double_range
+48: matrix
+49: matrix
+50: scalar
+51: diagonal matrix
+52: sparse matrix
+53: matrix
+54: matrix
+55: matrix
+56: matrix
+57: cell
+58: matrix
+59: scalar
+60: scalar
+61: scalar
+62: scalar
+63: complex scalar
+64: complex matrix
+65: cell
+double_range
+matrix
+matrix
+double_range
+diagonal matrix
+matrix
+matrix
+matrix
+matrix
+matrix
+scalar
+function handle
+null_matrix
+matrix
+null_sq_string
+null_string
+matrix
+float matrix
+scalar
+int8 matrix
+matrix
+matrix
+matrix
+matrix
+matrix
+   59    1
+cell
+<unknown type>
+cell
+scalar
+complex scalar
+matrix
+diagonal matrix
+complex matrix
+complex diagonal matrix
+range
+double_range
+bool
+bool matrix
+string
+sq_string
+int8 scalar
+int16 scalar
+int32 scalar
+int64 scalar
+uint8 scalar
+uint16 scalar
+uint32 scalar
+uint64 scalar
+int8 matrix
+int16 matrix
+int32 matrix
+int64 matrix
+uint8 matrix
+uint16 matrix
+uint32 matrix
+uint64 matrix
+sparse bool matrix
+sparse matrix
+sparse complex matrix
+struct
+scalar struct
+class
+cs-list
+magic-colon
+built-in function
+user-defined function
+dynamically-linked function
+function handle
+float scalar
+float complex scalar
+float matrix
+float diagonal matrix
+float complex matrix
+float complex diagonal matrix
+permutation matrix
+magic_int
+magic_uint
+null_matrix
+null_string
+null_sq_string
+lazy_index
+onCleanup
+octave_java
+trivial range
+object
+ti 2 error <Octave:invalid-fun-call>: Invalid call to typeinfo
+0
+matrix
+matrix
+matrix
+matrix
+matrix
+matrix
+matrix
+matrix
+matrix
+matrix
+double_range
+float matrix
+double_range
+double_range
+double_range
+matrix
+matrix
+double_range
+matrix
+matrix

@@ -1,0 +1,46 @@
+dse1 <1> char, double-quoted 0 [1  16]: 97 10 98 9 99 92 100 34 101 39 102 7 8 12 13 11 |a
+b	c\d"e'f
+|
+dse oct <1> char, double-quoted 0 [1  8]: 65 48 120 7 122 83 52 0 |A0xzS4<nul>|
+dse hex <1> char, double-quoted 0 [1  7]: 65 74 52 4 0 103 103 |AJ4<nul>gg|
+dse unk <1> char, double-quoted 0 [1  5]: 97 113 98 122 99 |aqbzc|
+dse trail <1> char, double-quoted 0 [1  4]: 97 98 99 92 |abc\|
+dse empty <1> char, double-quoted 0 [0  0]:  ||
+dse dq empty <1> char, double-quoted 0 [0  0]:  ||
+dse num error <>: do_string_escapes: STRING argument must be of type string
+dse cell error <>: do_string_escapes: STRING argument must be of type string
+dse mat <1> char, double-quoted 0 [1  2]: 97 10 |a
+|
+dse none error <Octave:invalid-fun-call>: Invalid call to do_string_escapes
+dse 2 error <Octave:invalid-fun-call>: Invalid call to do_string_escapes
+dse dq <1> char, double-quoted 0 [1  3]: 97 10 98 |a
+b|
+dse nl <1> char, double-quoted 0 [1  3]: 97 10 98 |a
+b|
+dse 400 <1> char, double-quoted 0 [1  3]: 0 255 56
+dse xx <1> char, double-quoted 0 [1  1]: 0 |<nul>|
+dse X <1> char, double-quoted 0 [1  3]: 88 52 49 |X41|
+dse 1x0 <1> char, double-quoted 0 [0  0]:  ||
+dse 0x3 <1> char, double-quoted 0 [0  0]:  ||
+dse u <1> char, double-quoted 0 [1  3]: 195 169 10
+dse col <1> char, double-quoted 0 [1  1]: 97 |a|
+dse x7 <1> char, double-quoted 0 [1  1]: 7 ||
+dse ? <1> char, double-quoted 0 [1  2]: 97 63 |a?|
+dse nul <1> char, double-quoted 0 [1  4]: 97 0 98 10 |a<nul>b
+|
+dse e <1> char, double-quoted 0 [1  1]: 101 |e|
+dse o8 <1> char, double-quoted 0 [1  2]: 1 56 |8|
+use1 <1> char, double-quoted 0 [1  27]: 97 92 110 98 92 116 99 92 92 100 92 34 101 39 102 92 97 92 98 92 102 92 114 92 118 92 48 |a\nb\tc\\d\"e'f\a\b\f\r\v\0|
+use empty <1> char, double-quoted 0 [0  0]:  ||
+use emptysq <1> char, double-quoted 0 [0  0]:  ||
+use num error <>: undo_string_escapes: STRING argument must be a string
+use mat <1> char, double-quoted 0 [1  3]: 97 92 110 |a\n|
+use ctl <1> char, double-quoted 0 [1  6]: 1 2 27 127 200 255
+use none error <Octave:invalid-fun-call>: Invalid call to undo_string_escapes
+use cell error <>: undo_string_escapes: STRING argument must be a string
+use sq <1> char, double-quoted 0 [1  4]: 97 92 92 110 |a\\n|
+use 1x0 <1> char, double-quoted 0 [0  0]:  ||
+use 0x3 <1> char, double-quoted 0 [0  0]:  ||
+use 2 error <Octave:invalid-fun-call>: Invalid call to undo_string_escapes
+use col <1> char, double-quoted 0 [1  1]: 97 |a|
+use true error <>: undo_string_escapes: STRING argument must be a string

@@ -1,0 +1,97 @@
+x =
+
+         0    0.5000    1.0000    1.5000    2.0000
+
+x =
+
+        0   0.5000   1.0000   1.5000   2.0000
+
+y =
+{
+  [1,1] =
+
+           0    0.5000    1.0000    1.5000    2.0000
+
+  [1,2] =
+
+          0   0.5000   1.0000   1.5000   2.0000
+
+}
+
+x =
+
+Diagonal Matrix
+
+   1   0
+   0   1
+
+x =
+
+   1   0
+   0   1
+
+Diagonal Matrix
+
+   1   0
+   0   1
+end
+Diagonal Matrix
+
+   1   0
+   0   1
+end
+@sin
+x = @sin
+   0   0
+   0   0
+   1   1
+   0   0
+   2   2
+blanks: N must be a non-negative integer
+[   ]
+s =
+
+  scalar structure containing the fields:
+
+    map =
+
+      1x1 containers.Map object with properties:
+
+               KeyType: 'char'
+             ValueType: 'double'
+                 Count: 1
+                   map: [1x1 struct]
+          numeric_keys: 0
+
+
+c =
+{
+  [1,1] =
+
+    1x1 containers.Map object with properties:
+
+             KeyType: 'char'
+           ValueType: 'double'
+               Count: 1
+                 map: [1x1 struct]
+        numeric_keys: 0
+
+}
+
+q =
+
+  containers.Map object with properties:
+
+    Count     : 1
+    KeyType   : char
+    ValueType : double
+
+
+[a1b][   1   2
+   3   4
+]
+3 2 1
+oops
+0
+<   1.5000   2.0000
+>

@@ -636,6 +636,7 @@ OV *oc_range(OV *basev, OV *incv, OV *limitv) {
     if (r->re[k] != floor(r->re[k])) nonint = 1;
   }
   if (nonint && n > 1) r->magic = 2;
+  else if (n > 1 && cls == OC_DOUBLE) r->magic = OC_RANGE_MAGIC;
   return r;
 }
 
@@ -682,6 +683,13 @@ void oc_index_args(const OV *x, int n, OV **idx) {
 /* ------------------------------------------------------------------ */
 /* Concatenation                                                       */
 /* ------------------------------------------------------------------ */
+/* [x]: a range or diagonal matrix in brackets becomes a plain matrix (consumes v) */
+OV *oc_plain_matrix(OV *v) {
+  if (v->magic != 2 && v->magic != 3 && v->magic != OC_RANGE_MAGIC) return v;
+  oc_unique(&v);
+  v->magic = 0;
+  return v;
+}
 static int op_concat_class(int n, OV **v, int *cplx) {
   int i, cls = -1, any_char = 0, any_single = 0, any_double = 0, all_logical = 1, any_int = -1, any = 0;
   int any_cell = 0, any_struct = 0, any_func = 0;

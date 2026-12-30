@@ -1069,67 +1069,80 @@ OCB(mfilename) {
 /* ------------------------------------------------------------------ evalc output capture
  * evalc compiles its literal code inline; at run time the process-level stdout and
  * stderr descriptors are pointed at a temporary file while that code runs, so every
- * kind of output (printf, disp, display, warnings) is captured exactly as printed. */
+ * kind of output (printf, disp, display, warnings) is captured exactly as printed.
+ * The file of each nesting level stays open for the next capture, as creating one takes a
+ * thousand times longer than writing to it; it is deleted when the program ends, however it ends. */
 #ifdef _WIN32
 #define sy_dup _dup
 #define sy_dup2 _dup2
 #define sy_close _close
 #define sy_fileno _fileno
+#define sy_truncate(fd) _chsize(fd, 0)
 #else
 #define sy_dup dup
 #define sy_dup2 dup2
 #define sy_close close
 #define sy_fileno fileno
+#define sy_truncate(fd) ftruncate(fd, 0)
 #endif
 
 typedef struct {
   int fd1, fd2;
-  FILE *tf;
-  char path[2300];
+  FILE *tf; /* open and unused: ready for the next capture of this level */
 } sy_capture;
 static sy_capture sy_caps[32];
 static int sy_ncap;
 
 int oc_capture_begin(void) {
   sy_capture *c;
-  char dir[2048];
+  char dir[2048], path[2300] = "";
   if (sy_ncap >= 32) oc_error("evalc: nested too deeply");
   c = &sy_caps[sy_ncap];
   fflush(stdout);
   fflush(stderr);
-  sy_tempdir(dir, sizeof dir);
-  /* S6: create the capture file atomically (mkstemp) instead of a
-   * predictable name + fopen, which another process could pre-create
-   * (same TOCTOU class as the mkstemp issue in io_file.c). */
+  if (c->tf) {
+    rewind(c->tf);
+    if (sy_truncate(sy_fileno(c->tf)) != 0) {
+      fclose(c->tf);
+      c->tf = NULL;
+    }
+  }
+  if (!c->tf) {
+    sy_tempdir(dir, sizeof dir);
+    /* S6: create the capture file atomically (mkstemp) instead of a
+     * predictable name + fopen, which another process could pre-create
+     * (same TOCTOU class as the mkstemp issue in io_file.c). */
 #ifdef _WIN32
-  {
-    /* Windows has no mkstemp: a per-process sequence number keeps
-     * nested evalc captures in distinct files (dropping it made every
-     * nesting level open the same literal "...-XXXXXX" path), and
-     * _O_CREAT|_O_EXCL keeps creation atomic against pre-created files. */
-    static unsigned seq;
-    int fd = -1, tries;
-    c->tf = NULL;
-    for (tries = 0; tries < 100 && fd < 0; tries++) {
-      snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-%u.tmp", dir, SY_SEP,
-               (int)_getpid(), (unsigned)time(NULL), ++seq);
-      fd = _open(c->path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+    {
+      /* Windows has no mkstemp: a per-process sequence number keeps
+       * nested evalc captures in distinct files (dropping it made every
+       * nesting level open the same literal "...-XXXXXX" path), and
+       * _O_CREAT|_O_EXCL keeps creation atomic against pre-created files. */
+      static unsigned seq;
+      int fd = -1, tries;
+      c->tf = NULL;
+      for (tries = 0; tries < 100 && fd < 0; tries++) {
+        snprintf(path, sizeof path, "%s%coctc-evalc-%d-%u-%u.tmp", dir, SY_SEP,
+                 (int)_getpid(), (unsigned)time(NULL), ++seq);
+        fd = _open(path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY, _S_IREAD | _S_IWRITE);
+      }
+      if (fd >= 0) {
+        c->tf = _fdopen(fd, "w+b");
+        if (!c->tf) _close(fd);
+      }
     }
-    if (fd >= 0) {
-      c->tf = _fdopen(fd, "w+b");
-      if (!c->tf) _close(fd);
-    }
-  }
 #else
-  snprintf(c->path, sizeof c->path, "%s%coctc-evalc-%d-%u-XXXXXX", dir, SY_SEP,
-           (int)getpid(), (unsigned)time(NULL));
-  {
-    int fd = mkstemp(c->path);
-    c->tf = fd >= 0 ? fdopen(fd, "w+b") : NULL;
-    if (fd >= 0 && !c->tf) close(fd);
-  }
+    snprintf(path, sizeof path, "%s%coctc-evalc-%d-%u-XXXXXX", dir, SY_SEP,
+             (int)getpid(), (unsigned)time(NULL));
+    {
+      int fd = mkstemp(path);
+      if (fd >= 0) unlink(path); /* the open file lives on */
+      c->tf = fd >= 0 ? fdopen(fd, "w+b") : NULL;
+      if (fd >= 0 && !c->tf) close(fd);
+    }
 #endif
-  if (!c->tf) oc_error("evalc: cannot create temporary file '%s'", c->path);
+  }
+  if (!c->tf) oc_error("evalc: cannot create temporary file '%s'", path);
   c->fd1 = sy_dup(1);
   c->fd2 = sy_dup(2);
   sy_dup2(sy_fileno(c->tf), 1);
@@ -1169,8 +1182,6 @@ OV *oc_capture_end(int tok) {
   fseek(c->tf, 0, SEEK_SET);
   buf = (char *)malloc((size_t)n + 1);
   got = buf ? fread(buf, 1, (size_t)n, c->tf) : 0;
-  fclose(c->tf);
-  remove(c->path);
   if (!buf) return oc_str("");
   /* text-mode streams write CRLF on Windows; Octave strings use LF */
   for (i = j = 0; i < got; i++)
@@ -1181,12 +1192,8 @@ OV *oc_capture_end(int tok) {
 }
 
 void oc_capture_abort(int tok) {
-  sy_capture *c;
   if (tok < 0 || tok >= sy_ncap) return;
-  c = &sy_caps[tok];
   sy_capture_restore(tok);
-  fclose(c->tf);
-  remove(c->path);
 }
 
 /* ------------------------------------------------------------------ dlmread / csvread */
