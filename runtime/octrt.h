@@ -32,6 +32,9 @@
 #if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS 1
 #endif
+#if defined(__MINGW32__) && defined(__x86_64__) && !defined(__USE_MINGW_SETJMP_NON_SEH)
+#define __USE_MINGW_SETJMP_NON_SEH 1 /* a plain longjmp: unwinding frame by frame crashed programs built by MinGW GCC */
+#endif
 
 #include <stddef.h>
 #include <stdint.h>
