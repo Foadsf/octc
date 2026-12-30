@@ -285,7 +285,7 @@ oc_idx oc_to_index(const OV *v, const char *ctx);        /* positive integer */
 int oc_to_int(const OV *v, const char *ctx);
 char *oc_to_cstr(const OV *v);                           /* malloc'd; char rows concatenated row-major; numbers -> chars */
 char *oc_row_cstr(const OV *v, oc_idx row);              /* malloc'd one row of a char matrix */
-/* NA, a NaN with a payload of its own, which arithmetic keeps */
+/* NA, a NaN with a payload of its own, which arithmetic keeps (but not on RISC-V, whose results are always the plain NaN) */
 static inline double oc_na(void) {
   uint64_t b = 0x7FF840F440000000ULL;
   double d;

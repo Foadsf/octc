@@ -571,7 +571,7 @@ double oc_saturate(int cls, double x) {
     if (x > hi) return hi;
     return x;
   }
-  if (cls == OC_SINGLE) return (double)(float)x;
+  if (cls == OC_SINGLE) return x != x ? x : (double)(float)x;
   if (cls == OC_LOGICAL) return x != 0 ? 1.0 : 0.0;
   return x;
 }
