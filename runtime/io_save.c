@@ -25,7 +25,7 @@ static void io_ob_printf(io_buf *o, const char *fmt, ...) {
 }
 
 static void io_put_num(io_buf *o, double x) {
-  if (isnan(x)) io_buf_put(o, "NaN", 3);
+  if (isnan(x)) io_buf_put(o, oc_nan_name(x), oc_isna(x) ? 2 : 3);
   else if (isinf(x)) io_buf_put(o, x < 0 ? "-Inf" : "Inf", x < 0 ? 4 : 3);
   else io_ob_printf(o, "%.17g", x);
 }
@@ -208,6 +208,7 @@ typedef struct {
   const char *s;
   size_t n, p;
   const char *err;
+  int depth;
 } io_tr;
 
 static void io_tr_skipws(io_tr *t) {
@@ -252,6 +253,33 @@ static int io_tr_header(io_tr *t, const char *key, char *val, size_t cap) {
     }
   }
 }
+/* A count from a header. Everything counted takes at least one byte of what is left of the file. */
+static int io_tr_count(const io_tr *t, const char *val, oc_idx *n) {
+  long long v = strtoll(val, NULL, 10);
+  if (v < 0 || (unsigned long long)v > t->n - t->p) return 0;
+  *n = (oc_idx)v;
+  return 1;
+}
+static int io_tr_fits(const io_tr *t, const oc_idx *dims, int nd) {
+  oc_idx n = 1;
+  int k;
+  for (k = 0; k < nd; k++)
+    if (dims[k] == 0) return 1;
+  for (k = 0; k < nd; k++) {
+    if (dims[k] < 0 || (uint64_t)dims[k] > (t->n - t->p) / (uint64_t)n) return 0;
+    n *= dims[k];
+  }
+  return 1;
+}
+/* "# rows: " and "# columns: " */
+static int io_tr_rc(io_tr *t, oc_idx *dims) {
+  char val[256];
+  if (!io_tr_header(t, "rows", val, sizeof val)) return 0;
+  dims[0] = (oc_idx)strtoll(val, NULL, 10);
+  if (!io_tr_header(t, "columns", val, sizeof val)) return 0;
+  dims[1] = (oc_idx)strtoll(val, NULL, 10);
+  return dims[0] >= 0 && dims[1] >= 0;
+}
 static int io_tr_num(io_tr *t, double *d) {
   size_t p;
   char tmp[64];
@@ -262,7 +290,8 @@ static int io_tr_num(io_tr *t, double *d) {
   while (p < t->n && !isspace((unsigned char)t->s[p]) && t->s[p] != ')' && t->s[p] != ',' && k < sizeof tmp - 1) tmp[k++] = t->s[p++];
   tmp[k] = 0;
   if (!k) return 0;
-  if (!strcmp(tmp, "NaN") || !strcmp(tmp, "NA") || !strcmp(tmp, "nan")) *d = NAN;
+  if (!strcmp(tmp, "NaN") || !strcmp(tmp, "nan")) *d = NAN;
+  else if (!strcmp(tmp, "NA")) *d = oc_na();
   else if (!strcmp(tmp, "Inf") || !strcmp(tmp, "inf")) *d = INFINITY;
   else if (!strcmp(tmp, "-Inf") || !strcmp(tmp, "-inf")) *d = -INFINITY;
   else {
@@ -294,7 +323,7 @@ static int io_tr_dims(io_tr *t, oc_idx *dims, int *nd) {
   if (*nd < 2 || *nd > OC_MAXDIMS) return 0;
   for (k = 0; k < *nd; k++) {
     double d;
-    if (!io_tr_num(t, &d)) return 0;
+    if (!io_tr_num(t, &d) || !(d >= 0 && d < 9e18)) return 0;
     dims[k] = (oc_idx)d;
   }
   return 1;
@@ -348,12 +377,10 @@ static OV *io_tr_numeric(io_tr *t, const char *type) {
     if (io_tr_dims(t, dims, &nd)) have_nd = 1;
     else t->p = save;
     if (!have_nd) {
-      if (!io_tr_header(t, "rows", val, sizeof val)) return NULL;
-      dims[0] = atol(val);
-      if (!io_tr_header(t, "columns", val, sizeof val)) return NULL;
-      dims[1] = atol(val);
+      if (!io_tr_rc(t, dims)) return NULL;
       nd = 2;
     }
+    if (!io_tr_fits(t, dims, nd)) return NULL;
     r = is_cplx ? oc_alloc_nd(cls, nd, dims) : oc_alloc_nd(cls, nd, dims);
     if (is_cplx) oc_make_complex(r);
     n = oc_numel(r);
@@ -370,7 +397,7 @@ static OV *io_tr_numeric(io_tr *t, const char *type) {
         }
       }
     } else {
-      oc_idx rr = dims[0], cc = dims[1], ii, jj;
+      oc_idx rr = n ? dims[0] : 0, cc = dims[1], ii, jj;
       for (ii = 0; ii < rr; ii++)
         for (jj = 0; jj < cc; jj++) {
           if (is_cplx) {
@@ -390,7 +417,7 @@ static OV *io_tr_numeric(io_tr *t, const char *type) {
 }
 
 static OV *io_tr_cell(io_tr *t) {
-  char val[256], nm[256];
+  char nm[256];
   oc_idx dims[OC_MAXDIMS];
   int nd = 2;
   size_t save = t->p;
@@ -398,12 +425,10 @@ static OV *io_tr_cell(io_tr *t) {
   oc_idx i, n;
   if (!io_tr_dims(t, dims, &nd)) {
     t->p = save;
-    if (!io_tr_header(t, "rows", val, sizeof val)) return NULL;
-    dims[0] = atol(val);
-    if (!io_tr_header(t, "columns", val, sizeof val)) return NULL;
-    dims[1] = atol(val);
+    if (!io_tr_rc(t, dims)) return NULL;
     nd = 2;
   }
+  if (!io_tr_fits(t, dims, nd)) return NULL;
   c = oc_alloc_nd(OC_CELL, nd, dims);
   n = oc_numel(c);
   for (i = 0; i < n; i++) {
@@ -418,7 +443,16 @@ static OV *io_tr_cell(io_tr *t) {
   return c;
 }
 
+static OV *io_tr_item1(io_tr *t, char *name, size_t ncap);
 static OV *io_tr_item(io_tr *t, char *name, size_t ncap) {
+  OV *v;
+  if (t->depth >= 200) return NULL; /* cells in cells in cells ... */
+  t->depth++;
+  v = io_tr_item1(t, name, ncap);
+  t->depth--;
+  return v;
+}
+static OV *io_tr_item1(io_tr *t, char *name, size_t ncap) {
   char type[256], val[256];
   OV *r = NULL;
   if (!io_tr_header(t, "name", name, ncap)) return NULL;
@@ -430,36 +464,35 @@ static OV *io_tr_item(io_tr *t, char *name, size_t ncap) {
     oc_idx dims[OC_MAXDIMS];
     int nd;
     if (io_tr_dims(t, dims, &nd)) {
-      oc_idx n = 1, i;
-      for (i = 0; i < nd; i++) n *= dims[i];
+      oc_idx n, i;
+      if (!io_tr_fits(t, dims, nd)) return NULL;
       r = oc_alloc_nd(OC_CHAR, nd, dims);
+      n = oc_numel(r);
       if (t->p < t->n && t->s[t->p] == '\n') t->p++;
       for (i = 0; i < n && t->p < t->n; i++) r->re[i] = (unsigned char)t->s[t->p++];
     } else {
-      long ne, k, maxlen = 0;
+      oc_idx ne, k, maxlen = 0;
       size_t save2;
       char **rows;
-      long *lens;
+      oc_idx *lens;
       t->p = save;
       if (!io_tr_header(t, "elements", val, sizeof val)) return NULL;
-      ne = atol(val);
+      if (!io_tr_count(t, val, &ne)) return NULL;
       if (ne == 0) {
         r = oc_alloc(OC_CHAR, 0, 0);
       } else {
         rows = (char **)oc_calloc((size_t)ne, sizeof(char *));
-        lens = (long *)oc_calloc((size_t)ne, sizeof(long));
+        lens = (oc_idx *)oc_calloc((size_t)ne, sizeof(oc_idx));
         for (k = 0; k < ne; k++) {
-          long len;
-          if (!io_tr_header(t, "length", val, sizeof val)) {
-            long z;
+          oc_idx len;
+          if (!io_tr_header(t, "length", val, sizeof val) || !io_tr_count(t, val, &len)) {
+            oc_idx z;
             for (z = 0; z < k; z++) free(rows[z]);
             free(rows);
             free(lens);
             return NULL;
           }
-          len = atol(val);
           rows[k] = (char *)oc_malloc((size_t)len + 1);
-          if (t->p + (size_t)len > t->n) len = (long)(t->n - t->p);
           memcpy(rows[k], t->s + t->p, (size_t)len);
           t->p += (size_t)len;
           if (t->p < t->n && t->s[t->p] == '\n') t->p++;
@@ -470,7 +503,7 @@ static OV *io_tr_item(io_tr *t, char *name, size_t ncap) {
         (void)save2;
         r = oc_alloc(OC_CHAR, ne, maxlen);
         for (k = 0; k < ne; k++) {
-          long j;
+          oc_idx j;
           for (j = 0; j < lens[k]; j++) r->re[k + ne * j] = (unsigned char)rows[k][j];
           for (; j < maxlen; j++) r->re[k + ne * j] = ' ';
           free(rows[k]);
@@ -487,7 +520,10 @@ static OV *io_tr_item(io_tr *t, char *name, size_t ncap) {
     int nd, nf, f;
     oc_idx n, e;
     OV *s;
-    if (!io_tr_dims(t, dims, &nd)) return NULL;
+    if (!io_tr_dims(t, dims, &nd) || !io_tr_fits(t, dims, nd)) return NULL;
+    if (!strcmp(type, "scalar struct"))
+      for (f = 0; f < nd; f++)
+        if (dims[f] != 1) return NULL;
     if (!io_tr_header(t, "length", val, sizeof val)) return NULL;
     nf = atoi(val);
     s = oc_struct_new(dims[0], 1);
@@ -591,6 +627,7 @@ static void io_text_load_all(const char *buf, size_t n, io_vars *out) {
   t.n = n;
   t.p = 0;
   t.err = NULL;
+  t.depth = 0;
   for (;;) {
     char name[256];
     OV *v;

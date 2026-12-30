@@ -1,0 +1,52 @@
+int32 [4  1] sp0: 5 -3 0 1
+int32 [4  1] sp0: 5 -2 7 1
+single [4  1] sp0: 5 -2 NaN 1
+double [4  1] sp0: 5 -2 NaN 1
+double [4  1] sp0: 5 -2 7 1
+double [4  1] sp0: 5 -5 0 1
+double [4  1] sp0: 5 -5 0 1
+double [4  1] sp0: 5 -5 9 1
+double [4  1] sp0: 5 -5 9 1
+double [6  1] sp0: 5 -3 NaN 1 NaN NaN
+double [1  6] sp0: 5 -5 0 1 0 0
+double [6  2] sp0: 5 -5 0 1 0 0 0 0 0 0 0 0
+accumarray: index out of range
+accumarray: needs at least 2 dimensions
+double [2  1] sp0: 4 2
+double [2  1] sp0: 3 2
+double [2  1] sp0: 2 1
+double [0  1] sp0:
+double [3  1] sp0: 0 0 0
+double [0  1] sp0:
+double [2  1] sp0: 0 0
+double [2  1] sp0: 0 0
+double [2  1  2] sp0: 4 0 0 2
+double [2  2  2] sp0: 3 0 0 0 0 2 0 0
+double [2  1  2] sp0: 2 0 0 1
+double [2  2] sp0: 0 2 4 0
+double [2  2] sp0: 0 2 4 0
+double [2  1] sp1: 4 2
+double [2  1] sp1: 3 2
+double [2  1] sp0: 3 2
+single [2  1] sp0: 4 2
+logical [2  1] sp0: 1 0
+cell [3  1] sp0: [1;3];[];2;
+cell [3  1] sp0: [1;3];[];2;
+double [2  1] sp0: 4 2
+double [2  1] sp0: 1 2
+double [2  1] sp0: 7 7
+double [2  1] sp0: 2 1
+double [2  1] sp0: 2 0
+double [2  1] sp0: 1 0
+logical [2  1] sp0: 1 0
+double [2  1] sp0: 4 2
+accumarray: wrong type argument 'string'
+accumarray: dimension mismatch
+accumarray: FCN must be a function handle
+double [2  1] sp0: 2 2
+accumarray: indices must be positive integers
+double [2  2] sp0: NaN NaN 4 5
+double [2  1] sp0: 4 NaN
+double [2  1] sp0: 3 NaN
+double [2  3] sp0: 1 5 5 5 5 2
+cell [2  1] sp0: [3;1];[4;2];

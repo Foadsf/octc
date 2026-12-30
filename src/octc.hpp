@@ -13,6 +13,9 @@ namespace octc {
 
 #define OCTC_VERSION "0.13.0"
 
+// Deepest nesting the parsers accept. C compilers stop at 256 nested braces.
+inline constexpr int kMaxExprDepth = 1000, kMaxBlockDepth = 200;
+
 // ---------------------------------------------------------------- diagnostics
 struct CompileError : std::runtime_error {
   std::string file;

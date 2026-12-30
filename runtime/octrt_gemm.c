@@ -25,6 +25,7 @@ typedef struct {
                  double *C, oc_idx ldc);
   void (*gemvt)(oc_idx m, oc_idx n, double al, const double *A, oc_idx lda, const double *x, double *y);
   void (*rots)(oc_idx m, oc_idx cnt, const double *c, const double *s, double *A, oc_idx lda, int back);
+  double (*dot)(oc_idx n, const double *x, const double *y);
 } gm_ops;
 
 #define GM_Q 384      /* longest inner dimension summed in one go */
@@ -282,6 +283,12 @@ static const gm_ops *gm_get(void) { return &gm_c_ops; }
 int oc_gemm_fused(void) { return gm_get()->fused; }
 void oc_daxpy(oc_idx n, double al, const double *x, double *y) { gm_get()->axpy(n, al, x, y); }
 
+double oc_dsumsq(oc_idx n, const double *x) {
+  double s = 0;
+  gm_get()->direct(1, 1, n, 1.0, x, 1, x, n, &s, 1);
+  return s;
+}
+double oc_ddot(oc_idx n, const double *x, const double *y) { return gm_get()->dot(n, x, y); }
 void oc_dgemv_t(oc_idx m, oc_idx n, double al, const double *A, oc_idx lda, const double *x, double *y) {
   gm_get()->gemvt(m, n, al, A, lda, x, y);
 }
@@ -297,6 +304,7 @@ void oc_dgemm(oc_idx m, oc_idx n, oc_idx k, double al, const double *A, oc_idx l
   oc_idx jc, p, ic, j, i, x, y, nc, kc, mc, kmax, na, nb;
   int split = work > 1e6 && m > 1 && n > 1; /* OpenBLAS: small products go through in one piece */
   if (m <= 0 || n <= 0 || k <= 0) return;
+  if (m == 1 && n == 1 && lda == 1) { *C += al * o->dot(k, A, B); return; }
   if (m < 4 || n < 4 || k < 4 || work < 4096) {
     for (p = 0; p < k; p += kc) {
       kc = k - p;

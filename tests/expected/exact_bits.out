@@ -1,0 +1,527 @@
+int sqrt 782 1131693579
+int sqrta 391 3743968663
+int isnan 391 0
+int isinf 391 0
+int isfinite 391 2577920839
+int sum 17 1479719393
+int any 17 2945587127
+int all 17 1890864823
+int cumsum 391 788935013
+int max 34 1407248219
+int min 34 2644434258
+int sum 23 432249851
+int any 23 2328703730
+int all 23 3690508813
+int cumsum 391 3570729772
+int max 46 181063259
+int min 46 3082414771
+int sum 391 3806244298
+int any 391 3097343486
+int cumsum 391 3806244298
+int max 782 2596292152
+int min 782 2596292152
+int max2 391 1215784520
+int min2 391 84670558
+int maxs 391 520407100
+int mins 391 4002371852
+int maxn 391 3806244298
+int sort ascend 782 2401882323
+int sort1 ascend 391 4079939912
+int sort descend 782 1259311146
+int sort1 descend 391 2497904832
+int sort ascend 782 4005988155
+int sort1 ascend 391 1578646541
+int sort descend 782 1391766034
+int sort1 descend 391 170405260
+int .^2 391 360467542
+int .^3 391 1105455491
+int .^-1 391 1243070657
+int .^0 391 2577920839
+int C.^2 782 936283365
+int C.^3 782 1168171046
+int C.^-1 782 321169158
+int C.^4 782 1886164953
+int C.^-2 782 508050295
+int C.^0 391 2577920839
+int not 391 3775544644
+int notC 391 0
+real sqrt 2640 1886675240
+real sqrta 1320 2119570231
+real isnan 1320 0
+real isinf 1320 0
+real isfinite 1320 3420796075
+real sum 33 4078692010
+real any 33 2477578783
+real all 33 2477578783
+real cumsum 1320 3227736405
+real max 66 1029155171
+real min 66 173141936
+real sum 40 967354903
+real any 40 303036638
+real all 40 303036638
+real cumsum 1320 2827675851
+real max 80 3891026332
+real min 80 3222576070
+real sum 1320 4161936436
+real any 1320 3420796075
+real cumsum 1320 4161936436
+real max 2640 755500708
+real min 2640 755500708
+real max2 1320 2646345510
+real min2 1320 133978396
+real maxs 1320 372156179
+real mins 1320 985212871
+real maxn 1320 4161936436
+real sort ascend 2640 2398140109
+real sort1 ascend 1320 4075057311
+real sort descend 2640 1375106746
+real sort1 descend 1320 2110583277
+real sort ascend 2640 4288850369
+real sort1 ascend 1320 3110585517
+real sort descend 2640 581579856
+real sort1 descend 1320 812027979
+real .^2 1320 1332846046
+real .^3 1320 3249669295
+real .^-1 1320 3566913972
+real .^0 1320 3420796075
+real C.^2 2640 1412528044
+real C.^3 2640 278453221
+real C.^-1 2640 1477735836
+real C.^4 2640 1902730089
+real C.^-2 2640 518301936
+real C.^0 1320 3420796075
+real not 1320 0
+real notC 1320 0
+nan sqrt 2640 145026345
+nan sqrta 1320 2325433517
+nan isnan 1320 4130228504
+nan isinf 1320 2301022516
+nan isfinite 1320 1284512346
+nan sum 33 992696235
+nan any 33 3313033248
+nan all 33 2477578783
+nan cumsum 1320 1865084397
+nan max 66 2364037001
+nan min 66 3597522845
+nan sum 40 1664515419
+nan any 40 303036638
+nan all 40 303036638
+nan cumsum 1320 3540491453
+nan max 80 696023178
+nan min 80 3004860716
+nan sum 1320 2038055207
+nan any 1320 3585534862
+nan cumsum 1320 2038055207
+nan max 2640 3870707104
+nan min 2640 3870707104
+nan max2 1320 509414478
+nan min2 1320 3903451511
+nan maxs 1320 1539647813
+nan mins 1320 576203169
+nan maxn 1320 2038055207
+nan sort ascend 2640 3256809635
+nan sort1 ascend 1320 3073506239
+nan sort descend 2640 1312339312
+nan sort1 descend 1320 2669320468
+nan sort ascend 2640 134570100
+nan sort1 ascend 1320 3133986119
+nan sort descend 2640 2882555040
+nan sort1 descend 1320 133050173
+nan .^2 1320 3731941542
+nan .^3 1320 2983829538
+nan .^-1 1320 2891393159
+nan .^0 1320 3420796075
+nan C.^2 2640 1022965133
+nan C.^3 2640 4257605809
+nan C.^-1 2640 2813513926
+nan C.^4 2640 465101648
+nan C.^-2 2640 2329755471
+nan C.^0 1320 3420796075
+nd sqrt 120 581965931
+nd sqrta 60 3080232728
+nd isnan 60 0
+nd isinf 60 0
+nd isfinite 60 3973364096
+nd sum 20 944468300
+nd any 20 2067836336
+nd all 20 2067836336
+nd cumsum 60 3053166544
+nd max 40 1093368982
+nd min 40 3270014577
+nd sum 15 3741398019
+nd any 15 4226609433
+nd all 15 4226609433
+nd cumsum 60 4231248851
+nd max 30 1214939821
+nd min 30 543951574
+nd sum 12 2941826726
+nd any 12 802966308
+nd cumsum 60 324496339
+nd max 24 3039118821
+nd min 24 112455449
+nd max2 60 2338132762
+nd min2 60 4193665495
+nd maxs 60 2655082662
+nd mins 60 3238066298
+nd maxn 60 1934279344
+nd sort ascend 120 681652151
+nd sort1 ascend 60 1679184804
+nd sort descend 120 2945967943
+nd sort1 descend 60 939633920
+nd sort ascend 120 2879173878
+nd sort1 ascend 60 3784695160
+nd sort descend 120 3501953413
+nd sort1 descend 60 223641217
+nd .^2 60 904945149
+nd .^3 60 2552260679
+nd .^-1 60 957600595
+nd .^0 60 3973364096
+nd C.^2 120 1463405012
+nd C.^3 120 1305475714
+nd C.^-1 120 1827063452
+nd C.^4 120 1422755949
+nd C.^-2 120 1071759221
+nd C.^0 60 3973364096
+nd not 60 0
+nd notC 60 0
+row sqrt 66 1103744624
+row sqrta 33 2838346966
+row isnan 33 0
+row isinf 33 0
+row isfinite 33 2477578783
+row sum 33 1140193129
+row any 33 2477578783
+row all 33 2477578783
+row cumsum 33 1140193129
+row max 66 2937804866
+row min 66 2937804866
+row sum 1 2997280780
+row any 1 1072693248
+row all 1 1072693248
+row cumsum 33 2782300833
+row max 2 4243529505
+row min 2 3599883040
+row sum 33 1140193129
+row any 33 2477578783
+row cumsum 33 1140193129
+row max 66 2937804866
+row min 66 2937804866
+row max2 33 2372981484
+row min2 33 4126733226
+row maxs 33 1019776817
+row mins 33 3728178889
+row maxn 33 1140193129
+row sort ascend 66 2937804866
+row sort1 ascend 33 1140193129
+row sort descend 66 2937804866
+row sort1 descend 33 1140193129
+row sort ascend 66 1351953791
+row sort1 ascend 33 3782213263
+row sort descend 66 3093516433
+row sort1 descend 33 465272555
+row .^2 33 1933664127
+row .^3 33 1502368418
+row .^-1 33 1254728189
+row .^0 33 2477578783
+row C.^2 66 3578862183
+row C.^3 66 4055340893
+row C.^-1 66 241785401
+row C.^4 66 454752266
+row C.^-2 66 59369660
+row C.^0 33 2477578783
+row not 33 0
+row notC 33 0
+col sqrt 80 1719799620
+col sqrta 40 4024347819
+col isnan 40 0
+col isinf 40 0
+col isfinite 40 303036638
+col sum 1 2268766735
+col any 1 1072693248
+col all 1 1072693248
+col cumsum 40 357215315
+col max 2 1698443181
+col min 2 3891282297
+col sum 40 2092297882
+col any 40 303036638
+col all 40 303036638
+col cumsum 40 2092297882
+col max 80 1121429897
+col min 80 1121429897
+col sum 40 2092297882
+col any 40 303036638
+col cumsum 40 2092297882
+col max 80 1121429897
+col min 80 1121429897
+col max2 40 1052680259
+col min2 40 1221835563
+col maxs 40 1659244959
+col mins 40 418624861
+col maxn 40 2092297882
+col sort ascend 80 1890931811
+col sort1 ascend 40 3317606920
+col sort descend 80 2399858125
+col sort1 descend 40 2172093766
+col sort ascend 80 1121429897
+col sort1 ascend 40 2092297882
+col sort descend 80 1121429897
+col sort1 descend 40 2092297882
+col .^2 40 4146586353
+col .^3 40 2682889210
+col .^-1 40 170180692
+col .^0 40 303036638
+col C.^2 80 929491390
+col C.^3 80 2376515897
+col C.^-1 80 3565941003
+col C.^4 80 2318545363
+col C.^-2 80 176816829
+col C.^0 40 303036638
+col not 40 0
+col notC 40 0
+scalar sqrt 1 1617582984
+scalar sqrta 1 1617582984
+scalar isnan 1 0
+scalar isinf 1 0
+scalar isfinite 1 1072693248
+scalar sum 1 1074003968
+scalar any 1 1072693248
+scalar all 1 1072693248
+scalar cumsum 1 1074003968
+scalar max 2 2398356656
+scalar min 2 2398356656
+scalar sum 1 1074003968
+scalar any 1 1072693248
+scalar all 1 1072693248
+scalar cumsum 1 1074003968
+scalar max 2 2398356656
+scalar min 2 2398356656
+scalar sum 1 1074003968
+scalar any 1 1072693248
+scalar cumsum 1 1074003968
+scalar max 2 2398356656
+scalar min 2 2398356656
+scalar max2 1 1075904512
+scalar min2 1 1074003968
+scalar maxs 1 1074003968
+scalar mins 1 1929799294
+scalar maxn 1 1074003968
+scalar sort ascend 2 2398356656
+scalar sort1 ascend 1 1074003968
+scalar sort descend 2 2398356656
+scalar sort1 descend 1 1074003968
+scalar sort ascend 2 2398356656
+scalar sort1 ascend 1 1074003968
+scalar sort descend 2 2398356656
+scalar sort1 descend 1 1074003968
+scalar .^2 1 1075380224
+scalar .^3 1 1076838400
+scalar .^-1 1 3648205721
+scalar .^0 1 1072693248
+scalar C.^2 2 779472410
+scalar C.^3 2 1655204895
+scalar C.^-1 2 2695510120
+scalar C.^4 2 1745680959
+scalar C.^-2 2 2408939268
+scalar C.^0 1 1072693248
+scalar not 1 0
+scalar notC 1 0
+neg sqrt 2 1617582984
+neg sqrta 1 1617582984
+neg isnan 1 0
+neg isinf 1 0
+neg isfinite 1 1072693248
+neg sum 1 3221487616
+neg any 1 1072693248
+neg all 1 1072693248
+neg cumsum 1 3221487616
+neg max 2 250875413
+neg min 2 250875413
+neg sum 1 3221487616
+neg any 1 1072693248
+neg all 1 1072693248
+neg cumsum 1 3221487616
+neg max 2 250875413
+neg min 2 250875413
+neg sum 1 3221487616
+neg any 1 1072693248
+neg cumsum 1 3221487616
+neg max 2 250875413
+neg min 2 250875413
+neg max2 1 3221487616
+neg min2 1 3222929408
+neg maxs 1 1929799294
+neg mins 1 3221487616
+neg maxn 1 3221487616
+neg sort ascend 2 250875413
+neg sort1 ascend 1 3221487616
+neg sort descend 2 250875413
+neg sort1 descend 1 3221487616
+neg sort ascend 2 250875413
+neg sort1 ascend 1 3221487616
+neg sort descend 2 250875413
+neg sort1 descend 1 3221487616
+neg .^2 1 1075380224
+neg .^3 1 3224322048
+neg .^-1 1 1500722078
+neg .^0 1 1072693248
+neg C.^2 2 4160900629
+neg C.^3 2 795930810
+neg C.^-1 2 3991359071
+neg C.^4 2 2641511610
+neg C.^-2 2 3418491979
+neg C.^0 1 1072693248
+neg not 1 0
+neg notC 1 0
+empty sqrt 0 0
+empty sqrta 0 0
+empty isnan 0 0
+empty isinf 0 0
+empty isfinite 0 0
+empty sum 3 0
+empty any 3 0
+empty all 3 199335339
+empty cumsum 0 0
+empty max 0 0
+empty min 0 0
+empty sum 0 0
+empty any 0 0
+empty all 0 0
+empty cumsum 0 0
+empty max 0 0
+empty min 0 0
+empty sum 0 0
+empty any 0 0
+empty cumsum 0 0
+empty max 0 0
+empty min 0 0
+empty max2 0 0
+empty min2 0 0
+empty maxs 0 0
+empty mins 0 0
+empty maxn 0 0
+empty sort ascend 0 0
+empty sort1 ascend 0 0
+empty sort descend 0 0
+empty sort1 descend 0 0
+empty sort ascend 0 0
+empty sort1 ascend 0 0
+empty sort descend 0 0
+empty sort1 descend 0 0
+empty .^2 0 0
+empty .^3 0 0
+empty .^-1 0 0
+empty .^0 0 0
+empty C.^2 0 0
+empty C.^3 0 0
+empty C.^-1 0 0
+empty C.^4 0 0
+empty C.^-2 0 0
+empty C.^0 0 0
+empty not 0 0
+empty notC 0 0
+e sqrt 0 0
+e sqrta 0 0
+e isnan 0 0
+e isinf 0 0
+e isfinite 0 0
+e sum 0 0
+e any 0 0
+e all 0 0
+e cumsum 0 0
+e max 0 0
+e min 0 0
+e sum 0 0
+e any 0 0
+e all 0 0
+e cumsum 0 0
+e max 0 0
+e min 0 0
+e sum 0 0
+e any 0 0
+e cumsum 0 0
+e max 0 0
+e min 0 0
+e max2 0 0
+e min2 0 0
+e maxs 0 0
+e mins 0 0
+e maxn 0 0
+e sort ascend 0 0
+e sort1 ascend 0 0
+e sort descend 0 0
+e sort1 descend 0 0
+e sort ascend 0 0
+e sort1 ascend 0 0
+e sort descend 0 0
+e sort1 descend 0 0
+e .^2 0 0
+e .^3 0 0
+e .^-1 0 0
+e .^0 0 0
+e C.^2 0 0
+e C.^3 0 0
+e C.^-1 0 0
+e C.^4 0 0
+e C.^-2 0 0
+e C.^0 0 0
+e not 0 0
+e notC 0 0
+z sqrt 5 3355547894
+z sqrta 5 3355547894
+z isnan 5 0
+z isinf 5 0
+z isfinite 5 622336513
+z sum 5 3355547894
+z any 5 3355547894
+z all 5 3355547894
+z cumsum 5 3355547894
+z max 10 1440508088
+z min 10 1440508088
+z sum 1 1072693248
+z any 1 1072693248
+z all 1 0
+z cumsum 5 199335339
+z max 2 1140327600
+z min 2 1072693248
+z sum 5 3355547894
+z any 5 3355547894
+z cumsum 5 3355547894
+z max 10 1440508088
+z min 10 1440508088
+z max2 5 356000464
+z min2 5 3355547894
+z maxs 5 1126251899
+z mins 5 611491851
+z maxn 5 3355547894
+z sort ascend 10 1440508088
+z sort1 ascend 5 3355547894
+z sort descend 10 1440508088
+z sort1 descend 5 3355547894
+z sort ascend 10 2867212603
+z sort1 ascend 5 1072693248
+z sort descend 10 1588012487
+z sort1 descend 5 1261910581
+z .^2 5 3355547894
+z .^3 5 3355547894
+z .^-1 5 617417864
+z .^0 5 622336513
+z C.^2 10 471947115
+z C.^3 10 1626205487
+z C.^-1 10 2829859119
+z C.^4 10 3329870459
+z C.^-2 10 3596910658
+z C.^0 5 622336513
+z not 5 1561755910
+z notC 5 0
+M^1 16 3252510962
+M^2 16 1001564984
+M^3 16 4111739524
+M^4 16 376871040
+M^5 16 1950773819
+M^6 16 3256849991
+M^7 16 772496381
+M^8 16 2967247444
+M^9 16 15332624
+sort big 5000 2539223478
+sort big i 5000 1391866402
+0C 6 4102296910

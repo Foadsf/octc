@@ -1,5 +1,8 @@
 function C = mat2cell (A, varargin)
   % split A into a cell array of blocks; the k-th vector gives the block sizes along dimension k
+  if (is_dq_string (A))
+    A = reshape (A, size (A));  % the pieces count as '...' strings, as in Octave
+  end
   if (nargin < 2)
     print_usage ();
   end

@@ -286,7 +286,7 @@ static void io_encode_elem(unsigned char *b, const io_prec *p, double v, int be)
   } else {
     uint64_t u;
     if (isnan(v)) v = 0;
-    v = floor(v + 0.5) == v ? v : (v < 0 ? -floor(-v + 0.5) : floor(v + 0.5));
+    v = oc_round(v);
     if (p->kind == 1) {
       double mx = p->size == 8 ? 18446744073709551615.0 : (double)((1ULL << (8 * p->size)) - 1);
       if (v < 0) v = 0;

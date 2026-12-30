@@ -1,0 +1,166 @@
+ab | ((a))b : T[1 1]{'a',} E[1 2][1 1]
+   once cell [1 1] [1 2] [1 1]
+ab | ((a)b) : T[1 2]{'ab','a',} E[2 2][1 2;1 1]
+   once cell [2 1] [2 2] [1 2;1 1]
+ab | (a)()b : T[1 2]{'a','',} E[2 2][1 1;2 1]
+   once cell [2 1] [2 2] [1 1;2 1]
+ab | (a)()()b : T[1 2]{'a','',} E[2 2][1 1;2 1]
+   once cell [2 1] [2 2] [1 1;2 1]
+ab | (x)?ab : T[1 0]{} E[0 2][]
+   once cell [0 0] [0 2] []
+ab | (x)?(a) : T[1 1]{'a',} E[1 2][1 1]
+   once cell [1 1] [1 2] [1 1]
+ab | (x*)ab : T[1 0]{} E[0 2][]
+   once cell [0 0] [0 2] []
+ab | (x*)(a)b : T[1 1]{'a',} E[1 2][1 1]
+   once cell [1 1] [1 2] [1 1]
+ab | a(x*)b : T[1 1]{'',} E[1 2][2 1]
+   once cell [1 1] [1 2] [2 1]
+ab | a(x*)(y*)b : T[1 1]{'',} E[1 2][2 1]
+   once cell [1 1] [1 2] [2 1]
+ab | ((a)|(b)) : T[1 1]{'a',} E[1 2][1 1] T[1 2]{'b','b',} E[2 2][2 2;2 2]
+   once cell [1 1] [1 2] [1 1]
+aab | (a)+(b) : T[1 2]{'a','b',} E[2 2][2 2;3 3]
+   once cell [2 1] [2 2] [2 2;3 3]
+zab | z((a)(b)) : T[1 3]{'ab','a','b',} E[3 2][2 3;2 2;3 3]
+   once cell [3 1] [3 2] [2 3;2 2;3 3]
+zab | (z)((a)(b))((x)?) : T[1 5]{'z','ab','a','b','',} E[5 2][1 1;2 3;2 2;3 3;4 3]
+   once cell [5 1] [5 2] [1 1;2 3;2 2;3 3;4 3]
+zz | ab :
+   once cell [0 0] [0 0] []
+zz | (ab) :
+   once cell [0 0] [0 0] []
+ab | ab : T[1 0]{} E[0 2][]
+   once cell [0 0] [0 2] []
+zab | z(((a)))b : T[1 1]{'a',} E[1 2][2 2]
+   once cell [1 1] [1 2] [2 2]
+zab | z(a)(?=(b)) : T[1 2]{'a','b',} E[2 2][2 2;3 3]
+   once cell [2 1] [2 2] [2 2;3 3]
+[ab]
+[a|b|]
+[a|b|]
+[|a|]b
+[]
+<a><b><a><b>
+[]b
+[]b
+[a0]b
+   97   10   98
+a b
+a X
+a b
+   97    9
+    97    92   116
+    97    92   116
+   97   36   49
+   97   36   49
+    x = a
+    y =
+[](1x0)
+[](1x0)
+[](1x0)
+[](1x0)
+[](1x0)
+[](1x0)
+4
+[](1x0)
+[](1x0)
+baa
+baa
+baa
+baa
+bAa
+baa
+{
+  [1,1] = baa
+  [1,2] = bb
+}
+   1   2
+   1   2   4   5
+   0   3   3   5
+-a--a-
+   1   2   3   4   5   6
+   0   1   2   3   4   5
+   1   2   4   5
+   0   3   3   5
+   1
+   0
+1
+[](1x0)
+1
+1
+1
+1
+1
+1
+b$ : 11
+$ : 12  13
+b$ : 11
+
+$ : 12
+b\n$ : 11
+b\Z : 11
+b\z :
+^ : 1
+b. : 5
+b. : 5  11
+(?<=\w)o : 2  3
+(?<!\w)\w : 1  5  9
+(?<=^|\s)\w : 1  5  9
+(?<=foo )bar(?= a) : 5
+(?<=(?<=f)o)o : 3
+(?<!foo )bar :
+(?<=a|oo )b : 5  11
+\Afoo : 1
+\Abar :
+\Qo b\E : 3
+fo(?#x)o : 1
+\qa : regexp: unrecognized character follows \ at position 2 of expression
+(?<=o) :
+(?<=o) : 3  4
+a(?=b)|(?<=b)a : 6  10
+Xb
+Xd
+aX
+cX
+ab
+cd
+1,234,567
+{
+  [1,1] = k
+  [1,2] = val
+}
+(?i)FOO : 1
+(?m)^ : 1
+(?>o+)o :
+(?>fo+)  : 1
+o++  : 2
+o*+o :
+(?>(f)o)(o) : 1
+(o)\g{1} : 2
+\2(o)(b) :
+(a)\3 : regexp: reference to non-existent subpattern at position 5 of expression
+a? : 6   9  10
+?a : regexp: quantifier does not follow a repeatable item at position 1 of expression
+a|*b : regexp: quantifier does not follow a repeatable item at position 3 of expression
+(+) : regexp: quantifier does not follow a repeatable item at position 2 of expression
+^*a : regexp: quantifier does not follow a repeatable item at position 2 of expression
+a{2}{3} : regexp: quantifier does not follow a repeatable item at position 7 of expression
+ab\ : regexp: \ at end of pattern at position 3 of expression
+regexp: number too big in {} quantifier at position 7 of expression
+regexp: numbers out of order in {} quantifier at position 5 of expression
+        1   400000
+regexp: internal error calling pcre2_match; error code from pcre2_match is -47
+   1   2   3   6   7
+   1   2   3   4   7
+   4   5   7
+   1   5   6
+{
+  [1,1] = aa
+  [1,2] = aa
+}
+   1   0
+[](1x0)
+2
+2
+[](1x0)

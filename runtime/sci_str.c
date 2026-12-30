@@ -1062,6 +1062,7 @@ SCB(strsplit) { /* [parts, matched] = strsplit(s, positions | separators [, limi
       oc_idx prev = 0;
       a[0] = sv;
       a[1] = pt;
+      oc_rx_all = 1;
       oc_bi_regexp(NULL, 2, a, 2, o);
       for (k = 0; k < oc_numel(o[0]) && (lim < 0 || k < lim); k++) {
         oc_idx a0 = (oc_idx)o[0]->re[k] - 1, a1 = (oc_idx)o[1]->re[k];
@@ -1181,6 +1182,7 @@ SCB(strsubst) {
       q[0] = oc_strn(s, strlen(s));
       q[1] = oc_strn(pt, strlen(pt));
       q[2] = oc_strn(b, strlen(b));
+      oc_rx_all = 1;
       oc_bi_regexprep(NULL, 3, q, 1, o);
       oc_set(&r->cell[i], o[0]);
       oc_unref(q[0]); oc_unref(q[1]); oc_unref(q[2]);
@@ -1222,6 +1224,7 @@ SCB(strindex) {
     OV *a[2], *o[2] = {0};
     a[0] = oc_strn(s, strlen(s));
     a[1] = oc_strn(b, strlen(b));
+    oc_rx_all = 1;
     oc_bi_regexp(NULL, 2, a, 1, o);
     for (i = 0; i < oc_numel(o[0]) && i < m; i++) {
       r->re[n] = o[0]->re[i];
@@ -1330,6 +1333,7 @@ SCB(grep) {
         OV *a[2], *o[1] = {NULL};
         a[0] = oc_strn(s, strlen(s));
         a[1] = oc_strn(b, strlen(b));
+        oc_rx_all = 1;
         oc_bi_regexp(NULL, 2, a, 1, o);
         hit = oc_numel(o[0]) > 0;
         oc_unref(a[0]); oc_unref(a[1]); oc_unref(o[0]);
@@ -1363,6 +1367,7 @@ SCB(regexp) { /* [start, end, match, captured] = regexp(s, "/pattern/flags" [, "
   b = sci_regex_body(p, &ic);
   a[0] = oc_strn(s, strlen(s));
   a[1] = oc_strn(b, strlen(b));
+  oc_rx_all = 1;
   oc_bi_regexp(NULL, 2, a, 5, o); /* tok start, end, extents, match, tokens */
   n = o[0] ? oc_numel(o[0]) : 0;
   if (once && n > 1) n = 1;

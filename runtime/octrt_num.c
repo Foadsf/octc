@@ -1613,7 +1613,7 @@ OV *oc_sp_binary(int op, OV *a, OV *b) {
           for (p = 0; p < x->nnz; p++)
             if (x->x[p] != x->x[p]) bad = 1;
         }
-      if (bad) oc_error("logical: NaN can't be converted to logical value");
+      if (bad) oc_error("invalid conversion from NaN to logical");
       return nm_sp_merge(a, b, f, inter, cls);
     }
     return nm_sp_fallback(op, a, b, 1);
@@ -1665,7 +1665,7 @@ OV *oc_sp_convert(const OV *v, int cls) {
   if (cls == OC_LOGICAL) {
     oc_idx p;
     for (p = 0; p < v->sp->nnz; p++)
-      if (v->sp->x[p] != v->sp->x[p]) oc_error("logical: NaN can't be converted to logical value");
+      if (v->sp->x[p] != v->sp->x[p]) oc_error("invalid conversion from NaN to logical");
     return nm_sp_map(v, nm_one, OC_LOGICAL);
   }
   {
@@ -3290,6 +3290,16 @@ OCB(lookup) {
   int opt_m = 0, opt_b = 0, opt_l = 0, opt_r = 0, desc = 0, ndy;
   OC_BI_PROLOGUE;
   oc_nargchk("lookup", nin, 2, 3);
+  if (oc_mixed_floats(in[0], in[1])) {      /* compared in single precision */
+    OV *t[3];
+    t[0] = oc_like_single(in[0], in[1]);
+    t[1] = oc_like_single(in[1], in[0]);
+    t[2] = nin > 2 ? in[2] : NULL;
+    oc_bi_lookup(caps, nin, t, nout, out);
+    oc_unref(t[0]);
+    oc_unref(t[1]);
+    return;
+  }
   tab = in[0];
   y = in[1];
   if (nin == 3) {
@@ -3910,29 +3920,36 @@ static OV *nm_fftn_core(const OV *x, int ntrans, const oc_idx *len, int inv) {
     for (k = 0; k < dim; k++) stride *= d[k];
     for (k = dim + 1; k < nd; k++) outer *= d[k];
     ntot = stride * M * outer;
-    nre = (double *)oc_calloc((size_t)(ntot ? ntot : 1), sizeof(double));
-    nim = (double *)oc_calloc((size_t)(ntot ? ntot : 1), sizeof(double));
-    br = (double *)oc_malloc(sizeof(double) * (size_t)(M ? M : 1));
-    bi = (double *)oc_malloc(sizeof(double) * (size_t)(M ? M : 1));
+    /* in place unless the size changes; along rows several at a time, or every element would cost a cache miss */
+    nre = M == L ? re : (double *)oc_calloc((size_t)(ntot ? ntot : 1), sizeof(double));
+    nim = M == L ? im : (double *)oc_calloc((size_t)(ntot ? ntot : 1), sizeof(double));
+    br = (double *)oc_malloc(sizeof(double) * (size_t)(M ? M : 1) * 16);
+    bi = (double *)oc_malloc(sizeof(double) * (size_t)(M ? M : 1) * 16);
     for (j = 0; j < outer; j++)
-      for (i = 0; i < stride; i++) {
-        oc_idx sb = i + j * stride * L, ob = i + j * stride * M;
-        for (k = 0; k < M; k++) {
-          if (k < L) {
-            br[k] = re[sb + k * stride];
-            bi[k] = im[sb + k * stride];
-          } else br[k] = bi[k] = 0;
+      for (i = 0; i < stride; i += 16) {
+        oc_idx sb = i + j * stride * L, ob = i + j * stride * M, q, nb = stride - i < 16 ? stride - i : 16;
+        for (k = 0; k < M; k++)
+          for (q = 0; q < nb; q++) {
+            br[q * M + k] = k < L ? re[sb + q + k * stride] : 0;
+            bi[q * M + k] = k < L ? im[sb + q + k * stride] : 0;
+          }
+        for (q = 0; q < nb; q++) {
+          oc_fft1d(br + q * M, bi + q * M, M, inv);
+          if (inv)
+            for (k = 0; k < M; k++) { br[q * M + k] /= (double)M; bi[q * M + k] /= (double)M; }
         }
-        oc_fft1d(br, bi, M, inv);
-        for (k = 0; k < M; k++) {
-          nre[ob + k * stride] = inv ? br[k] / (double)M : br[k];
-          nim[ob + k * stride] = inv ? bi[k] / (double)M : bi[k];
-        }
+        for (k = 0; k < M; k++)
+          for (q = 0; q < nb; q++) {
+            nre[ob + q + k * stride] = br[q * M + k];
+            nim[ob + q + k * stride] = bi[q * M + k];
+          }
       }
     free(br);
     free(bi);
-    free(re);
-    free(im);
+    if (nre != re) {
+      free(re);
+      free(im);
+    }
     re = nre;
     im = nim;
     d[dim] = M;
@@ -4664,7 +4681,7 @@ static void nm_spline_fill(const double *x, const double *y, oc_idx n, const dou
   free(cf);
 }
 
-OCB(spline) {
+OCBC(spline, OC_C_ANY) {
   OV *xv, *yv, *res;
   oc_idx n, m, szy[OC_MAXDIMS], i, s, ordv;
   int ndy, nbpts = 0, complete = 0, dnd = 0;
@@ -4870,7 +4887,7 @@ static void nm_pchim(const double *x, const double *f, oc_idx n, double *d) {
   }
 }
 
-OCB(pchip) {
+OCBC(pchip, OC_C_ANY) {
   OV *xv, *yv, *res;
   oc_idx n, m, szy[OC_MAXDIMS], i, s, nd2;
   int ndy, dnd = 0, rev = 0;
@@ -5028,7 +5045,7 @@ static int nm_issorted_strict_desc(const double *x, oc_idx n, int *anyle) {
   return alld;
 }
 
-OCB(interp2) {
+OCBC(interp2, OC_C_ANY) {
   static const char *const methods[] = {"nearest", "linear", "pchip", "cubic", "spline"};
   OV *Z = NULL, *X = NULL, *Y = NULL, *XI = NULL, *YI = NULL, *Zf, *o = NULL;
   int nargs = nin, method = 1, have_extrap = 0, i;
@@ -6884,7 +6901,12 @@ OCB(gradient) {
 
 /* ---------------- cumtrapz ---------------- */
 
+static void oc_bic_cumtrapz(OV *const *caps, int nin, OV **in, int nout, OV **out);
 OCB(cumtrapz) {
+  oc_bic_cumtrapz(caps, nin, in, nout, out);
+  oc_class_results(OC_C_ANY, nin - (nin == 3 || (nin == 2 && oc_numel(in[1]) == 1 && oc_numel(in[0]) != 1)), in, nout, out);
+}
+static void oc_bic_cumtrapz(OV *const *caps, int nin, OV **in, int nout, OV **out) {
   OV *x = NULL, *y, *o;
   int have_xy = 0, have_dim = 0, dim = 0, nd;
   oc_idx d[OC_MAXDIMS], n, stride, outer, i, j, k;
@@ -7121,12 +7143,17 @@ static void nm_quantile_args(const char *fn, int is_pct, int nin, OV **in, OV **
   out[0] = nm_quantile_impl(fn, x, p, np, have_dim, dimv, method, prow);
   free(p);
 }
-OCB(quantile) { OC_BI_PROLOGUE; nm_quantile_args("quantile", 0, nin, in, out); }
-OCB(prctile) { OC_BI_PROLOGUE; nm_quantile_args("prctile", 1, nin, in, out); }
+OCBC(quantile, OC_C_SINGLE1) { OC_BI_PROLOGUE; nm_quantile_args("quantile", 0, nin, in, out); }
+OCBC(prctile, OC_C_SINGLE1) { OC_BI_PROLOGUE; nm_quantile_args("prctile", 1, nin, in, out); }
 
 
 /* trapz (declared in builtins.def; the old octrt_lib.c version mishandled trapz (x, dim)) */
+static void oc_bic_trapz(OV *const *caps, int nin, OV **in, int nout, OV **out);
 OCB(trapz) {
+  oc_bic_trapz(caps, nin, in, nout, out);
+  oc_class_results(OC_C_SINGLE, nin - (nin == 3 || (nin == 2 && oc_numel(in[1]) == 1 && oc_numel(in[0]) != 1)), in, nout, out);
+}
+static void oc_bic_trapz(OV *const *caps, int nin, OV **in, int nout, OV **out) {
   OV *x = NULL, *y, *o;
   int have_xy = 0, have_dim = 0, dim = 0, nd;
   oc_idx d[OC_MAXDIMS], od[OC_MAXDIMS], n, stride, outer, i, j, k;
@@ -7551,8 +7578,8 @@ static void nm_window(const char *fn, int nin, OV **in, OV **out, int hann) {
   }
   out[0] = w;
 }
-OCB(hamming) { OC_BI_PROLOGUE; nm_window("hamming", nin, in, out, 0); }
-OCB(hanning) { OC_BI_PROLOGUE; nm_window("hanning", nin, in, out, 1); }
+OCBC(hamming, OC_C_SINGLE1) { OC_BI_PROLOGUE; nm_window("hamming", nin, in, out, 0); }
+OCBC(hanning, OC_C_SINGLE1) { OC_BI_PROLOGUE; nm_window("hanning", nin, in, out, 1); }
 
 /* ---------------- explicit Runge-Kutta solvers (ode23, ode45), following integrate_adaptive ---------------- */
 
