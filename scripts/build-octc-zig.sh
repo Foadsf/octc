@@ -22,7 +22,7 @@ cmake -DSTD_DIR="$ROOT/stdlib/scilab" -DOUT="$GEN/stdlib_sci_embed.inc" "-DPATTE
   -DTABLE_NAME=kOctcSciStdlib -DPREFIX=kSci_ -P "$ROOT/cmake/embed_stdlib.cmake"
 EXTRA=""
 case "$TARGET" in
-  *linux*) EXTRA="-static" ;;
+  *linux*) EXTRA="-static -pie -fPIE" ;;
   *windows*) EXTRA="-D_CRT_SECURE_NO_WARNINGS" ;;
   *macos*) EXTRA="-Wl,-headerpad_max_install_names" ;;  # room in the header for the signature
 esac
@@ -37,7 +37,7 @@ else
   set --
 fi
 # shellcheck disable=SC2086
-zig c++ -target "$TARGET" -mcpu=baseline -std=c++17 -O2 -s $EXTRA \
+zig c++ -target "$TARGET" -mcpu=baseline -std=c++17 -O2 -s -fstack-protector-strong $EXTRA \
   -I "$GEN" -I "$ROOT/src" \
   "$ROOT/src/main.cpp" "$ROOT/src/lexer.cpp" "$ROOT/src/parser.cpp" "$ROOT/src/scilab.cpp" "$ROOT/src/codegen.cpp" "$ROOT/src/toolchain_bundle.cpp" "$ROOT/src/pe_resources.cpp" "$@" \
   -o "$OUT"

@@ -29,6 +29,7 @@
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <pthread.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -280,6 +281,7 @@ struct Options {
   std::vector<std::string> runArgs;
   bool emitC = false, keep = false, debug = false, dynamic = false, strip = true, nativeCpu = false;
   bool lineDirectives = false, quiet = false;
+  bool noHarden = false;   // --no-harden: no stack protector, control-flow guard or position-independent Linux programs
   bool noCache = false;    // --no-cache: compile the runtime afresh instead of using the cached object
   bool singleTu = false;   // --single-tu: compile runtime and program as one translation unit
   int gui = -1;            // --gui / --no-gui (default: automatic)
@@ -326,6 +328,8 @@ static void usage(std::ostream &o) {
        "  --no-strip           keep symbols\n"
        "  --line               emit #line directives that map C back to .m lines\n"
        "  --keep               keep the generated C file next to the output\n"
+        "  --no-harden          leave out the stack protector, Control Flow Guard (cl) and random\n"
+        "                       load addresses (Linux)\n"
        "  --no-cache           recompile the runtime instead of reusing the cached object\n"
        "                       (cache: $OCTC_CACHE_DIR, default the user cache folder; 'off' disables)\n"
        "  --single-tu          compile the runtime and the program as one translation unit\n"
@@ -402,6 +406,7 @@ static Options parseArgs(int argc, char **argv) {
     } else if (a == "--no-strip") o.strip = false;
     else if (a == "--line") o.lineDirectives = true;
     else if (a == "--keep") o.keep = true;
+    else if (a == "--no-harden") o.noHarden = true;
     else if (a == "--no-cache") o.noCache = true;
     else if (a == "--single-tu") o.singleTu = true;
     else if (a == "-X") o.extraCflags.push_back(need("-X"));
@@ -509,6 +514,19 @@ static Toolchain findToolchain(const Options &o, bool cross) {
   return {};
 }
 
+static fs::path makeTempDir();
+
+// Can the system's gcc or clang link a static program that loads at a random address? Old compilers and some C
+// libraries (Debian's for armhf) cannot.
+static bool linksStaticPie(const Toolchain &tc) {
+  fs::path dir = makeTempDir();
+  int rc = runCommand({"/bin/sh", "-c", "echo 'int main(void) { return 0; }' | \"$1\" -x c -fPIE -static-pie - -o \"$2\" 2>/dev/null",
+                       "sh", tc.exe, (dir / "t").string()});
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  return rc == 0;
+}
+
 // Compile one C file to an object (objOnly), or compile and link `inputs` (C files and objects) into `out`.
 static std::vector<std::string> compileCommand(const Toolchain &tc, const Options &o, std::string triple,
                                                const std::vector<fs::path> &inputs, const fs::path &out,
@@ -517,6 +535,7 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   bool win = triple.empty() ? hostOS() == "windows" : tripleIsWindows(triple);
   if (tc.kind == "msvc") {
     c = {tc.exe, "/nologo", "/std:c11", o.dynamic ? "/MD" : "/MT", "/w"};
+    if (!o.noHarden) c.push_back("/guard:cf");
     if (objOnly) {
       c.push_back("/c");
       c.push_back("/Fo:" + out.string());
@@ -533,8 +552,9 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
       c.push_back("user32.lib");
       c.push_back("gdi32.lib");
     }
+    if (!o.noHarden || o.windowed) c.push_back("/link");
+    if (!o.noHarden) c.push_back("/guard:cf");
     if (o.windowed) {
-      c.push_back("/link");
       c.push_back("/SUBSYSTEM:WINDOWS");
       c.push_back("/ENTRY:mainCRTStartup");
     }
@@ -566,6 +586,13 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   c.push_back("-Werror=implicit-function-declaration");  // an undeclared call would truncate pointers
   c.push_back("-fno-strict-aliasing");
   c.push_back("-ffp-contract=off");  // same rounding on CPUs with fused multiply-add (ARM, --cpu native)
+  if (!o.noHarden) {
+    c.push_back("-fstack-protector-strong");
+    c.push_back("-DOC_HARDENED=1");  // Zig 0.15 leaves the flag above out of its cache key and would reuse other objects
+  }
+  // a static Linux program that loads at a random address, like the programs of the other systems
+  bool pie = !o.noHarden && !o.dynamic && (triple.empty() ? hostOS() == "linux" : triple.find("linux") != std::string::npos);
+  if (pie) c.push_back("-fPIE");
   if (o.debug) c.push_back("-g");
   if (objOnly) {
     if (tc.kind == "clang" && win && !o.dynamic) c.push_back("-fms-runtime-lib=static");
@@ -580,10 +607,11 @@ static std::vector<std::string> compileCommand(const Toolchain &tc, const Option
   if (!o.dynamic) {
     if (tc.kind == "zig") {
       if (triple.find("linux") != std::string::npos || (triple.empty() && hostOS() == "linux")) c.push_back("-static");
+      if (pie) c.push_back("-pie");
     } else if (tc.kind == "clang" && win) {
       c.push_back("-fms-runtime-lib=static");
     } else if (hostOS() == "linux" || (win && tc.kind == "gcc")) {
-      c.push_back("-static");
+      c.push_back(pie && !win && linksStaticPie(tc) ? "-static-pie" : "-static");
     }
   }
   for (auto &x : o.extraCflags) c.push_back(x);
@@ -916,7 +944,7 @@ static int compileAndBuild(Options &o, fs::path *builtOut) {
   return rc;
 }
 
-int main(int argc, char **argv) {
+static int octcMain(int argc, char **argv) {
   Options o;
   try {
     o = parseArgs(argc, argv);
@@ -959,4 +987,43 @@ int main(int argc, char **argv) {
     std::cerr << "octc: error: " << e.what() << "\n";
     return 1;
   }
+}
+
+// The compiler walks the syntax tree recursively, and generated programs hold sums of thousands of terms:
+// run it on a thread with a large stack (address space only, memory is used as the stack grows).
+struct MainArgs {
+  int argc;
+  char **argv;
+  int result;
+};
+#ifdef _WIN32
+static DWORD WINAPI mainThread(void *p) {
+  MainArgs *a = static_cast<MainArgs *>(p);
+  a->result = octcMain(a->argc, a->argv);
+  return 0;
+}
+#else
+static void *mainThread(void *p) {
+  MainArgs *a = static_cast<MainArgs *>(p);
+  a->result = octcMain(a->argc, a->argv);
+  return nullptr;
+}
+#endif
+
+int main(int argc, char **argv) {
+  const size_t stack = sizeof(void *) == 8 ? size_t(256) << 20 : size_t(64) << 20;
+  MainArgs a{argc, argv, 0};
+#ifdef _WIN32
+  HANDLE h = CreateThread(nullptr, stack, mainThread, &a, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+  if (!h) return octcMain(argc, argv);
+  WaitForSingleObject(h, INFINITE);
+  CloseHandle(h);
+#else
+  pthread_attr_t at;
+  pthread_t th;
+  pthread_attr_init(&at);
+  if (pthread_attr_setstacksize(&at, stack) != 0 || pthread_create(&th, &at, mainThread, &a) != 0) return octcMain(argc, argv);
+  pthread_join(th, nullptr);
+#endif
+  return a.result;
 }
